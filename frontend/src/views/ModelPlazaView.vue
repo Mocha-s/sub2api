@@ -22,6 +22,7 @@ import ModelPlazaContent from '@/components/modelPlaza/ModelPlazaContent.vue'
 import { getModelPlaza, type ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useAdminUpstreamModels } from '@/composables/useAdminUpstreamModels'
 
 const route = useRoute()
 const appStore = useAppStore()
@@ -30,7 +31,21 @@ const authStore = useAuthStore()
 // embedded=1 但未登录(如转发的链接)自动降级为独立形态。
 const isEmbedded = computed(() => route.query.embedded === '1' && authStore.isAuthenticated)
 
-const data = ref<ModelPlazaResponse | null>(null)
+const response = ref<ModelPlazaResponse | null>(null)
+const upstreamModels = useAdminUpstreamModels(() => !!response.value)
+const data = computed(() => {
+  if (!authStore.isAdmin || !response.value) return response.value
+  return {
+    ...response.value,
+    groups: response.value.groups.map(group => ({
+      ...group,
+      models: group.models.map(model => ({
+        ...model,
+        upstreamIds: upstreamModels([group.id], model.platform, model.name)
+      }))
+    }))
+  }
+})
 const loading = ref(true)
 const loadFailed = ref(false)
 
@@ -38,7 +53,7 @@ onMounted(async () => {
   // 独立形态导航条需要站点名/Logo;有 __APP_CONFIG__ 注入时同步命中缓存。
   void appStore.fetchPublicSettings()
   try {
-    data.value = await getModelPlaza()
+    response.value = await getModelPlaza()
   } catch {
     loadFailed.value = true
   } finally {

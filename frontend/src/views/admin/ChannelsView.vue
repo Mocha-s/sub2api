@@ -88,6 +88,9 @@
               {{ (row.model_pricing || []).length }}
               {{ t('admin.channels.pricingUnit', 'pricing rules') }}
             </span>
+            <div v-for="item in pricingMappings(row)" :key="item.key" class="mt-1 text-xs">
+              {{ item.model }} → <span class="badge badge-gray break-all">{{ t('modelPlaza.upstreamModel', { id: item.id }) }}</span>
+            </div>
           </template>
 
           <template #cell-created_at="{ value }">
@@ -449,6 +452,7 @@
                   :entry="entry"
                   :platform="section.platform"
                   :input-id-prefix="`channel-${sIdx}-pricing-${idx}`"
+                  :upstream-models="model => upstreamModels(section.group_ids, section.platform, model)"
                   enable-time-pricing
                   enable-tier-multipliers
                   @update="updatePricingEntry(sIdx, idx, $event)"
@@ -658,6 +662,7 @@ import Toggle from '@/components/common/Toggle.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
+import { useAdminUpstreamModels } from '@/composables/useAdminUpstreamModels'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -742,6 +747,13 @@ const sortState = reactive({
 
 // Dialog state
 const showDialog = ref(false)
+const upstreamModels = useAdminUpstreamModels(() => channels.value.length && channels.value)
+
+function pricingMappings(channel: Channel) {
+  return (channel.model_pricing || []).flatMap(rule => rule.models.flatMap(model =>
+    upstreamModels(channel.group_ids, rule.platform, model).map(id => ({ key: JSON.stringify([rule.platform, model, id]), model, id }))
+  ))
+}
 const editingChannel = ref<Channel | null>(null)
 const submitting = ref(false)
 const showDeleteDialog = ref(false)

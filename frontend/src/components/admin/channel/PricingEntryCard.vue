@@ -61,6 +61,14 @@
       </button>
     </div>
 
+    <template v-if="upstreamModels">
+      <div v-for="model in entry.models" :key="model" class="flex flex-wrap gap-1">
+        <span v-for="id in upstreamModels(model)" :key="id" class="badge badge-gray mt-1 break-all">
+          {{ model }} → {{ t('modelPlaza.upstreamModel', { id }) }}
+        </span>
+      </div>
+    </template>
+
     <!-- Expandable content with transition -->
     <div
       class="collapsible-content"
@@ -410,6 +418,7 @@ const { t } = useI18n()
 const props = withDefaults(defineProps<{
   entry: PricingFormEntry
   platform?: string
+  upstreamModels?: (model: string) => string[]
   hideTokenIntervals?: boolean
   enableTimePricing?: boolean
   enableTierMultipliers?: boolean

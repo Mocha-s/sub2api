@@ -658,6 +658,7 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
+    upstreamModel: '上游模型：{id}',
     title: '模型广场',
     description: '按分组浏览可用模型与价格',
     loading: '加载中...',

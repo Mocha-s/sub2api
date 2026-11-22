@@ -204,6 +204,13 @@ export interface SyncPricingModelsResult {
   models: string[]
 }
 
+export type GroupUpstreamModels = Record<number, Record<string, Record<string, string[]>>>
+
+export async function getUpstreamModels(signal: AbortSignal): Promise<GroupUpstreamModels> {
+  const { data } = await apiClient.get<GroupUpstreamModels>('/admin/channels/pricing/upstream-models', { signal })
+  return data
+}
+
 /**
  * Fetch the latest model names from the LiteLLM pricing catalog for the given platform
  */

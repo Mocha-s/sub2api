@@ -16,14 +16,31 @@ import (
 
 // ChannelHandler handles admin channel management
 type ChannelHandler struct {
+	accountRepo    service.AccountRepository
 	channelService *service.ChannelService
 	billingService *service.BillingService
 	pricingService *service.PricingService
 }
 
 // NewChannelHandler creates a new admin channel handler
-func NewChannelHandler(channelService *service.ChannelService, billingService *service.BillingService, pricingService *service.PricingService) *ChannelHandler {
-	return &ChannelHandler{channelService: channelService, billingService: billingService, pricingService: pricingService}
+func NewChannelHandler(channelService *service.ChannelService, billingService *service.BillingService, pricingService *service.PricingService, accountRepo service.AccountRepository) *ChannelHandler {
+	return &ChannelHandler{channelService: channelService, billingService: billingService, pricingService: pricingService, accountRepo: accountRepo}
+}
+
+func (h *ChannelHandler) UpstreamModels(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	ctx := c.Request.Context()
+	accounts, err := h.accountRepo.ListActive(ctx)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	models, err := h.channelService.AdminUpstreamModels(ctx, accounts)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, models)
 }
 
 // --- Request / Response types ---
