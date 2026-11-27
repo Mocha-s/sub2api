@@ -70,6 +70,51 @@ func TestUpstreamModelStatusService_SyncAndLookup(t *testing.T) {
 	require.Equal(t, video, svc.lookup(upstreamModelRef{Host: host, Model: "UP-VID", Mode: BillingModeVideo}))
 }
 
+func TestUpstreamModelStatusService_ThreeSitesKeepCredentialsAndHistorySeparate(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s := newUpstreamModelStatusService(config.UpstreamStatusConfig{
+		Aicost:   config.UpstreamStatusSiteConfig{BaseURL: "https://www.aicost.me", AccessToken: "fixture-a", UserID: 7},
+		MegaAI:   config.UpstreamStatusSiteConfig{BaseURL: "https://newapi.megaviews.top"},
+		Cangyuan: config.UpstreamStatusSiteConfig{BaseURL: "https://ai.cangyuansuanli.cn", AccessToken: "fixture-c", UserID: 8},
+	}, nil, nil, nil)
+	calls := 0
+	s.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		var body, auth, uid string
+		switch req.URL.Host + req.URL.Path {
+		case "www.aicost.me/api/dashboard/success_rate":
+			auth, uid = "fixture-a", "7"
+			body = `{"success":true,"data":{"window_minutes":1440,"rows":[{"model":"shared-name","success_rate":90,"buckets":[{"start":1799996400,"has_data":true,"success_rate":90}]}]}}`
+		case "newapi.megaviews.top/api/pricing/model_status":
+			body = `{"success":true,"data":{"window_hours":12,"models":{"shared-name":{"status":"outage","has_valid_data":true,"success_rate":0,"hourly":[{"timestamp":1799996400,"has_data":true,"has_valid_data":true,"collection_complete":true,"status":"outage","success_rate":0}]}}}}`
+		case "ai.cangyuansuanli.cn/api/pricing/video-history":
+			body = `{"data":{"ready":true,"models":{"shared-name":{"tasks":[{"submit_time":1799996400,"finish_time":1799996582,"status":"SUCCESS"}]}}}}`
+		case "ai.cangyuansuanli.cn/api/channel-monitors":
+			auth, uid = "fixture-c", "8"
+			body = `{"success":true,"data":{"health":[{"kind":"model","name":"shared-name","health_status":"available","evidence_state":"fresh"}]}}`
+		default:
+			t.Fatalf("请求了未预期的状态端点：%s", req.URL.Path)
+		}
+		require.Equal(t, auth, req.Header.Get("Authorization"))
+		require.Equal(t, uid, req.Header.Get("New-Api-User"))
+		w := httptest.NewRecorder()
+		_, _ = w.WriteString(body)
+		return w.Result(), nil
+	})}
+	s.fetchAll(t.Context(), now)
+	require.Equal(t, 6, calls)
+	for _, want := range []struct{ host, key, kind, state string }{
+		{"aicost.me", "image|shared-name", "hourly", "ok"},
+		{"megaviews.top", "shared-name", "hourly", "down"},
+		{"cangyuansuanli.cn", "shared-name", "tasks", "ok"},
+	} {
+		r := s.records[want.host][want.key]
+		require.NotNil(t, r.History, want.host)
+		require.Equal(t, want.kind, r.History.Kind)
+		require.Equal(t, []string{want.state}, r.History.States)
+	}
+}
+
 func TestUpstreamModelStatusService_Origin(t *testing.T) {
 	s := &UpstreamModelStatusService{}
 	hosts := []string{"www.aicost.me"}

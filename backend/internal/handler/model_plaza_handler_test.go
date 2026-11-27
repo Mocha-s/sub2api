@@ -315,4 +315,12 @@ func TestToModelPlazaModelStatus(t *testing.T) {
 	require.JSONEq(t, `{"level":"ok","success_rate":92,"completion_seconds":763,"window_minutes":1440,"updated_at":"0001-01-01T00:00:00Z"}`, string(raw))
 	raw, _ = json.Marshal(toModelPlazaModelStatus(&service.UpstreamModelStatus{Level: service.UpstreamStatusDown}))
 	require.NotContains(t, string(raw), "success_rate")
+
+	zero := 0.0
+	raw, err = json.Marshal(toModelPlazaModelStatus(&service.UpstreamModelStatus{
+		Level: service.UpstreamStatusDown, SuccessRate: &zero, CompletionSeconds: &sec, CompletionStatistic: "p50",
+		History: &service.UpstreamStatusHistory{Kind: "health", States: []string{"unknown", "down"}}, WindowMinutes: 1440,
+	}))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"level":"down","success_rate":0,"completion_seconds":763,"completion_statistic":"p50","history":{"kind":"health","states":["unknown","down"]},"window_minutes":1440,"updated_at":"0001-01-01T00:00:00Z"}`, string(raw))
 }

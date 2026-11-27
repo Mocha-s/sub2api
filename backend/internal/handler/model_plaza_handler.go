@@ -81,11 +81,13 @@ type modelPlazaModel struct {
 
 // modelPlazaModelStatus 上游可用状态；不含上游身份。成功率为 0–100 的整数。
 type modelPlazaModelStatus struct {
-	Level             string    `json:"level"`
-	SuccessRate       *int      `json:"success_rate,omitempty"`
-	CompletionSeconds *int      `json:"completion_seconds,omitempty"`
-	WindowMinutes     int       `json:"window_minutes"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	Level               string                         `json:"level"`
+	SuccessRate         *int                           `json:"success_rate,omitempty"`
+	CompletionSeconds   *int                           `json:"completion_seconds,omitempty"`
+	CompletionStatistic string                         `json:"completion_statistic,omitempty"`
+	History             *service.UpstreamStatusHistory `json:"history,omitempty"`
+	WindowMinutes       int                            `json:"window_minutes"`
+	UpdatedAt           time.Time                      `json:"updated_at"`
 }
 
 func toModelPlazaModelStatus(s *service.UpstreamModelStatus) *modelPlazaModelStatus {
@@ -101,6 +103,7 @@ func toModelPlazaModelStatus(s *service.UpstreamModelStatus) *modelPlazaModelSta
 	}
 	return &modelPlazaModelStatus{
 		Level: s.Level, SuccessRate: round(s.SuccessRate), CompletionSeconds: round(s.CompletionSeconds),
+		CompletionStatistic: s.CompletionStatistic, History: s.History,
 		WindowMinutes: s.WindowMinutes, UpdatedAt: s.UpdatedAt.UTC(),
 	}
 }

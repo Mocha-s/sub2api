@@ -49,8 +49,14 @@ export interface PlazaModelStatus {
   level: 'ok' | 'degraded' | 'down'
   /** 0–100 的整数；上游只给档位时缺失。 */
   success_rate?: number
-  /** 典型生成耗时（秒）。 */
+  /** 旧接口没有统计口径，不应据此推断均值。 */
   completion_seconds?: number
+  completion_statistic?: 'mean' | 'p50' | 'typical'
+  /** 同一来源的最近观测，按旧到新排列，最多 20 个。 */
+  history?: {
+    kind: 'tasks' | 'hourly' | 'health'
+    states: (PlazaModelStatus['level'] | 'unknown')[]
+  }
   window_minutes: number
   updated_at: string
 }

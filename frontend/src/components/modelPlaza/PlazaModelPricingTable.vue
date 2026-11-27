@@ -2,18 +2,19 @@
   <div class="plaza-pricing-table overflow-x-auto" :style="accentStyle">
     <table
       class="w-full table-auto border-collapse text-sm tabular-nums"
-      :class="showOfficial ? 'min-w-[1180px]' : 'min-w-[820px]'"
+      :class="showOfficial ? 'min-w-[1380px]' : 'min-w-[1020px]'"
     >
       <colgroup v-if="showOfficial">
-        <col class="w-[20%]" />
-        <col class="w-[15%]" />
-        <col class="w-[11%]" />
-        <col class="w-[9%]" />
-        <col class="w-[14%]" />
+        <col class="w-[17%]" />
+        <col class="w-[17%]" />
+        <col class="w-[13%]" />
+        <col class="w-[8%]" />
+        <col class="w-[7%]" />
         <col class="w-[11%]" />
         <col class="w-[8%]" />
-        <col class="w-[14%]" />
+        <col class="w-[6%]" />
         <col class="w-[8%]" />
+        <col class="w-[5%]" />
       </colgroup>
       <thead>
         <tr
@@ -24,6 +25,12 @@
             class="border-r border-gray-100 py-2.5 pl-5 pr-4 text-left align-middle dark:border-dark-700/60"
           >
             {{ t('modelPlaza.table.model') }}
+          </th>
+          <th
+            :rowspan="showOfficial ? 2 : 1"
+            class="border-r border-gray-100 py-2.5 pl-3 pr-4 text-left align-middle dark:border-dark-700/60"
+          >
+            {{ t('modelPlaza.table.routeStatus') }}
           </th>
           <th
             :rowspan="showOfficial ? 2 : 1"
@@ -78,18 +85,6 @@
           <td class="border-r border-gray-100 py-2.5 pl-5 pr-4 align-middle dark:border-dark-700/60">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="font-medium text-gray-900 dark:text-white">{{ m.name }}</span>
-              <span
-                v-if="m.status"
-                class="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium"
-                :class="STATUS_TEXT_CLASS[m.status.level]"
-                :data-status="m.status.level"
-                role="img"
-                :title="statusTitle(m.status)"
-                :aria-label="statusTitle(m.status)"
-              >
-                <span class="h-1.5 w-1.5 rounded-full bg-current"></span>
-                {{ m.status.success_rate != null ? `${m.status.success_rate}%` : t(`modelPlaza.status.${m.status.level}`) }}
-              </span>
               <span v-for="id in m.upstreamIds" :key="id" class="badge badge-gray break-all">
                 {{ t('modelPlaza.upstreamModel', { id }) }}
               </span>
@@ -136,6 +131,10 @@
                 {{ t('modelPlaza.table.reasoningMultiplierBadge', { effort, multiplier }) }}
               </span>
             </div>
+          </td>
+
+          <td class="border-r border-gray-100 px-3 py-2.5 align-middle text-xs dark:border-dark-700/60">
+            <PlazaRouteStatus :status="m.status" />
           </td>
 
           <td class="border-r border-gray-100 px-3 py-2.5 align-top text-xs leading-5 text-gray-600 dark:border-dark-700/60 dark:text-dark-300">
@@ -398,7 +397,8 @@ import {
   REASONING_EFFORT_LEVELS,
   type BillingMode
 } from '@/constants/channel'
-import type { PlazaModel, PlazaModelStatus, PlazaTimePricingPeriod } from '@/api/modelPlaza'
+import PlazaRouteStatus from './PlazaRouteStatus.vue'
+import type { PlazaModel, PlazaTimePricingPeriod } from '@/api/modelPlaza'
 import type { UserPricingInterval } from '@/api/channels'
 
 function reasoningEffortMultipliers(model: PlazaModel): [string, number][] {
@@ -434,7 +434,7 @@ const props = defineProps<{
   peakRateMultiplier?: number | null
 }>()
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 /** 实付分区只从平台拿一个主色,浅底/标题/下划线全部由 scoped CSS 用 color-mix 派生。 */
 const accentStyle = computed(() => ({ '--plaza-accent': platformAccentColor(props.platform ?? '') }))
@@ -463,35 +463,6 @@ const sortedModels = computed(() => {
 
 /** 官方参考价仅适用于 token 计费。 */
 const showOfficial = computed(() => props.models.some((m) => billingMode(m) === BILLING_MODE_TOKEN))
-
-const STATUS_TEXT_CLASS: Record<PlazaModelStatus['level'], string> = {
-  ok: 'text-emerald-700 dark:text-emerald-400',
-  degraded: 'text-amber-700 dark:text-amber-400',
-  down: 'text-rose-700 dark:text-rose-400'
-}
-
-function statusTitle(status: PlazaModelStatus): string {
-  const parts = [t(`modelPlaza.status.${status.level}`)]
-  if (status.success_rate != null) {
-    parts.push(t('modelPlaza.status.rate', {
-      hours: Math.round(status.window_minutes / 60),
-      rate: status.success_rate
-    }))
-  }
-  if (status.completion_seconds != null) {
-    const seconds = status.completion_seconds
-    const duration = new Intl.NumberFormat(locale.value, {
-      style: 'unit',
-      unit: seconds >= 60 ? 'minute' : 'second',
-      unitDisplay: 'long',
-      maximumFractionDigits: 1
-    }).format(seconds >= 60 ? seconds / 60 : seconds)
-    parts.push(t('modelPlaza.status.duration', { duration }))
-  }
-  const time = new Date(status.updated_at).toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
-  parts.push(t('modelPlaza.status.updated', { time }))
-  return parts.join(' · ')
-}
 
 const effectiveRate = computed(() => props.userRateMultiplier ?? props.rateMultiplier)
 const hasCustomRate = computed(

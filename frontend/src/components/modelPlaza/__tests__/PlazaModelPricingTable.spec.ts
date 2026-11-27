@@ -3,14 +3,23 @@ import { mount } from '@vue/test-utils'
 import PlazaModelPricingTable from '../PlazaModelPricingTable.vue'
 import type { PlazaModel } from '@/api/modelPlaza'
 
+const language = vi.hoisted(() => {
+  vi.stubGlobal('__INTLIFY_JIT_COMPILATION__', true) // Same runtime compiler as vite.config.ts.
+  return { value: 'en' as 'en' | 'zh' }
+})
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
+  const { default: en } = await import('@/i18n/locales/en/dashboard')
+  const { default: zh } = await import('@/i18n/locales/zh/dashboard')
+  const { t } = actual.createI18n({ legacy: false, messages: { en, zh } }).global
   return {
     ...actual,
     useI18n: () => ({
-      locale: { value: 'en' },
+      locale: language,
       t: (key: string, params?: Record<string, unknown>) => {
-        if (params && key.startsWith('modelPlaza.status.')) return `${key}:${JSON.stringify(params)}`
+        if (key.startsWith('modelPlaza.status.') || key === 'modelPlaza.table.routeStatus') {
+          return t(key, params ?? {}, { locale: language.value })
+        }
         return params?.seconds != null ? `${key}:${params.seconds}` : key
       }
     })
@@ -347,8 +356,11 @@ describe('PlazaModelPricingTable', () => {
     const text = wrapper.text()
     expect(text).toContain('modelPlaza.table.paidPrice')
     expect(text).toContain('modelPlaza.table.officialPrice')
-    // token 行:模型 + 描述 + 实付 3 列 + 官方 3 列 + 倍率
-    expect(wrapper.findAll('tbody td')).toHaveLength(9)
+    expect(wrapper.findAll('thead tr:first-child th').slice(0, 3).map(th => th.text())).toEqual([
+      'modelPlaza.table.model', 'Route status', 'modelPlaza.table.description'
+    ])
+    // token 行:模型 + 线路状态 + 说明 + 实付 3 列 + 官方 3 列 + 倍率
+    expect(wrapper.findAll('tbody td')).toHaveLength(10)
   })
 
   it('官方价包含 1h 缓存写入价;official_pricing 为 null 时官方三列显示 -', () => {
@@ -359,9 +371,9 @@ describe('PlazaModelPricingTable', () => {
     const withoutOfficial = mountTable([tokenModel({ official_pricing: null })], 1)
     const cells = withoutOfficial.findAll('tbody td')
     // 官方 输入/输出/缓存 三列均为 -
-    expect(cells[5].text().trim()).toBe('-')
     expect(cells[6].text().trim()).toBe('-')
     expect(cells[7].text().trim()).toBe('-')
+    expect(cells[8].text().trim()).toBe('-')
   })
 
   it('实付价分别展示自定义 5m 与 1h 缓存写入价', () => {
@@ -487,10 +499,10 @@ describe('PlazaModelPricingTable', () => {
       tier_label: '<=272K', cache_write_multiplier: null, cache_read_multiplier: null
     })
     const cells = mountTable([model], 1).findAll('tbody td')
-    expect(cells[4].text()).toContain('$12.50')
-    expect(cells[4].text()).toContain('$2.00')
-    expect(cells[4].text()).toContain('$25.00')
-    expect(cells[4].text()).toContain('$4.00')
+    expect(cells[5].text()).toContain('$12.50')
+    expect(cells[5].text()).toContain('$2.00')
+    expect(cells[5].text()).toContain('$25.00')
+    expect(cells[5].text()).toContain('$4.00')
   })
 
   it('生图独立倍率开启时,按图价格 × 独立倍率,不乘分组倍率;倍率列展示独立倍率', () => {
@@ -685,7 +697,7 @@ describe('PlazaModelPricingTable 长上下文阶梯', () => {
   it('实付缓存列按档分行并乘倍率,每档一行与输入/输出列对齐;档位标签只在输入列', () => {
     const wrapper = mountTable([ladderModel()], 0.5)
     const cells = wrapper.findAll('tbody td')
-    const cacheCell = cells[4]
+    const cacheCell = cells[5]
     const rows = cacheCell.findAll('.leading-5')
     expect(rows).toHaveLength(2)
     // 写 6.25 × 0.5 / 读 0.5 × 0.5;高档 12.5 × 0.5 / 1 × 0.5
@@ -695,27 +707,27 @@ describe('PlazaModelPricingTable 长上下文阶梯', () => {
     expect(rows[1].text()).toContain('$6.25')
     expect(rows[1].text()).toContain('$0.50')
     // 输入列带标签,输出/缓存列只按行对齐不重复标签
-    expect(cells[2].text()).toContain('≤272K')
-    expect(cells[2].text()).toContain('>272K')
-    expect(cells[3].text()).not.toContain('272K')
+    expect(cells[3].text()).toContain('≤272K')
+    expect(cells[3].text()).toContain('>272K')
+    expect(cells[4].text()).not.toContain('272K')
     expect(cacheCell.text()).not.toContain('272K')
-    expect(cells[2].findAll('.leading-5')).toHaveLength(2)
     expect(cells[3].findAll('.leading-5')).toHaveLength(2)
+    expect(cells[4].findAll('.leading-5')).toHaveLength(2)
   })
 
   it('官方三列按 official_pricing.intervals 分档且不乘倍率,不内联 1h', () => {
     const wrapper = mountTable([ladderModel()], 0.5)
     const cells = wrapper.findAll('tbody td')
-    expect(cells[5].text()).toContain('≤272K')
-    expect(cells[5].text()).toContain('$5.00')
-    expect(cells[5].text()).toContain('>272K')
-    expect(cells[5].text()).toContain('$10.00')
-    expect(cells[6].text()).toContain('$30.00')
-    expect(cells[6].text()).toContain('$45.00')
-    expect(cells[7].text()).toContain('$6.25')
-    expect(cells[7].text()).toContain('$12.50')
-    expect(cells[7].text()).toContain('$1.00')
-    expect(cells[7].text()).not.toContain('(1h')
+    expect(cells[6].text()).toContain('≤272K')
+    expect(cells[6].text()).toContain('$5.00')
+    expect(cells[6].text()).toContain('>272K')
+    expect(cells[6].text()).toContain('$10.00')
+    expect(cells[7].text()).toContain('$30.00')
+    expect(cells[7].text()).toContain('$45.00')
+    expect(cells[8].text()).toContain('$6.25')
+    expect(cells[8].text()).toContain('$12.50')
+    expect(cells[8].text()).toContain('$1.00')
+    expect(cells[8].text()).not.toContain('(1h')
   })
 
   it('整单计价的档位标签带 tooltip;边际计价在模型名旁加徽章并换用边际说明', () => {
@@ -743,17 +755,17 @@ describe('PlazaModelPricingTable 长上下文阶梯', () => {
         ]
       }
     })
-    const rows = mountTable([model], 1).findAll('tbody td')[2].findAll('.leading-5')
+    const rows = mountTable([model], 1).findAll('tbody td')[3].findAll('.leading-5')
     expect(rows.map((r) => r.text().split(/\s+/)[0])).toEqual(['≤100K', '≤200K', '≤1M', '>1M'])
   })
 
   it('官方无 intervals 字段(旧响应)时官方列保持平价,实付无阶梯时缓存列保持两行', () => {
     const wrapper = mountTable([tokenModel()], 1)
     const cells = wrapper.findAll('tbody td')
-    expect(cells[4].text()).toContain('modelPlaza.table.cacheWrite')
-    expect(cells[4].text()).toContain('modelPlaza.table.cacheRead')
-    expect(cells[4].findAll('.leading-5')).toHaveLength(0)
-    expect(cells[7].text()).toContain('(1h')
+    expect(cells[5].text()).toContain('modelPlaza.table.cacheWrite')
+    expect(cells[5].text()).toContain('modelPlaza.table.cacheRead')
+    expect(cells[5].findAll('.leading-5')).toHaveLength(0)
+    expect(cells[8].text()).toContain('(1h')
   })
 })
 
@@ -780,8 +792,8 @@ describe('PlazaModelPricingTable 分时计价', () => {
     // 标准行:输入 3 × 0.8
     const baseCells = trs[0].findAll('td')
     expect(baseCells[0].text()).toBe('deepseek-chat')
-    expect(baseCells[2].text()).toContain('$2.40')
-    expect(baseCells[8].text()).toContain('0.8x')
+    expect(baseCells[3].text()).toContain('$2.40')
+    expect(baseCells[9].text()).toContain('0.8x')
 
     // 夜间时段行:输入 3 × 0.8 × 0.5,倍率 0.4x,标注时段不含时区
     const nightCells = trs[1].findAll('td')
@@ -790,19 +802,19 @@ describe('PlazaModelPricingTable 分时计价', () => {
     expect(nightCells[0].text()).not.toContain('Asia/Shanghai')
     // 时区只放在 tooltip 里(i18n mock 不做插值,这里只断言挂了说明)
     expect(nightCells[0].find('[title="modelPlaza.table.timePricingRowHint"]').exists()).toBe(true)
-    expect(nightCells[2].text()).toContain('$1.20')
-    expect(nightCells[3].text()).toContain('$6.00')
-    expect(nightCells[4].text()).toContain('$1.50')
-    expect(nightCells[8].text()).toContain('0.4x')
+    expect(nightCells[3].text()).toContain('$1.20')
+    expect(nightCells[4].text()).toContain('$6.00')
+    expect(nightCells[5].text()).toContain('$1.50')
+    expect(nightCells[9].text()).toContain('0.4x')
 
     // 晚高峰行:3 × 0.8 × 1.2 = 2.88,倍率 0.96x
     const peakCells = trs[2].findAll('td')
     expect(peakCells[0].text()).toContain('18:00–22:00')
-    expect(peakCells[2].text()).toContain('$2.88')
-    expect(peakCells[8].text()).toContain('0.96x')
+    expect(peakCells[3].text()).toContain('$2.88')
+    expect(peakCells[9].text()).toContain('0.96x')
 
     // 官方列不受时段影响
-    expect(nightCells[5].text()).toContain('$3.00')
+    expect(nightCells[6].text()).toContain('$3.00')
   })
 
   it('仅工作日生效时时段行带工作日前缀,tooltip 换用周末回落文案', () => {
@@ -834,8 +846,8 @@ describe('PlazaModelPricingTable 分时计价', () => {
     const title = nightCells[0].find('[title*="modelPlaza.table.timePricingRowHint"]').attributes('title')
     expect(title).toContain('modelPlaza.table.timePricingRowHintPeak')
     // 行内数字仍是 基础倍率 × 时段倍率(0.8 × 0.5),高峰只进披露不进价格
-    expect(nightCells[2].text()).toContain('$1.20')
-    expect(nightCells[8].text()).toContain('0.4x')
+    expect(nightCells[3].text()).toContain('$1.20')
+    expect(nightCells[9].text()).toContain('0.4x')
   })
 
   it('分组未启用高峰(peakWindow 缺省)时 tooltip 不含高峰披露', () => {
@@ -858,59 +870,104 @@ describe('PlazaModelPricingTable 上游状态与官方价列', () => {
     pricing: { ...tokenModel().pricing!, billing_mode: 'video', video_price_per_second: 0.1 }
   })
 
-  it('显示成功率（含 0%）或档位，无状态时不渲染，并提供状态详情', () => {
-    const status = { window_minutes: 1440, updated_at: '2026-11-27T07:00:00Z' }
-    const wrapper = mountTable([
-      tokenModel({ name: 'operational', status: { ...status, level: 'ok', success_rate: 92, completion_seconds: 764 } }),
-      tokenModel({ name: 'unavailable', status: { ...status, level: 'down', success_rate: 0, completion_seconds: 15 } }),
-      tokenModel({ name: 'unstable', status: { ...status, level: 'degraded' } }),
-      tokenModel({ name: 'no-status' })
-    ], 1)
+  it('uses real task outcomes in order rather than reconstructing tasks from the rate', () => {
+    const model = tokenModel({ description: 'A model', status: {
+      level: 'ok', success_rate: 90, window_minutes: 1440, updated_at: '2026-11-27T07:00:00Z',
+      completion_seconds: 182, completion_statistic: 'mean',
+      history: { kind: 'tasks', states: ['down', 'ok', 'ok'] }
+    } })
+    language.value = 'zh'
+    try {
+      const wrapper = mountTable([model], 1)
+      expect(wrapper.findAll('thead th')[1].text()).toBe('线路状态')
+      const cells = wrapper.findAll('tbody td')
+      expect(cells[0].text()).toBe(model.name)
+      expect(cells[2].text()).toBe('A model')
+      const status = cells[1]
+      expect(status.text()).toContain('运行正常')
+      expect(status.text()).toContain('成功 2/3')
+      expect(status.text()).toContain('最近 3 次任务 · 平均生成 3 分 2 秒')
+      expect(status.get('[role="img"]').attributes('aria-label')).toBe('从旧到新：不可用 · 运行正常 · 运行正常')
+      expect(status.find('[title]').exists()).toBe(false)
+    } finally {
+      language.value = 'en'
+    }
+  })
 
-    expect(wrapper.findAll('[data-status]')).toHaveLength(3)
-    const ok = wrapper.get('[data-status="ok"]')
-    const down = wrapper.get('[data-status="down"]')
-    const degraded = wrapper.get('[data-status="degraded"]')
-    expect(ok.text()).toBe('92%')
-    expect(ok.attributes('title')).toContain('modelPlaza.status.rate:{"hours":24,"rate":92}')
-    expect(ok.attributes('title')).toContain('modelPlaza.status.duration:{"duration":"12.7 minutes"}')
-    expect(ok.attributes('role')).toBe('img')
-    expect(ok.attributes('aria-label')).toBe(ok.attributes('title'))
-    expect(down.text()).toBe('0%')
-    expect(down.attributes('title')).toContain('modelPlaza.status.duration:{"duration":"15 seconds"}')
-    expect(degraded.text()).toBe('modelPlaza.status.degraded')
-    expect(degraded.attributes('title')).toContain('modelPlaza.status.degraded · modelPlaza.status.updated:')
+  const snapshot = { window_minutes: 30, updated_at: '2026-11-27T07:00:00Z' }
+
+  it('shows legacy summaries including zero, plain health levels, and missing data without inventing history', () => {
+    const wrapper = mountTable([
+      tokenModel({ name: 'rate', status: { ...snapshot, level: 'down', success_rate: 0, completion_seconds: 15 } }),
+      tokenModel({ name: 'level', status: { ...snapshot, level: 'degraded' } }),
+      tokenModel({ name: 'absent' })
+    ], 1)
+    const [rate, level, absent] = wrapper.findAll('tbody td:nth-child(2)')
+    expect(rate.text()).toContain('Unavailable')
+    expect(rate.text()).toContain('Success rate 0%')
+    expect(rate.text()).toContain('Window up to 30m · Generation ~15s')
+    expect(level.text()).toMatch(/^Degraded\s*Updated/)
+    expect(level.text()).not.toMatch(/%|task|generation/i)
+    expect(level.get('time').attributes('datetime')).toBe(snapshot.updated_at)
+    expect(absent.text()).toBe('common.noData')
+    expect(wrapper.find('[role="img"]').exists()).toBe(false)
+  })
+
+  it.each([
+    ['hourly', '3 hourly buckets', 'p50', 'P50 generation'],
+    ['health', '3 health checks', 'typical', 'Typical generation']
+  ] as const)('labels %s records without treating them as tasks', (kind, history, statistic, duration) => {
+    const model = tokenModel({ status: {
+      ...snapshot, level: 'degraded', success_rate: 75, completion_seconds: 182, completion_statistic: statistic,
+      history: { kind, states: ['down', 'unknown', 'degraded'] }
+    } })
+    const status = mountTable([model], 1).get('tbody td:nth-child(2)')
+    expect(status.text()).toContain('Success rate 75%')
+    expect(status.text()).toContain(history)
+    expect(status.text()).toContain(`${duration} 3m 2s`)
+    expect(status.get('[role="img"]').attributes('aria-label')).toBe('Oldest to newest: Unavailable · Unknown · Degraded')
+    expect(status.text()).not.toMatch(/task|Succeeded|\d+\/\d+/)
+  })
+
+  it('counts zero successful tasks and limits the strip to the latest 20 real outcomes', () => {
+    const model = tokenModel({ status: { ...snapshot, level: 'down', success_rate: 10,
+      history: { kind: 'tasks', states: ['ok', ...Array<'down'>(20).fill('down')] }
+    } })
+    const status = mountTable([model], 1).get('tbody td:nth-child(2)')
+    expect(status.text()).toContain('Succeeded 0/20')
+    expect(status.text()).toContain('Last 20 tasks')
+    expect(status.get('[role="img"]').element.children).toHaveLength(20)
   })
 
   it('纯媒体表隐藏官方价列并收窄', () => {
     const wrapper = mountTable([videoModel()], 1)
 
-    expect(wrapper.get('table').classes()).toContain('min-w-[820px]')
     expect(wrapper.find('colgroup').exists()).toBe(false)
+    expect(wrapper.findAll('thead th')[1].text()).toBe('Route status')
     expect(wrapper.get('thead').text()).not.toContain('modelPlaza.table.officialPrice')
     expect(wrapper.findAll('thead tr')).toHaveLength(1)
     expect(wrapper.get('thead').text()).not.toContain('modelPlaza.table.unitPerMillion')
     const cells = wrapper.findAll('tbody td')
-    expect(cells).toHaveLength(4)
-    expect(cells[2].attributes('colspan')).toBe('3')
-    expect(cells[3].text()).toBe('1x')
+    expect(cells).toHaveLength(5)
+    expect(cells[1].text()).toBe('common.noData')
+    expect(cells[3].attributes('colspan')).toBe('3')
+    expect(cells[4].text()).toBe('1x')
   })
 
   it('混合表保留 token 列宽，视频行用一个跨三列的官方价占位', () => {
     const wrapper = mountTable([tokenModel(), videoModel()], 1)
 
-    expect(wrapper.get('table').classes()).toContain('min-w-[1180px]')
-    expect(wrapper.findAll('col').map((col) => col.attributes('class'))).toEqual([
-      'w-[20%]', 'w-[15%]', 'w-[11%]', 'w-[9%]', 'w-[14%]', 'w-[11%]', 'w-[8%]', 'w-[14%]', 'w-[8%]'
-    ])
+    expect(wrapper.findAll('col')).toHaveLength(10)
+    expect(wrapper.findAll('thead th')[1].attributes('rowspan')).toBe('2')
     expect(wrapper.get('thead').text()).toContain('modelPlaza.table.officialPrice')
     const [tokenRow, videoRow] = wrapper.findAll('tbody tr')
-    expect(tokenRow.findAll('td')).toHaveLength(9)
+    expect(tokenRow.findAll('td')).toHaveLength(10)
     const videoCells = videoRow.findAll('td')
-    expect(videoCells).toHaveLength(5)
-    expect(videoCells[2].attributes('colspan')).toBe('3')
+    expect(videoCells).toHaveLength(6)
+    expect(videoCells[1].text()).toBe('common.noData')
     expect(videoCells[3].attributes('colspan')).toBe('3')
-    expect(videoCells[3].text()).toBe('-')
-    expect(videoCells[4].text()).toBe('1x')
+    expect(videoCells[4].attributes('colspan')).toBe('3')
+    expect(videoCells[4].text()).toBe('-')
+    expect(videoCells[5].text()).toBe('1x')
   })
 })

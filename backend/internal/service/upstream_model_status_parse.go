@@ -3,6 +3,8 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 )
@@ -12,18 +14,27 @@ const (
 	UpstreamStatusDegraded = "degraded"
 	UpstreamStatusDown     = "down"
 
-	upstreamStatusMinSamples = 5
-	upstreamStatusDayMinutes = 24 * 60
+	upstreamStatusMinSamples   = 5
+	upstreamStatusHistoryLimit = 20
+	upstreamStatusDayMinutes   = 24 * 60
 )
 
 // UpstreamModelStatus 是三家上游状态接口归一后的单模型记录。SuccessRate 为 0–100。
 type UpstreamModelStatus struct {
-	Level             string
-	SuccessRate       *float64
-	CompletionSeconds *float64
-	WindowMinutes     int
-	UpdatedAt         time.Time
-	expiresAt         time.Time // 仅供本地过滤比默认 TTL 更早到期的快照，不对外返回。
+	Level               string
+	SuccessRate         *float64
+	CompletionSeconds   *float64
+	CompletionStatistic string
+	History             *UpstreamStatusHistory
+	WindowMinutes       int
+	UpdatedAt           time.Time
+	expiresAt           time.Time // 仅供本地过滤比默认 TTL 更早到期的快照，不对外返回。
+}
+
+// UpstreamStatusHistory 只包含归一化后的观察结果，按旧到新排列。
+type UpstreamStatusHistory struct {
+	Kind   string   `json:"kind"`
+	States []string `json:"states"`
 }
 
 // upstreamStatusRecord 附带样本量，仅用于 aicost 同名模型跨类别时取数据更多的一条。
@@ -47,11 +58,35 @@ func (s UpstreamModelStatus) fresh(now time.Time) bool {
 	return !s.UpdatedAt.IsZero() && now.Before(s.UpdatedAt.Add(upstreamStatusMaxAge)) && (s.expiresAt.IsZero() || now.Before(s.expiresAt))
 }
 
-func positivePtr(v *float64) *float64 {
-	if v == nil || *v <= 0 {
+func (s *UpstreamModelStatus) setCompletion(seconds *float64, statistic string) {
+	if seconds != nil && *seconds > 0 {
+		s.CompletionSeconds, s.CompletionStatistic = seconds, statistic
+	}
+}
+
+type statusBucket struct {
+	at    int64
+	state string
+}
+
+func bucketHistory(kind string, buckets []statusBucket, asOf int64) *UpstreamStatusHistory {
+	buckets = slices.DeleteFunc(buckets, func(b statusBucket) bool { return b.at <= 0 || b.at > asOf })
+	sort.SliceStable(buckets, func(i, j int) bool { return buckets[i].at < buckets[j].at })
+	buckets = buckets[max(0, len(buckets)-upstreamStatusHistoryLimit):]
+	states := make([]string, len(buckets))
+	known := false
+	for i, b := range buckets {
+		states[i] = b.state
+		if b.state == "" {
+			states[i] = "unknown"
+		} else {
+			known = true
+		}
+	}
+	if !known {
 		return nil
 	}
-	return v
+	return &UpstreamStatusHistory{Kind: kind, States: states}
 }
 
 // 上游重复返回同一份快照时，不把本轮抓取时间冒充为指标更新时间。
@@ -73,7 +108,9 @@ func parseAicostStatus(category string, body []byte, now time.Time) (map[string]
 				SuccessRate *float64 `json:"success_rate"`
 				AvgSeconds  *float64 `json:"average_completion_seconds"`
 				Buckets     []struct {
-					HasData bool `json:"has_data"`
+					Start       int64    `json:"start"`
+					HasData     bool     `json:"has_data"`
+					SuccessRate *float64 `json:"success_rate"`
 				} `json:"buckets"`
 			} `json:"rows"`
 		} `json:"data"`
@@ -88,23 +125,32 @@ func parseAicostStatus(category string, body []byte, now time.Time) (map[string]
 	if window <= 0 {
 		window = upstreamStatusDayMinutes
 	}
+	updated := upstreamStatusTime(resp.Data.UpdatedAt, now)
 	out := make(map[string]upstreamStatusRecord, len(resp.Data.Rows))
 	for _, row := range resp.Data.Rows {
 		samples := 0
+		buckets := make([]statusBucket, 0, len(row.Buckets))
 		for _, b := range row.Buckets {
+			var state string
 			if b.HasData {
 				samples++
+				if b.SuccessRate != nil && *b.SuccessRate >= 0 && *b.SuccessRate <= 100 {
+					state = upstreamLevelFromRate(*b.SuccessRate)
+				}
 			}
+			buckets = append(buckets, statusBucket{b.Start, state})
 		}
 		name := strings.ToLower(strings.TrimSpace(row.Model))
 		if samples == 0 || name == "" || row.SuccessRate == nil || *row.SuccessRate < 0 || *row.SuccessRate > 100 {
 			continue
 		}
 		rate := *row.SuccessRate
-		out[category+"|"+name] = upstreamStatusRecord{samples: samples, UpstreamModelStatus: UpstreamModelStatus{
-			Level: upstreamLevelFromRate(rate), SuccessRate: &rate, CompletionSeconds: positivePtr(row.AvgSeconds),
-			WindowMinutes: window, UpdatedAt: upstreamStatusTime(resp.Data.UpdatedAt, now),
+		rec := upstreamStatusRecord{samples: samples, UpstreamModelStatus: UpstreamModelStatus{
+			Level: upstreamLevelFromRate(rate), SuccessRate: &rate, History: bucketHistory("hourly", buckets, updated.Unix()),
+			WindowMinutes: window, UpdatedAt: updated,
 		}}
+		rec.setCompletion(row.AvgSeconds, "mean")
+		out[category+"|"+name] = rec
 	}
 	return out, nil
 }
@@ -121,6 +167,14 @@ func parseMegaStatus(body []byte, now time.Time) (map[string]upstreamStatusRecor
 				HasValidData       bool     `json:"has_valid_data"`
 				CollectionComplete *bool    `json:"collection_complete"`
 				AvgSeconds         *float64 `json:"avg_use_time_seconds"`
+				Hourly             []struct {
+					Timestamp          int64    `json:"timestamp"`
+					Status             string   `json:"status"`
+					HasData            bool     `json:"has_data"`
+					HasValidData       *bool    `json:"has_valid_data"`
+					CollectionComplete *bool    `json:"collection_complete"`
+					SuccessRate        *float64 `json:"success_rate"`
+				} `json:"hourly"`
 			} `json:"models"`
 		} `json:"data"`
 	}
@@ -138,15 +192,29 @@ func parseMegaStatus(body []byte, now time.Time) (map[string]upstreamStatusRecor
 			continue
 		}
 		rate := *m.SuccessRate * 100
-		out[strings.ToLower(strings.TrimSpace(name))] = upstreamStatusRecord{UpstreamModelStatus: UpstreamModelStatus{
-			Level: level, SuccessRate: &rate, CompletionSeconds: positivePtr(m.AvgSeconds),
-			WindowMinutes: resp.Data.WindowHours * 60, UpdatedAt: upstreamStatusTime(resp.Data.UpdatedAt, now),
+		buckets := make([]statusBucket, 0, len(m.Hourly))
+		for _, b := range m.Hourly {
+			var state string
+			if b.HasData && (b.HasValidData == nil || *b.HasValidData) && (b.CollectionComplete == nil || *b.CollectionComplete) {
+				state = levels[b.Status]
+				if b.Status == "" && b.SuccessRate != nil && *b.SuccessRate >= 0 && *b.SuccessRate <= 1 {
+					state = upstreamLevelFromRate(*b.SuccessRate * 100)
+				}
+			}
+			buckets = append(buckets, statusBucket{b.Timestamp, state})
+		}
+		updated := upstreamStatusTime(resp.Data.UpdatedAt, now)
+		rec := upstreamStatusRecord{UpstreamModelStatus: UpstreamModelStatus{
+			Level: level, SuccessRate: &rate, History: bucketHistory("hourly", buckets, updated.Unix()),
+			WindowMinutes: resp.Data.WindowHours * 60, UpdatedAt: updated,
 		}}
+		rec.setCompletion(m.AvgSeconds, "mean")
+		out[strings.ToLower(strings.TrimSpace(name))] = rec
 	}
 	return out, nil
 }
 
-// parseCangyuanStatus 合并苍元两个接口：monitors 给档位与耗时，history 给视频近 24 小时成功率。
+// parseCangyuanStatus 合并苍元两个接口：监控定档，视频优先用近 24 小时内最近的终态任务算成功率和耗时。
 // 任一入参为 nil 表示该接口未拉取（如未配置令牌）。
 func parseCangyuanStatus(monitors, history []byte, now time.Time) (map[string]upstreamStatusRecord, error) {
 	out := map[string]upstreamStatusRecord{}
@@ -164,8 +232,16 @@ func parseCangyuanStatus(monitors, history []byte, now time.Time) (map[string]up
 					Name     string `json:"name"`
 					Status   string `json:"health_status"`
 					Evidence string `json:"evidence_state"`
-					Pace     *struct {
-						MS float64 `json:"ms"`
+					Timeline struct {
+						StartedAt     int64    `json:"started_at"`
+						EndedAt       int64    `json:"ended_at"`
+						BucketSeconds int64    `json:"bucket_seconds"`
+						Statuses      []string `json:"statuses"`
+					} `json:"timeline"`
+					Pace *struct {
+						Kind      string  `json:"kind"`
+						Statistic string  `json:"statistic"`
+						MS        float64 `json:"ms"`
 					} `json:"pace"`
 				} `json:"health"`
 			} `json:"data"`
@@ -192,22 +268,42 @@ func parseCangyuanStatus(monitors, history []byte, now time.Time) (map[string]up
 			if resp.Data.Meta.ExpiresAt > 0 {
 				rec.expiresAt = time.Unix(resp.Data.Meta.ExpiresAt, 0)
 			}
-			if h.Pace != nil {
-				seconds := h.Pace.MS / 1000
-				rec.CompletionSeconds = positivePtr(&seconds)
+			tl := h.Timeline
+			if end := min(tl.EndedAt, updated.Unix()); tl.StartedAt > 0 && tl.StartedAt <= end && tl.BucketSeconds > 0 {
+				var buckets []statusBucket
+				for i, raw := range tl.Statuses {
+					if int64(i) > (end-tl.StartedAt)/tl.BucketSeconds {
+						break
+					}
+					buckets = append(buckets, statusBucket{tl.StartedAt + int64(i)*tl.BucketSeconds, levels[raw]})
+				}
+				rec.History = bucketHistory("health", buckets, end)
+			}
+			if p := h.Pace; p != nil && (p.Kind == "" || p.Kind == "generation") {
+				statistic := "typical"
+				switch strings.ToLower(p.Statistic) {
+				case "p50":
+					statistic = "p50"
+				case "mean", "average", "avg":
+					statistic = "mean"
+				}
+				seconds := p.MS / 1000
+				rec.setCompletion(&seconds, statistic)
 			}
 			out[name] = rec
 		}
 	}
 	if history != nil {
 		var resp struct {
-			Data struct {
+			Success *bool `json:"success"`
+			Data    struct {
 				Ready       bool  `json:"ready"`
 				GeneratedAt int64 `json:"generated_at"`
 				Models      map[string]struct {
 					Tasks []struct {
 						Status     string `json:"status"`
 						SubmitTime int64  `json:"submit_time"`
+						FinishTime int64  `json:"finish_time"`
 					} `json:"tasks"`
 				} `json:"models"`
 			} `json:"data"`
@@ -215,41 +311,58 @@ func parseCangyuanStatus(monitors, history []byte, now time.Time) (map[string]up
 		if err := json.Unmarshal(history, &resp); err != nil {
 			return nil, err
 		}
-		if !resp.Data.Ready || resp.Data.Models == nil {
+		if (resp.Success != nil && !*resp.Success) || !resp.Data.Ready || resp.Data.Models == nil {
 			return nil, errors.New("沧元：视频历史快照未就绪")
 		}
 		updated := upstreamStatusTime(resp.Data.GeneratedAt, now)
 		cutoff := now.Add(-24 * time.Hour).Unix()
 		for name, m := range resp.Data.Models {
-			total, ok := 0, 0
-			for _, task := range m.Tasks {
-				if task.SubmitTime < cutoff || task.SubmitTime > now.Unix() || (task.Status != "FAILURE" && task.Status != "SUCCESS") {
-					continue
-				}
-				total++
-				if task.Status == "SUCCESS" {
-					ok++
-				}
-			}
-			if total < upstreamStatusMinSamples {
-				continue
-			}
-			rate := float64(ok) / float64(total) * 100
 			key := strings.ToLower(strings.TrimSpace(name))
 			if noEvidence[key] || key == "" {
 				continue
 			}
-			rec, seen := out[key]
-			if !seen {
-				rec = upstreamStatusRecord{UpstreamModelStatus: UpstreamModelStatus{
-					Level: upstreamLevelFromRate(rate), WindowMinutes: upstreamStatusDayMinutes, UpdatedAt: updated,
-				}}
+			tasks := m.Tasks[:0]
+			for _, t := range m.Tasks {
+				if t.SubmitTime > 0 && t.SubmitTime >= cutoff && t.SubmitTime <= now.Unix() && (t.Status == "FAILURE" || t.Status == "SUCCESS") {
+					tasks = append(tasks, t)
+				}
 			}
-			if updated.Before(rec.UpdatedAt) {
+			sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].SubmitTime < tasks[j].SubmitTime })
+			tasks = tasks[max(0, len(tasks)-upstreamStatusHistoryLimit):]
+			rec, seen := out[key]
+			if len(tasks) == 0 || (!seen && len(tasks) < upstreamStatusMinSamples) {
+				continue
+			}
+			states := make([]string, len(tasks))
+			var successes, durations int
+			var seconds float64
+			for i, t := range tasks {
+				states[i] = UpstreamStatusDown
+				if t.Status == "SUCCESS" {
+					states[i] = UpstreamStatusOK
+					successes++
+					if t.FinishTime > t.SubmitTime && t.FinishTime <= now.Unix() {
+						seconds += float64(t.FinishTime - t.SubmitTime)
+						durations++
+					}
+				}
+			}
+			rate := float64(successes) / float64(len(tasks)) * 100
+			if !seen {
+				rec.Level, rec.WindowMinutes = upstreamLevelFromRate(rate), upstreamStatusDayMinutes
+			}
+			if !seen || updated.Before(rec.UpdatedAt) {
 				rec.UpdatedAt = updated
 			}
-			rec.SuccessRate = &rate
-			rec.samples = total
+			if len(tasks) >= upstreamStatusMinSamples {
+				rec.SuccessRate = &rate
+			}
+			if durations > 0 {
+				mean := seconds / float64(durations)
+				rec.setCompletion(&mean, "mean")
+			}
+			rec.History = &UpstreamStatusHistory{Kind: "tasks", States: states}
+			rec.samples = len(tasks)
 			out[key] = rec
 		}
 	}
@@ -259,16 +372,15 @@ func parseCangyuanStatus(monitors, history []byte, now time.Time) (map[string]up
 // mergeUpstreamStatuses 合并同一广场模型的多个上游记录：档位一致取该档位，否则记波动
 // （所以只有全部不可用才是不可用）；成功率与耗时取有值者的平均；窗口取最大；时间取最早。
 func mergeUpstreamStatuses(list []UpstreamModelStatus, now time.Time) *UpstreamModelStatus {
-	if len(list) == 1 && list[0].fresh(now) {
-		return &list[0]
-	}
 	var out UpstreamModelStatus
 	var rateSum, secSum float64
-	var rateN, secN int
-	for _, s := range list {
+	var rateN, secN, freshCount, freshIndex int
+	for i, s := range list {
 		if !s.fresh(now) {
 			continue
 		}
+		freshCount++
+		freshIndex = i
 		if out.Level == "" {
 			out.Level = s.Level
 			out.UpdatedAt = s.UpdatedAt
@@ -282,14 +394,18 @@ func mergeUpstreamStatuses(list []UpstreamModelStatus, now time.Time) *UpstreamM
 		if s.CompletionSeconds != nil {
 			secSum += *s.CompletionSeconds
 			secN++
+			out.CompletionStatistic = s.CompletionStatistic
 		}
 		out.WindowMinutes = max(out.WindowMinutes, s.WindowMinutes)
 		if s.UpdatedAt.Before(out.UpdatedAt) {
 			out.UpdatedAt = s.UpdatedAt
 		}
 	}
-	if out.Level == "" {
+	switch freshCount {
+	case 0:
 		return nil
+	case 1:
+		return &list[freshIndex]
 	}
 	if rateN > 0 {
 		v := rateSum / float64(rateN)
@@ -298,6 +414,9 @@ func mergeUpstreamStatuses(list []UpstreamModelStatus, now time.Time) *UpstreamM
 	if secN > 0 {
 		v := secSum / float64(secN)
 		out.CompletionSeconds = &v
+		if secN > 1 {
+			out.CompletionStatistic = "typical" // 多个上游指标的等权平均并非逐单平均或 P50。
+		}
 	}
 	return &out
 }
