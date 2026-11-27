@@ -112,6 +112,19 @@ func TestLoadSimpleModeKeyRateLimitEnabledFromEnvironment(t *testing.T) {
 	require.True(t, cfg.SimpleModeKeyRateLimitEnabled)
 }
 
+func TestLoadUpstreamStatusFromEnvironment(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("UPSTREAM_STATUS_AICOST_BASE_URL", "https://www.aicost.me")
+	t.Setenv("UPSTREAM_STATUS_AICOST_ACCESS_TOKEN", "test-only")
+	t.Setenv("UPSTREAM_STATUS_AICOST_USER_ID", "7")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 300, cfg.UpstreamStatus.IntervalSeconds)
+	require.Equal(t, UpstreamStatusSiteConfig{BaseURL: "https://www.aicost.me", AccessToken: "test-only", UserID: 7}, cfg.UpstreamStatus.Aicost)
+	require.Empty(t, cfg.UpstreamStatus.MegaAI.BaseURL)
+	require.Empty(t, cfg.UpstreamStatus.Cangyuan.BaseURL)
+}
+
 func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("REDIS_USERNAME", "app-user")

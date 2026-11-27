@@ -283,7 +283,7 @@ func (plazaVaryGroupRepo) ListActive(context.Context) ([]service.Group, error) {
 func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := NewModelPlazaHandler(
-		service.NewModelPlazaService(plazaVaryChannelRepo{}, plazaVaryGroupRepo{}, nil, nil, nil),
+		service.NewModelPlazaService(plazaVaryChannelRepo{}, plazaVaryGroupRepo{}, nil, nil, nil, nil),
 		nil,
 		service.NewSettingService(plazaVarySettingRepo{}, &config.Config{}),
 	)
@@ -304,4 +304,15 @@ func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 		// 共享缓存需同时按来源与语言区分，否则 A 来源的响应可能被复用给 B。
 		require.Equal(t, []string{"Origin", "Accept-Language"}, w.Header().Values("Vary"))
 	}
+}
+
+func TestToModelPlazaModelStatus(t *testing.T) {
+	require.Nil(t, toModelPlazaModelStatus(nil))
+	rate, sec := 91.6, 763.4
+	got := toModelPlazaModelStatus(&service.UpstreamModelStatus{Level: service.UpstreamStatusOK, SuccessRate: &rate, CompletionSeconds: &sec, WindowMinutes: 1440})
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"level":"ok","success_rate":92,"completion_seconds":763,"window_minutes":1440,"updated_at":"0001-01-01T00:00:00Z"}`, string(raw))
+	raw, _ = json.Marshal(toModelPlazaModelStatus(&service.UpstreamModelStatus{Level: service.UpstreamStatusDown}))
+	require.NotContains(t, string(raw), "success_rate")
 }

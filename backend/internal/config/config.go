@@ -86,6 +86,7 @@ type Config struct {
 	GoogleOAuth             EmailOAuthProviderConfig      `mapstructure:"google_oauth"`
 	Default                 DefaultConfig                 `mapstructure:"default"`
 	RateLimit               RateLimitConfig               `mapstructure:"rate_limit"`
+	UpstreamStatus          UpstreamStatusConfig          `mapstructure:"upstream_status"`
 	Pricing                 PricingConfig                 `mapstructure:"pricing"`
 	Gateway                 GatewayConfig                 `mapstructure:"gateway"`
 	APIKeyAuth              APIKeyAuthCacheConfig         `mapstructure:"api_key_auth_cache"`
@@ -666,6 +667,21 @@ type TokenRefreshConfig struct {
 	AttemptTimeoutSeconds int `mapstructure:"attempt_timeout_seconds"`
 	// 单个后台刷新周期的总超时（秒）
 	CycleTimeoutSeconds int `mapstructure:"cycle_timeout_seconds"`
+}
+
+// UpstreamStatusConfig 配置模型广场的上游状态同步；某上游 base_url 为空即不拉取。
+type UpstreamStatusConfig struct {
+	IntervalSeconds int                      `mapstructure:"interval_seconds"`
+	Aicost          UpstreamStatusSiteConfig `mapstructure:"aicost"`
+	MegaAI          UpstreamStatusSiteConfig `mapstructure:"megaai"`
+	Cangyuan        UpstreamStatusSiteConfig `mapstructure:"cangyuan"`
+}
+
+// UpstreamStatusSiteConfig 是一个 new-api 上游站点的地址与系统访问令牌。
+type UpstreamStatusSiteConfig struct {
+	BaseURL     string `mapstructure:"base_url"`
+	AccessToken string `mapstructure:"access_token"`
+	UserID      int    `mapstructure:"user_id"`
 }
 
 type PricingConfig struct {
@@ -2353,6 +2369,13 @@ func setDefaults() {
 	viper.SetDefault("pricing.override_file", "")
 	viper.SetDefault("pricing.update_interval_hours", 24)
 	viper.SetDefault("pricing.hash_check_interval_minutes", 10)
+
+	viper.SetDefault("upstream_status.interval_seconds", 300)
+	for _, site := range []string{"aicost", "megaai", "cangyuan"} {
+		viper.SetDefault("upstream_status."+site+".base_url", "")
+		viper.SetDefault("upstream_status."+site+".access_token", "")
+		viper.SetDefault("upstream_status."+site+".user_id", 0)
+	}
 
 	// 本地进程插件。插件必须由管理员手动上传，项目默认不携带任何插件能力。
 	viper.SetDefault("plugins.data_dir", "")

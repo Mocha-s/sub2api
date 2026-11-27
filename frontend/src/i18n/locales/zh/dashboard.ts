@@ -659,6 +659,14 @@ export default {
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
     upstreamModel: '上游模型：{id}',
+    status: {
+      ok: '正常',
+      degraded: '波动',
+      down: '不可用',
+      rate: '上游参考成功率 {rate}%（统计窗口最长 {hours} 小时）',
+      duration: '生成约 {duration}',
+      updated: '{time} 更新'
+    },
     title: '模型广场',
     description: '按分组浏览可用模型与价格',
     loading: '加载中...',

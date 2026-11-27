@@ -111,6 +111,17 @@ type OpenAIImagesRawResult struct {
 	ImageOutputSizes []string
 }
 
+func resolveOpenAIImageModels(account *Account, requestModel string) (string, string) {
+	if IsGeminiBananaBridgeModel(requestModel) || isGeminiCompatibleImageModel(requestModel) {
+		requestModel = NormalizeGeminiModelID(requestModel)
+	}
+	upstreamModel := account.GetMappedModel(requestModel)
+	if IsGeminiBananaBridgeModel(requestModel) || isGeminiCompatibleImageModel(requestModel) {
+		upstreamModel = NormalizeGeminiModelID(upstreamModel)
+	}
+	return requestModel, upstreamModel
+}
+
 func openAIImagesOutboundAccount(account *Account) *Account {
 	if account == nil || account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey {
 		return account
@@ -706,13 +717,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKeyRaw(
 	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
 		requestModel = mapped
 	}
-	if IsGeminiBananaBridgeModel(requestModel) || isGeminiCompatibleImageModel(requestModel) {
-		requestModel = NormalizeGeminiModelID(requestModel)
-	}
-	upstreamModel := account.GetMappedModel(requestModel)
-	if IsGeminiBananaBridgeModel(requestModel) || isGeminiCompatibleImageModel(requestModel) {
-		upstreamModel = NormalizeGeminiModelID(upstreamModel)
-	}
+	requestModel, upstreamModel := resolveOpenAIImageModels(account, requestModel)
 	forwardBody, forwardContentType, err := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
 	if err != nil {
 		return nil, err
@@ -809,13 +814,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
 		requestModel = mapped
 	}
-	if IsGeminiBananaBridgeModel(requestModel) || isGeminiCompatibleImageModel(requestModel) {
-		requestModel = NormalizeGeminiModelID(requestModel)
-	}
-	upstreamModel := account.GetMappedModel(requestModel)
-	if IsGeminiBananaBridgeModel(requestModel) || isGeminiCompatibleImageModel(requestModel) {
-		upstreamModel = NormalizeGeminiModelID(upstreamModel)
-	}
+	requestModel, upstreamModel := resolveOpenAIImageModels(account, requestModel)
 	SetOpsUpstreamModel(c, upstreamModel)
 	logger.LegacyPrintf(
 		"service.openai_gateway",

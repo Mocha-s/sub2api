@@ -1085,6 +1085,24 @@ plugins:
   max_uncompressed_bytes: 268435456
   start_timeout_seconds: 15
 
+# 模型广场上游状态同步（三家 new-api 魔改站各自的状态接口）。
+# base_url 留空即不拉取该上游；三个都空则功能关闭。
+# 仅接受对应站点的 HTTPS 地址；启用上游白名单时请加入对应主机。
+# 环境变量形式：UPSTREAM_STATUS_AICOST_ACCESS_TOKEN 等。
+# access_token 是 new-api 的「系统访问令牌」，权限等同登录账号，建议用零余额小号。
+upstream_status:
+  interval_seconds: 300        # 最小 60
+  aicost:
+    base_url: ""               # 例 https://www.aicost.me
+    access_token: ""
+    user_id: 0
+  megaai:
+    base_url: ""               # 例 https://newapi.megaviews.top（无需令牌）
+  cangyuan:
+    base_url: ""               # 例 https://ai.cangyuansuanli.cn
+    access_token: ""           # 留空则只有视频成功率，没有图片状态
+    user_id: 0
+
 # =============================================================================
 # Pricing Data Source (Optional)
 # 定价数据源（可选）

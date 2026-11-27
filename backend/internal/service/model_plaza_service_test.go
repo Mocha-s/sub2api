@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -16,7 +17,7 @@ func newPlazaService(channels []Channel, groups []Group, pricing *PricingService
 	repo := &mockChannelRepository{
 		listAllFn: func(ctx context.Context) ([]Channel, error) { return channels, nil },
 	}
-	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, pricing, nil, nil)
+	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, pricing, nil, nil, nil)
 }
 
 func plazaPricedChannel(id int64, name string, groupIDs []int64, platform string, models ...string) Channel {
@@ -417,7 +418,7 @@ func TestListPlazaGroups_RepoErrorsPropagate(t *testing.T) {
 	repo := &mockChannelRepository{
 		listAllFn: func(ctx context.Context) ([]Channel, error) { return nil, sentinel },
 	}
-	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{}, nil, nil, nil)
+	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{}, nil, nil, nil, nil)
 	out, err := svc.ListGroups(context.Background())
 	require.Nil(t, out)
 	require.ErrorIs(t, err, sentinel)
@@ -425,7 +426,7 @@ func TestListPlazaGroups_RepoErrorsPropagate(t *testing.T) {
 	svc2 := NewModelPlazaService(
 		&mockChannelRepository{listAllFn: func(ctx context.Context) ([]Channel, error) { return nil, nil }},
 		&stubGroupRepoForAvailable{listActiveErr: sentinel},
-		nil, nil, nil,
+		nil, nil, nil, nil,
 	)
 	out2, err2 := svc2.ListGroups(context.Background())
 	require.Nil(t, out2)
@@ -442,7 +443,7 @@ func newPlazaServiceWithBilling(channels []Channel, groups []Group, groupPlatfor
 	}
 	cs := NewChannelService(repo, nil, nil, nil, nil)
 	bs := NewBillingService(&config.Config{}, catalog)
-	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, catalog, bs, NewModelPricingResolver(cs, bs))
+	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, catalog, bs, NewModelPricingResolver(cs, bs), nil)
 }
 
 func plazaModelsByName(models []PlazaModel) map[string]PlazaModel {
@@ -595,4 +596,31 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 	require.InDelta(t, 0.5, m.TimePricing.Periods[0].Multiplier, 1e-12)
 	// 展示单价为标准时段价
 	require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15)
+}
+
+func TestListPlazaGroups_StatusAndOfficialPricing(t *testing.T) {
+	ch := Channel{ID: 1, Name: "ch", Status: StatusActive, GroupIDs: []int64{19}, ModelPricing: []ChannelModelPricing{
+		{Platform: PlatformOpenAI, Models: []string{"vid"}, BillingMode: BillingModeVideo, VideoPricePerSecond: testPtrFloat64(0.1)},
+		{Platform: PlatformOpenAI, Models: []string{"gpt-4o"}, BillingMode: BillingModeToken, InputPrice: testPtrFloat64(3e-6)},
+	}}
+	groups := []Group{{ID: 19, Name: "g", Platform: PlatformOpenAI, RateMultiplier: 1}}
+	bs := NewBillingService(&config.Config{}, newStubPricingServiceFromMap(map[string]*LiteLLMModelPricing{
+		"gpt-4o": {InputCostPerToken: 1e-6}, "vid": {InputCostPerToken: 1e-6},
+	}))
+	status := newUpstreamModelStatusService(config.UpstreamStatusConfig{}, nil, nil, nil)
+	want := &UpstreamModelStatus{Level: UpstreamStatusDegraded, UpdatedAt: time.Now()}
+	status.view.Store(&upstreamStatusView{byModel: map[upstreamStatusKey][]UpstreamModelStatus{{19, PlatformOpenAI, "vid"}: {*want}}})
+	repo := &mockChannelRepository{listAllFn: func(ctx context.Context) ([]Channel, error) { return []Channel{ch}, nil }}
+	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, nil, bs, nil, status)
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	byName := map[string]PlazaModel{}
+	for _, m := range out[0].Models {
+		byName[m.Name] = m
+	}
+	require.Equal(t, want, byName["vid"].Status)
+	require.Nil(t, byName["vid"].OfficialPricing, "非 token 计费不给官方价")
+	require.Nil(t, byName["gpt-4o"].Status)
+	require.NotNil(t, byName["gpt-4o"].OfficialPricing, "token 模型保留官方价")
 }

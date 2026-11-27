@@ -8,7 +8,11 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: Record<string, unknown>) => params?.seconds != null ? `${key}:${params.seconds}` : key
+      locale: { value: 'en' },
+      t: (key: string, params?: Record<string, unknown>) => {
+        if (params && key.startsWith('modelPlaza.status.')) return `${key}:${JSON.stringify(params)}`
+        return params?.seconds != null ? `${key}:${params.seconds}` : key
+      }
     })
   }
 })
@@ -370,7 +374,7 @@ describe('PlazaModelPricingTable', () => {
     expect(wrapper.text()).toContain('(1h')
   })
 
-  it('per_request 模型按单次价 × 倍率展示,官方价列显示 -', () => {
+  it('per_request 模型按单次价 × 倍率展示，纯按次表不显示官方价', () => {
     const model = tokenModel({
       name: 'search-tool',
       pricing: {
@@ -393,6 +397,7 @@ describe('PlazaModelPricingTable', () => {
     expect(text).toContain('modelPlaza.table.perRequest')
     // 单位后缀跟在价格后(按次 → / 次)
     expect(text).toContain('modelPlaza.table.perUnitRequest')
+    expect(text).not.toContain('modelPlaza.table.officialPrice')
   })
 
   it('token 模型阶梯定价内联进输入/输出列,按倍率折算', () => {
@@ -843,5 +848,69 @@ describe('PlazaModelPricingTable 分时计价', () => {
     const wrapper = mountTable([tokenModel()], 1)
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.find('[title*="modelPlaza.table.timePricingRowHint"]').exists()).toBe(false)
+  })
+})
+
+describe('PlazaModelPricingTable 上游状态与官方价列', () => {
+  const videoModel = () => tokenModel({
+    name: 'video-model',
+    // 即使旧接口传回官方 token 价，也不能展示在视频行。
+    pricing: { ...tokenModel().pricing!, billing_mode: 'video', video_price_per_second: 0.1 }
+  })
+
+  it('显示成功率（含 0%）或档位，无状态时不渲染，并提供状态详情', () => {
+    const status = { window_minutes: 1440, updated_at: '2026-11-27T07:00:00Z' }
+    const wrapper = mountTable([
+      tokenModel({ name: 'operational', status: { ...status, level: 'ok', success_rate: 92, completion_seconds: 764 } }),
+      tokenModel({ name: 'unavailable', status: { ...status, level: 'down', success_rate: 0, completion_seconds: 15 } }),
+      tokenModel({ name: 'unstable', status: { ...status, level: 'degraded' } }),
+      tokenModel({ name: 'no-status' })
+    ], 1)
+
+    expect(wrapper.findAll('[data-status]')).toHaveLength(3)
+    const ok = wrapper.get('[data-status="ok"]')
+    const down = wrapper.get('[data-status="down"]')
+    const degraded = wrapper.get('[data-status="degraded"]')
+    expect(ok.text()).toBe('92%')
+    expect(ok.attributes('title')).toContain('modelPlaza.status.rate:{"hours":24,"rate":92}')
+    expect(ok.attributes('title')).toContain('modelPlaza.status.duration:{"duration":"12.7 minutes"}')
+    expect(ok.attributes('role')).toBe('img')
+    expect(ok.attributes('aria-label')).toBe(ok.attributes('title'))
+    expect(down.text()).toBe('0%')
+    expect(down.attributes('title')).toContain('modelPlaza.status.duration:{"duration":"15 seconds"}')
+    expect(degraded.text()).toBe('modelPlaza.status.degraded')
+    expect(degraded.attributes('title')).toContain('modelPlaza.status.degraded · modelPlaza.status.updated:')
+  })
+
+  it('纯媒体表隐藏官方价列并收窄', () => {
+    const wrapper = mountTable([videoModel()], 1)
+
+    expect(wrapper.get('table').classes()).toContain('min-w-[820px]')
+    expect(wrapper.find('colgroup').exists()).toBe(false)
+    expect(wrapper.get('thead').text()).not.toContain('modelPlaza.table.officialPrice')
+    expect(wrapper.findAll('thead tr')).toHaveLength(1)
+    expect(wrapper.get('thead').text()).not.toContain('modelPlaza.table.unitPerMillion')
+    const cells = wrapper.findAll('tbody td')
+    expect(cells).toHaveLength(4)
+    expect(cells[2].attributes('colspan')).toBe('3')
+    expect(cells[3].text()).toBe('1x')
+  })
+
+  it('混合表保留 token 列宽，视频行用一个跨三列的官方价占位', () => {
+    const wrapper = mountTable([tokenModel(), videoModel()], 1)
+
+    expect(wrapper.get('table').classes()).toContain('min-w-[1180px]')
+    expect(wrapper.findAll('col').map((col) => col.attributes('class'))).toEqual([
+      'w-[20%]', 'w-[15%]', 'w-[11%]', 'w-[9%]', 'w-[14%]', 'w-[11%]', 'w-[8%]', 'w-[14%]', 'w-[8%]'
+    ])
+    expect(wrapper.get('thead').text()).toContain('modelPlaza.table.officialPrice')
+    const [tokenRow, videoRow] = wrapper.findAll('tbody tr')
+    expect(tokenRow.findAll('td')).toHaveLength(9)
+    const videoCells = videoRow.findAll('td')
+    expect(videoCells).toHaveLength(5)
+    expect(videoCells[2].attributes('colspan')).toBe('3')
+    expect(videoCells[3].attributes('colspan')).toBe('3')
+    expect(videoCells[3].text()).toBe('-')
+    expect(videoCells[4].text()).toBe('1x')
   })
 })

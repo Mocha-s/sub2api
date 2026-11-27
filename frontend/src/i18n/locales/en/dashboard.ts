@@ -654,6 +654,14 @@ export default {
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
     upstreamModel: 'Upstream model: {id}',
+    status: {
+      ok: 'Operational',
+      degraded: 'Degraded',
+      down: 'Unavailable',
+      rate: 'Upstream success rate: {rate}% (reporting windows up to {hours}h)',
+      duration: 'about {duration} to generate',
+      updated: 'updated {time}'
+    },
     title: 'Model Plaza',
     description: 'Browse available models and pricing by group',
     loading: 'Loading...',

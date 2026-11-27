@@ -44,6 +44,17 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
+/** 上游可用状态；无数据时后端省略整个字段。 */
+export interface PlazaModelStatus {
+  level: 'ok' | 'degraded' | 'down'
+  /** 0–100 的整数；上游只给档位时缺失。 */
+  success_rate?: number
+  /** 典型生成耗时（秒）。 */
+  completion_seconds?: number
+  window_minutes: number
+  updated_at: string
+}
+
 export interface PlazaModel {
   name: string
   /** Added to the admin view from the separate admin endpoint. */
@@ -57,6 +68,7 @@ export interface PlazaModel {
   long_context_basis?: PlazaLongContextBasis
   /** 仅配置了分时倍率的模型返回。 */
   time_pricing?: PlazaTimePricing
+  status?: PlazaModelStatus
 }
 
 export interface ModelPlazaGroup {

@@ -30,6 +30,8 @@ type PlazaModel struct {
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
 	TimePricing *TimePricingSchedule
+	// Status 上游可用状态；无数据为 nil。
+	Status *UpstreamModelStatus
 }
 
 // PlazaGroup 模型广场中以分组为顶层的条目。
@@ -79,6 +81,7 @@ type ModelPlazaService struct {
 	pricingService *PricingService
 	billingService *BillingService
 	resolver       *ModelPricingResolver
+	statusService  *UpstreamModelStatusService
 }
 
 // NewModelPlazaService 创建模型广场服务。
@@ -88,6 +91,7 @@ func NewModelPlazaService(
 	pricingService *PricingService,
 	billingService *BillingService,
 	resolver *ModelPricingResolver,
+	statusService *UpstreamModelStatusService,
 ) *ModelPlazaService {
 	return &ModelPlazaService{
 		channelRepo:    channelRepo,
@@ -95,6 +99,7 @@ func NewModelPlazaService(
 		pricingService: pricingService,
 		billingService: billingService,
 		resolver:       resolver,
+		statusService:  statusService,
 	}
 }
 
@@ -221,8 +226,13 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		})
 		g := groupEnt[gid]
 		for j := range pg.Models {
-			s.fillDisplayPricing(ctx, &pg.Models[j], g)
-			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
+			m := &pg.Models[j]
+			s.fillDisplayPricing(ctx, m, g)
+			// 官方参考价是每 token 价，对按张/按秒/按次计费的模型没有意义。
+			if m.Pricing == nil || m.Pricing.BillingMode == "" || m.Pricing.BillingMode == BillingModeToken {
+				m.OfficialPricing = s.lookupOfficialPricing(ctx, m.Name, officialMemo)
+			}
+			m.Status = s.statusService.StatusFor(gid, m.Platform, m.Name)
 		}
 		out = append(out, *pg)
 	}

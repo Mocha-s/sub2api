@@ -2,6 +2,8 @@ package handler
 
 import (
 	"log/slog"
+	"math"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -74,6 +76,33 @@ type modelPlazaModel struct {
 	LongContextBasis string `json:"long_context_basis,omitempty"`
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
+	Status      *modelPlazaModelStatus `json:"status,omitempty"`
+}
+
+// modelPlazaModelStatus 上游可用状态；不含上游身份。成功率为 0–100 的整数。
+type modelPlazaModelStatus struct {
+	Level             string    `json:"level"`
+	SuccessRate       *int      `json:"success_rate,omitempty"`
+	CompletionSeconds *int      `json:"completion_seconds,omitempty"`
+	WindowMinutes     int       `json:"window_minutes"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+func toModelPlazaModelStatus(s *service.UpstreamModelStatus) *modelPlazaModelStatus {
+	if s == nil {
+		return nil
+	}
+	round := func(v *float64) *int {
+		if v == nil {
+			return nil
+		}
+		n := int(math.Round(*v))
+		return &n
+	}
+	return &modelPlazaModelStatus{
+		Level: s.Level, SuccessRate: round(s.SuccessRate), CompletionSeconds: round(s.CompletionSeconds),
+		WindowMinutes: s.WindowMinutes, UpdatedAt: s.UpdatedAt.UTC(),
+	}
 }
 
 // modelPlazaGroup 广场分组条目（白名单字段）。
@@ -211,6 +240,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 			OfficialPricing:  toModelPlazaOfficialPricing(m.OfficialPricing),
 			LongContextBasis: string(m.LongContextBasis),
 			TimePricing:      toModelPlazaTimePricing(m.TimePricing),
+			Status:           toModelPlazaModelStatus(m.Status),
 		})
 	}
 	dto := modelPlazaGroup{

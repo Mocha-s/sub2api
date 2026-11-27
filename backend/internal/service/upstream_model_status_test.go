@@ -1,0 +1,135 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
+)
+
+func TestUpstreamModelStatusService_SyncAndLookup(t *testing.T) {
+	var gotAuth, gotUser string
+	handle := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/dashboard/success_rate":
+			gotAuth, gotUser = r.Header.Get("Authorization"), r.Header.Get("New-Api-User")
+			switch r.URL.Query().Get("category") {
+			case "video":
+				_, _ = w.Write([]byte(`{"success":true,"data":{"window_minutes":1440,"rows":[
+				 {"model":"up-vid","success_rate":90,"buckets":[{"has_data":true}]},
+				 {"model":"up-req","success_rate":10,"buckets":[{"has_data":true}]}]}}`))
+			case "image":
+				_, _ = w.Write([]byte(`{"success":true,"data":{"window_minutes":1440,"rows":[
+				 {"model":"up-req","success_rate":95,"buckets":[{"has_data":true},{"has_data":true}]}]}}`))
+			default:
+				_, _ = w.Write([]byte(`{"success":true,"data":{"rows":[]}}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	const host = "aicost.me"
+	svc := newUpstreamModelStatusService(config.UpstreamStatusConfig{
+		Aicost: config.UpstreamStatusSiteConfig{BaseURL: "https://www.aicost.me", AccessToken: "tok", UserID: 7},
+	}, nil, nil, nil)
+	svc.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		handle.ServeHTTP(w, req)
+		return w.Result(), nil
+	})}
+	svc.fetchAll(context.Background(), time.Now())
+	require.Equal(t, "tok", gotAuth)
+	require.Equal(t, "7", gotUser)
+
+	video := svc.lookup(upstreamModelRef{Host: host, Model: "UP-VID", Mode: BillingModeVideo})
+	require.NotNil(t, video)
+	require.Equal(t, UpstreamStatusOK, video.Level)
+	perReq := svc.lookup(upstreamModelRef{Host: host, Model: "up-req", Mode: BillingModePerRequest})
+	require.InDelta(t, 95, *perReq.SuccessRate, 1e-9, "按次模型取 video/image 中数据桶更多的一条")
+	require.Nil(t, svc.lookup(upstreamModelRef{Host: host, Model: "up-vid", Mode: BillingModeImage}))
+	require.Nil(t, svc.lookup(upstreamModelRef{Host: "other.example", Model: "up-vid", Mode: BillingModeVideo}))
+	staleImage := svc.records[host]["image|up-req"]
+	staleImage.UpdatedAt = time.Now().Add(-3 * time.Hour)
+	svc.records[host]["image|up-req"] = staleImage
+	perReq = svc.lookup(upstreamModelRef{Host: host, Model: "up-req", Mode: BillingModePerRequest})
+	require.NotNil(t, perReq)
+	require.InDelta(t, 10, *perReq.SuccessRate, 1e-9, "样本更多的类别过期时，仍使用新鲜的另一类别")
+
+	// 同步失败保留上次的值和原更新时间，不把上游故障变成模型 0% 或新鲜样本。
+	svc.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+	})
+	svc.fetchAll(context.Background(), time.Now().Add(time.Minute))
+	require.Equal(t, video, svc.lookup(upstreamModelRef{Host: host, Model: "UP-VID", Mode: BillingModeVideo}))
+}
+
+func TestUpstreamModelStatusService_Origin(t *testing.T) {
+	s := &UpstreamModelStatusService{}
+	hosts := []string{"www.aicost.me"}
+	for _, raw := range []string{"http://www.aicost.me", "https://other.example", "https://www.aicost.me:8443", "https://user@www.aicost.me", "https://www.aicost.me/path", "https://www.aicost.me/?token=secret"} {
+		_, err := s.validateOrigin(raw, hosts)
+		require.Error(t, err, raw)
+		require.NotContains(t, err.Error(), "secret")
+	}
+	s.allowlist.Enabled = true
+	_, err := s.validateOrigin("https://www.aicost.me", hosts)
+	require.Error(t, err, "站点受信不等于管理员已允许")
+	s.allowlist.UpstreamHosts = []string{"*.aicost.me"}
+	base, err := s.validateOrigin("https://www.aicost.me/", hosts)
+	require.NoError(t, err)
+	require.Equal(t, "https://www.aicost.me", base)
+}
+
+func TestUpstreamModelStatusService_RebuildUsesEffectivePricing(t *testing.T) {
+	ch := plazaPricedChannel(1, "ch", []int64{19, 41}, PlatformOpenAI, "public")
+	group := Group{ID: 19, Status: StatusActive, Platform: PlatformOpenAI, ModelPricing: []ChannelModelPricing{{Models: []string{"public"}, BillingMode: BillingModeImage}}}
+	channels := &ChannelService{groupRepo: &stubGroupRepoForAvailable{activeGroups: []Group{group, {ID: 41, Platform: PlatformComposite}}}}
+	channels.cache.Store(populateChannelCache([]Channel{ch}, map[int64]string{19: PlatformOpenAI, 41: PlatformComposite}))
+	svc := newUpstreamModelStatusService(config.UpstreamStatusConfig{}, channels, &tokenRefreshCandidateRepo{accounts: []Account{{
+		GroupIDs: []int64{19}, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Extra: map[string]any{"openai_passthrough": true},
+		Credentials: map[string]any{"base_url": "https://www.aicost.me", "model_mapping": map[string]any{"public": "upstream"}},
+	}}}, compositeTargetRepoStub{targets: []CompositeGroupTarget{{Enabled: true, CompositeGroupID: 41, TargetGroupID: 19, TargetGroup: &group}}})
+	svc.routes = compositeRouteRepoStub{}
+	now := time.Now()
+	svc.records["aicost.me"] = map[string]upstreamStatusRecord{
+		"image|upstream":    {UpstreamModelStatus: UpstreamModelStatus{Level: UpstreamStatusOK, UpdatedAt: now}},
+		"language|upstream": {UpstreamModelStatus: UpstreamModelStatus{Level: UpstreamStatusDown, UpdatedAt: now}},
+	}
+	svc.rebuild(context.Background())
+	for _, gid := range []int64{19, 41} {
+		got := svc.StatusFor(gid, PlatformOpenAI, "public")
+		require.NotNil(t, got)
+		require.Equal(t, UpstreamStatusOK, got.Level, "按分组覆盖的图片类别查找，不取同名文本记录")
+	}
+}
+
+func TestUpstreamModelStatusService_StatusFor(t *testing.T) {
+	fresh := &UpstreamModelStatus{Level: UpstreamStatusOK, UpdatedAt: time.Now()}
+	stale := &UpstreamModelStatus{Level: UpstreamStatusOK, UpdatedAt: time.Now().Add(-3 * time.Hour)}
+	svc := newUpstreamModelStatusService(config.UpstreamStatusConfig{}, nil, nil, nil)
+	svc.view.Store(&upstreamStatusView{
+		byModel: map[upstreamStatusKey][]UpstreamModelStatus{
+			{19, PlatformOpenAI, "vid"}:     {*fresh},
+			{19, PlatformOpenAI, "stale"}:   {*stale},
+			{19, PlatformOpenAI, "mixed"}:   {*stale, *fresh},
+			{19, PlatformOpenAI, "expired"}: {{Level: UpstreamStatusOK, UpdatedAt: time.Now(), expiresAt: time.Now().Add(-time.Minute)}},
+		},
+		compositeTargets: map[int64][]int64{41: {28, 19}},
+	})
+	require.Equal(t, fresh, svc.StatusFor(19, PlatformOpenAI, "vid"))
+	require.Nil(t, svc.StatusFor(19, PlatformOpenAI, "stale"), "超过 2 小时丢弃")
+	require.Equal(t, fresh, svc.StatusFor(41, PlatformOpenAI, "vid"), "聚合分组回落到目标分组")
+	require.Equal(t, fresh, svc.StatusFor(41, PlatformOpenAI, "MiXeD"), "过期来源不应压掉新鲜来源")
+	require.Nil(t, svc.StatusFor(19, PlatformOpenAI, "expired"), "尊重上游声明的更短有效期")
+	require.Nil(t, svc.StatusFor(41, PlatformGemini, "vid"))
+	var nilSvc *UpstreamModelStatusService
+	require.Nil(t, nilSvc.StatusFor(19, PlatformOpenAI, "vid"))
+	nilSvc.Stop()
+}
