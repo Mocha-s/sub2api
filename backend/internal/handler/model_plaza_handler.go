@@ -77,6 +77,9 @@ type modelPlazaModel struct {
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
 	Status      *modelPlazaModelStatus `json:"status,omitempty"`
+	Recommended bool                   `json:"recommended,omitempty"`
+	BestValue   bool                   `json:"best_value,omitempty"`
+	rankRate    float64                // 原始成功率，未知为 -1；不改变公开状态字段的精度。
 }
 
 // modelPlazaModelStatus 上游可用状态；不含上游身份。成功率为 0–100 的整数。
@@ -235,7 +238,13 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 	models := make([]modelPlazaModel, 0, len(g.Models))
 	for i := range g.Models {
 		m := &g.Models[i]
+		rate := -1.0
+		if s := m.Status; s != nil && s.SuccessRate != nil && *s.SuccessRate >= 0 && *s.SuccessRate <= 100 {
+			rate = *s.SuccessRate
+		}
 		models = append(models, modelPlazaModel{
+			rankRate:         rate,
+			Recommended:      rate >= 90 && m.Status.Level == service.UpstreamStatusOK,
 			Name:             m.Name,
 			Description:      m.Description,
 			Platform:         m.Platform,
@@ -268,6 +277,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 	if rate, ok := userRates[g.ID]; ok {
 		dto.UserRateMultiplier = &rate
 	}
+	rankPlazaModels(&dto)
 	return dto
 }
 

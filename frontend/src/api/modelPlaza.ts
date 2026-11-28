@@ -75,6 +75,8 @@ export interface PlazaModel {
   /** 仅配置了分时倍率的模型返回。 */
   time_pricing?: PlazaTimePricing
   status?: PlazaModelStatus
+  recommended?: boolean
+  best_value?: boolean
 }
 
 export interface ModelPlazaGroup {

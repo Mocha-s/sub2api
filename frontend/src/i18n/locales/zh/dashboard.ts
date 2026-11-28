@@ -697,7 +697,9 @@ export default {
     },
     badges: {
       exclusive: '专属分组',
-      subscription: '订阅'
+      subscription: '订阅',
+      recommended: '推荐',
+      bestValue: '性价比'
     },
     detail: {
       noModels: '该分组暂未配置模型',

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import ModelPlazaContent from '../ModelPlazaContent.vue'
 import PlazaGroupSection from '../PlazaGroupSection.vue'
 import PlazaModelPricingTable from '../PlazaModelPricingTable.vue'
 import type { ModelPlazaGroup, PlazaModel } from '@/api/modelPlaza'
@@ -88,6 +90,26 @@ function mountSection(g: ModelPlazaGroup) {
     }
   })
 }
+
+it('search keeps the API order and model badges without reranking the matches', async () => {
+  const models = [
+    { ...ladderModel(1), name: 'match-a', recommended: true, best_value: true },
+    { ...ladderModel(1), name: 'other' },
+    { ...ladderModel(1), name: 'match-z' }
+  ]
+  const wrapper = mount(ModelPlazaContent, {
+    props: { response: { description: '', groups: [group({ models })] }, loading: false },
+    global: { plugins: [createPinia()], stubs: { GroupBadge: true, PlatformIcon: true, Icon: true } }
+  })
+  const modelCells = () => wrapper.findAll('tbody td:first-child').map(cell => cell.text())
+  const first = 'match-amodelPlaza.badges.recommendedmodelPlaza.badges.bestValue'
+  expect(modelCells()).toEqual([first, 'other', 'match-z'])
+  await wrapper.get('input').setValue('MATCH')
+  expect(modelCells()).toEqual([first, 'match-z'])
+  await wrapper.get('input').setValue('match-a')
+  expect(modelCells()).toEqual([first])
+  wrapper.unmount()
+})
 
 const NOTE = 'modelPlaza.detail.longContextDisabledNote'
 

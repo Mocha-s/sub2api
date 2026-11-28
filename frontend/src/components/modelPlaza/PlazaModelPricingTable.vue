@@ -7,10 +7,10 @@
       <colgroup v-if="showOfficial">
         <col class="w-[17%]" />
         <col class="w-[17%]" />
-        <col class="w-[13%]" />
         <col class="w-[8%]" />
         <col class="w-[7%]" />
         <col class="w-[11%]" />
+        <col class="w-[13%]" />
         <col class="w-[8%]" />
         <col class="w-[6%]" />
         <col class="w-[8%]" />
@@ -32,17 +32,17 @@
           >
             {{ t('modelPlaza.table.routeStatus') }}
           </th>
-          <th
-            :rowspan="showOfficial ? 2 : 1"
-            class="border-r border-gray-100 py-2.5 pl-3 pr-4 text-left align-middle dark:border-dark-700/60"
-          >
-            {{ t('modelPlaza.table.description') }}
-          </th>
-          <th colspan="3" class="pz-bg pt-2 text-center">
+          <th :colspan="showOfficial ? 3 : 1" class="pz-bg pt-2 text-center">
             <div class="pz-title border-b pb-2 font-semibold">
               {{ t('modelPlaza.table.paidPrice') }}
               <span v-if="showOfficial" class="pz-unit ml-1 normal-case font-normal">{{ t('modelPlaza.table.unitPerMillion') }}</span>
             </div>
+          </th>
+          <th
+            :rowspan="showOfficial ? 2 : 1"
+            class="border-l border-gray-100 py-2.5 pl-3 pr-4 text-left align-middle dark:border-dark-700/60"
+          >
+            {{ t('modelPlaza.table.description') }}
           </th>
           <th
             v-if="showOfficial"
@@ -85,10 +85,11 @@
           <td class="border-r border-gray-100 py-2.5 pl-5 pr-4 align-middle dark:border-dark-700/60">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="font-medium text-gray-900 dark:text-white">{{ m.name }}</span>
+              <span v-if="m.recommended" class="badge badge-success">{{ t('modelPlaza.badges.recommended') }}</span>
+              <span v-if="m.best_value" class="badge badge-primary">{{ t('modelPlaza.badges.bestValue') }}</span>
               <span v-for="id in m.upstreamIds" :key="id" class="badge badge-gray break-all">
                 {{ t('modelPlaza.upstreamModel', { id }) }}
               </span>
-              <!-- 时段徽章紧跟模型名,其余徽章排在后面,空间不足时先换行的是它们 -->
               <span
                 v-if="period"
                 class="inline-flex items-center whitespace-nowrap rounded-md bg-gray-100 px-1 py-0.5 font-mono text-[10px] font-medium text-gray-500 dark:bg-dark-700/70 dark:text-dark-300"
@@ -135,11 +136,6 @@
 
           <td class="border-r border-gray-100 px-3 py-2.5 align-middle text-xs dark:border-dark-700/60">
             <PlazaRouteStatus :status="m.status" />
-          </td>
-
-          <td class="border-r border-gray-100 px-3 py-2.5 align-top text-xs leading-5 text-gray-600 dark:border-dark-700/60 dark:text-dark-300">
-            <span v-if="m.description" class="whitespace-pre-line break-words">{{ m.description }}</span>
-            <span v-else class="text-gray-400 dark:text-dark-500">-</span>
           </td>
 
           <!-- token 计费:输入 / 输出 / 缓存(写/读),有阶梯时每档一行;档位标签只放输入列,其余列按行对齐 -->
@@ -214,7 +210,7 @@
 
           <!-- 视频按秒计费:分档(480p/720p/1080p)芯片或单一每秒价 -->
           <template v-else-if="isVideoBillingMode(billingMode(m))">
-            <td colspan="3" class="pz-cell px-3 py-2.5 align-middle">
+            <td :colspan="showOfficial ? 3 : 1" class="pz-cell px-3 py-2.5 align-middle">
               <div
                 v-if="videoIntervals(m).length"
                 class="flex flex-wrap items-center gap-1.5"
@@ -253,7 +249,7 @@
 
           <!-- 按次 / 按图片计费:实付区整体合并,阶梯芯片或单一按次价 -->
           <template v-else>
-            <td colspan="3" class="pz-cell px-3 py-2.5 align-middle">
+            <td :colspan="showOfficial ? 3 : 1" class="pz-cell px-3 py-2.5 align-middle">
               <div
                 v-if="requestIntervals(m).length"
                 class="flex flex-wrap items-center gap-1.5"
@@ -277,6 +273,11 @@
               <span v-else class="text-gray-400 dark:text-dark-500">-</span>
             </td>
           </template>
+
+          <td class="border-l border-gray-100 px-3 py-2.5 align-top text-xs leading-5 text-gray-600 dark:border-dark-700/60 dark:text-dark-300">
+            <span v-if="m.description" class="whitespace-pre-line break-words">{{ m.description }}</span>
+            <span v-else class="text-gray-400 dark:text-dark-500">-</span>
+          </td>
 
           <!-- 官方价格(参考价,不乘倍率;官方有阶梯时每档一行) -->
           <template v-if="billingMode(m) === BILLING_MODE_TOKEN">
@@ -441,26 +442,6 @@ const accentStyle = computed(() => ({ '--plaza-accent': platformAccentColor(prop
 
 const PER_MILLION = 1_000_000
 
-/**
- * 展示顺序:
- * 1. token 计费的排在前,按图/按次计费的沉到末尾——它们的官方 token 价与实付的按张/按次价不同量纲,混排无意义;
- * 2. 组内按官方输出价从高到低,无官方价的排最后;
- * 3. 同价按名称降序(新版本号在前,如 gpt-5.6 先于 gpt-5.5)。
- */
-const sortedModels = computed(() => {
-  return [...props.models].sort((a, b) => {
-    const ta = billingMode(a) === BILLING_MODE_TOKEN
-    const tb = billingMode(b) === BILLING_MODE_TOKEN
-    if (ta !== tb) return ta ? -1 : 1
-    const pa = a.official_pricing?.output_price ?? null
-    const pb = b.official_pricing?.output_price ?? null
-    if (pa != null && pb != null && pa !== pb) return pb - pa
-    if (pa != null && pb == null) return -1
-    if (pa == null && pb != null) return 1
-    return b.name.localeCompare(a.name)
-  })
-})
-
 /** 官方参考价仅适用于 token 计费。 */
 const showOfficial = computed(() => props.models.some((m) => billingMode(m) === BILLING_MODE_TOKEN))
 
@@ -496,7 +477,7 @@ interface PlazaRow {
 }
 
 const rows = computed<PlazaRow[]>(() =>
-  sortedModels.value.flatMap((m) => {
+  props.models.flatMap((m) => {
     const base: PlazaRow = { model: m, period: null, key: `${m.platform}:${m.name}` }
     const periodRows = timePeriods(m).map<PlazaRow>((p, idx) => ({
       model: m,

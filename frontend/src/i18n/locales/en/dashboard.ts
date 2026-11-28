@@ -692,7 +692,9 @@ export default {
     },
     badges: {
       exclusive: 'Exclusive',
-      subscription: 'Subscription'
+      subscription: 'Subscription',
+      recommended: 'Recommended',
+      bestValue: 'Best value'
     },
     detail: {
       noModels: 'No models configured for this group',

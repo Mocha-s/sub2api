@@ -235,8 +235,12 @@ func TestToModelPlazaGroupDTO_TimePricing(t *testing.T) {
 	require.NoError(t, err)
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
-	model := decoded["models"].([]any)[0].(map[string]any)
-	tp := model["time_pricing"].(map[string]any)
+	byName := map[string]map[string]any{}
+	for _, row := range decoded["models"].([]any) {
+		m := row.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	tp := byName["deepseek-chat"]["time_pricing"].(map[string]any)
 	require.Equal(t, "Asia/Shanghai", tp["timezone"])
 	_, hasWeekdaysOnly := tp["weekdays_only"]
 	require.False(t, hasWeekdaysOnly, "未开启仅工作日时字段省略")
@@ -247,8 +251,7 @@ func TestToModelPlazaGroupDTO_TimePricing(t *testing.T) {
 	require.Equal(t, "08:30", first["end_time"])
 	require.InDelta(t, 0.5, first["multiplier"].(float64), 1e-12)
 
-	weekdaysModel := decoded["models"].([]any)[1].(map[string]any)
-	weekdaysTP := weekdaysModel["time_pricing"].(map[string]any)
+	weekdaysTP := byName["deepseek-reasoner"]["time_pricing"].(map[string]any)
 	require.Equal(t, true, weekdaysTP["weekdays_only"])
 }
 
