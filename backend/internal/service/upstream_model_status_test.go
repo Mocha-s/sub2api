@@ -155,6 +155,33 @@ func TestUpstreamModelStatusService_RebuildUsesEffectivePricing(t *testing.T) {
 	}
 }
 
+func TestUpstreamModelStatusService_MegaLegacyRoute(t *testing.T) {
+	const public = "agmg-seedance-2.5-age"
+	group := Group{ID: 19, Status: StatusActive, Platform: PlatformOpenAI}
+	ch := plazaPricedChannel(1, "video", []int64{group.ID}, PlatformOpenAI, public)
+	ch.ModelPricing[0].BillingMode = BillingModePerRequest
+	channels := &ChannelService{groupRepo: &stubGroupRepoForAvailable{activeGroups: []Group{group}}}
+	channels.cache.Store(populateChannelCache([]Channel{ch}, map[int64]string{group.ID: PlatformOpenAI}))
+	accounts := &tokenRefreshCandidateRepo{accounts: []Account{{
+		GroupIDs: []int64{group.ID}, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{"base_url": "https://newapi.megabyai.cc/v1", "model_mapping": map[string]any{public: "T2-seedance-2.5"}},
+	}}}
+	s := newUpstreamModelStatusService(config.UpstreamStatusConfig{}, channels, accounts, nil)
+	rows, err := parseMegaStatus([]byte(`{"success":true,"data":{"window_hours":12,"models":{"T2-seedance-2.5":{"status":"outage","has_valid_data":true,"collection_complete":true,"success_rate":0}}}}`), time.Now())
+	require.NoError(t, err)
+	s.records["megaviews.top"] = rows
+	s.rebuild(t.Context())
+	got := s.StatusFor(group.ID, PlatformOpenAI, public)
+	require.NotNil(t, got, "Mega 的旧 API 域名必须关联同一份状态快照")
+	require.Equal(t, UpstreamStatusDown, got.Level)
+	require.NotNil(t, got.SuccessRate)
+	require.Zero(t, *got.SuccessRate)
+
+	accounts.accounts[0].Credentials["base_url"] = "https://unrelated.megabyai.cc/v1"
+	s.rebuild(t.Context())
+	require.Nil(t, s.StatusFor(group.ID, PlatformOpenAI, public), "未核实的同域主机不能借用 Mega 快照")
+}
+
 func TestUpstreamModelStatusService_StatusFor(t *testing.T) {
 	fresh := &UpstreamModelStatus{Level: UpstreamStatusOK, UpdatedAt: time.Now()}
 	stale := &UpstreamModelStatus{Level: UpstreamStatusOK, UpdatedAt: time.Now().Add(-3 * time.Hour)}

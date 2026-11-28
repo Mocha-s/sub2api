@@ -51,6 +51,6 @@ func TestChannelUpstreamRefs(t *testing.T) {
 		{Host: "aicost.me", Model: "seedance2.0-900-3", Mode: BillingModeVideo},
 		{Host: "megaviews.top", Model: "T5-seedance-2.5", Mode: BillingModeVideo},
 	}, refs, "同主域名同模型去重")
-	require.Equal(t, "", registrableHost("not a url"))
-	require.Equal(t, "cangyuansuanli.cn", registrableHost("https://AI.cangyuansuanli.cn/v1"))
+	require.Equal(t, "", upstreamStatusHost("not a url"))
+	require.Equal(t, "cangyuansuanli.cn", upstreamStatusHost("https://AI.cangyuansuanli.cn/v1"))
 }

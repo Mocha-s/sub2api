@@ -28,13 +28,16 @@ func (s *ChannelService) AdminUpstreamModels(ctx context.Context, accounts []Acc
 	return cache.upstreamModels(accounts), nil
 }
 
-// registrableHost 取 URL 的小写 eTLD+1；解析不出主机返回空串。
-func registrableHost(raw string) string {
+// upstreamStatusHost 仅用于关联快照，不改变账号转发或状态抓取的目的地址。
+func upstreamStatusHost(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Hostname() == "" {
 		return ""
 	}
 	host := strings.ToLower(u.Hostname())
+	if host == "newapi.megabyai.cc" {
+		return "megaviews.top"
+	}
 	if registrable, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
 		return registrable
 	}
@@ -93,7 +96,7 @@ func (c *channelCache) upstreamRefs(accounts []Account, groups map[int64]*Group,
 						id = account.GetMappedModel(input)
 					}
 					if id != "" {
-						refs[upstreamModelRef{Host: registrableHost(account.GetCredential("base_url")), Model: id, Mode: mode}] = struct{}{}
+						refs[upstreamModelRef{Host: upstreamStatusHost(account.GetCredential("base_url")), Model: id, Mode: mode}] = struct{}{}
 					}
 				}
 				if len(refs) == 0 {
