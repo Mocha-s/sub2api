@@ -75,22 +75,24 @@ func TestRefundReportingCleanup_ClaimedAndRetryJobsBlock(t *testing.T) {
 	}
 }
 
-func TestRefundReportingCleanup_CompletedJobPermitsDeletion(t *testing.T) {
-	retention := newChargedUsageRepairFixture(t)
-	jobID := insertRefundReportingJob(t, retention.usageID)
-	_, err := integrationDB.ExecContext(context.Background(), `UPDATE video_task_refund_reporting_jobs SET completed_at=NOW() WHERE id=$1`, jobID)
+func TestRefundReportingCleanup_CompletedJobKeepsReferencedLogButDoesNotBlockOtherLogs(t *testing.T) {
+	ctx := context.Background()
+	protected := newChargedUsageRepairFixture(t)
+	jobID := insertRefundReportingJob(t, protected.usageID)
+	_, err := integrationDB.ExecContext(ctx, `UPDATE video_task_refund_reporting_jobs SET completed_at=NOW() WHERE id=$1`, jobID)
 	require.NoError(t, err)
-	require.NoError(t, newDashboardAggregationRepositoryWithSQL(integrationDB).CleanupUsageLogs(context.Background(), time.Now().Add(time.Hour)))
-	requireUsageExists(t, retention.usageID, false)
 
-	admin := newChargedUsageRepairFixture(t)
-	jobID = insertRefundReportingJob(t, admin.usageID)
-	_, err = integrationDB.ExecContext(context.Background(), `UPDATE video_task_refund_reporting_jobs SET completed_at=NOW() WHERE id=$1`, jobID)
+	other := newChargedUsageRepairFixture(t)
+	require.NoError(t, newDashboardAggregationRepositoryWithSQL(integrationDB).CleanupUsageLogs(ctx, time.Now().Add(time.Hour)))
+	requireUsageExists(t, protected.usageID, true)
+	requireUsageExists(t, other.usageID, false)
+
+	deleted, err := newUsageCleanupRepositoryWithSQL(nil, integrationDB).DeleteUsageLogsBatch(ctx, usageCleanupRange(t, protected.usageID, protected.userID), 1)
 	require.NoError(t, err)
-	deleted, err := newUsageCleanupRepositoryWithSQL(nil, integrationDB).DeleteUsageLogsBatch(context.Background(), usageCleanupRange(t, admin.usageID, admin.userID), 10)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), deleted)
-	requireUsageExists(t, admin.usageID, false)
+	require.Zero(t, deleted)
+	var completed bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT completed_at IS NOT NULL FROM video_task_refund_reporting_jobs WHERE id=$1`, jobID).Scan(&completed))
+	require.True(t, completed)
 }
 
 func TestRefundReportingCleanup_ConcurrentRefundInsertSerializesWithoutLosingJob(t *testing.T) {
@@ -125,7 +127,7 @@ func TestRefundReportingCleanup_ConcurrentRefundInsertSerializesWithoutLosingJob
 	require.Equal(t, 1, jobs)
 }
 
-func TestRefundReportingCleanup_ProcessesCorrectionThenAllowsCleanup(t *testing.T) {
+func TestRefundReportingCleanup_ProcessesCorrectionWithoutLosingReferencedLog(t *testing.T) {
 	f := newChargedUsageRepairFixture(t)
 	insertRefundReportingJob(t, f.usageID)
 	_, err := integrationDB.ExecContext(context.Background(), `UPDATE video_task_refund_reporting_jobs SET next_attempt_at=NOW()+INTERVAL '1 hour' WHERE usage_log_id<>$1 AND completed_at IS NULL`, f.usageID)
@@ -139,8 +141,8 @@ func TestRefundReportingCleanup_ProcessesCorrectionThenAllowsCleanup(t *testing.
 
 	deleted, err := newUsageCleanupRepositoryWithSQL(nil, integrationDB).DeleteUsageLogsBatch(context.Background(), usageCleanupRange(t, f.usageID, f.userID), 10)
 	require.NoError(t, err)
-	require.Equal(t, int64(1), deleted)
-	requireUsageExists(t, f.usageID, false)
+	require.Zero(t, deleted)
+	requireUsageExists(t, f.usageID, true)
 }
 
 func TestUsageLogsCleanupBatch_PartitionedTableDeletesOnlySelectedIDs(t *testing.T) {
@@ -150,28 +152,27 @@ func TestUsageLogsCleanupBatch_PartitionedTableDeletesOnlySelectedIDs(t *testing
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `
-		CREATE TEMP TABLE cleanup_usage_logs (id BIGINT NOT NULL, created_at TIMESTAMPTZ NOT NULL) PARTITION BY RANGE (created_at);
-		CREATE TEMP TABLE cleanup_usage_logs_old PARTITION OF cleanup_usage_logs FOR VALUES FROM ('2025-01-01') TO ('2025-02-01');
-		CREATE TEMP TABLE cleanup_usage_logs_new PARTITION OF cleanup_usage_logs FOR VALUES FROM ('2025-02-01') TO ('2025-03-01');
-		CREATE TEMP TABLE cleanup_reporting_jobs (id BIGSERIAL PRIMARY KEY, usage_log_id BIGINT NOT NULL, completed_at TIMESTAMPTZ);
-		INSERT INTO cleanup_usage_logs VALUES (101,'2025-01-10'),(102,'2025-01-11'),(201,'2025-02-10'),(202,'2025-02-11');
-		INSERT INTO cleanup_reporting_jobs (usage_log_id,completed_at) VALUES (101,NOW()),(201,NOW());
+		CREATE TEMP TABLE usage_logs (id BIGINT NOT NULL, created_at TIMESTAMPTZ NOT NULL) PARTITION BY RANGE (created_at);
+		CREATE TEMP TABLE usage_logs_202501 PARTITION OF usage_logs FOR VALUES FROM ('2025-01-01') TO ('2025-02-01');
+		CREATE TEMP TABLE usage_logs_202502 PARTITION OF usage_logs FOR VALUES FROM ('2025-02-01') TO ('2025-03-01');
+		CREATE TEMP TABLE video_task_refund_reporting_jobs (usage_log_id BIGINT NOT NULL UNIQUE, completed_at TIMESTAMPTZ);
+		INSERT INTO usage_logs VALUES (102,'2025-01-09'),(101,'2025-01-10'),(201,'2025-02-10'),(202,'2025-02-11');
+		INSERT INTO video_task_refund_reporting_jobs VALUES (101,NOW()),(201,NOW());
 	`)
 	require.NoError(t, err)
 
 	var oldCTID, newCTID string
-	require.NoError(t, tx.QueryRowContext(ctx, `SELECT ctid::text FROM cleanup_usage_logs WHERE id=101`).Scan(&oldCTID))
-	require.NoError(t, tx.QueryRowContext(ctx, `SELECT ctid::text FROM cleanup_usage_logs WHERE id=201`).Scan(&newCTID))
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT ctid::text FROM usage_logs WHERE id=102`).Scan(&oldCTID))
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT ctid::text FROM usage_logs WHERE id=201`).Scan(&newCTID))
 	require.Equal(t, oldCTID, newCTID, "fixture must exercise reused partition-local ctid")
 
-	result, err := tx.ExecContext(ctx, buildUsageLogsCleanupBatchSQL("cleanup_usage_logs", "cleanup_reporting_jobs"), time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC), 100)
-	require.NoError(t, err)
-	deleted, err := result.RowsAffected()
-	require.NoError(t, err)
-	require.Equal(t, int64(2), deleted)
+	repo := newDashboardAggregationRepositoryWithSQL(tx)
+	cutoff := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, repo.dropUsageLogsPartitions(ctx, cutoff))
+	require.NoError(t, repo.cleanupUsageLogsBatches(ctx, cutoff))
 
 	var remainingIDs []int64
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM cleanup_usage_logs ORDER BY id`)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM usage_logs ORDER BY id`)
 	require.NoError(t, err)
 	defer rows.Close()
 	for rows.Next() {
@@ -180,10 +181,10 @@ func TestUsageLogsCleanupBatch_PartitionedTableDeletesOnlySelectedIDs(t *testing
 		remainingIDs = append(remainingIDs, id)
 	}
 	require.NoError(t, rows.Err())
-	require.Equal(t, []int64{201, 202}, remainingIDs)
+	require.Equal(t, []int64{101, 201, 202}, remainingIDs)
 
 	var remainingJobUsageIDs []int64
-	jobRows, err := tx.QueryContext(ctx, `SELECT usage_log_id FROM cleanup_reporting_jobs ORDER BY usage_log_id`)
+	jobRows, err := tx.QueryContext(ctx, `SELECT usage_log_id FROM video_task_refund_reporting_jobs ORDER BY usage_log_id`)
 	require.NoError(t, err)
 	defer jobRows.Close()
 	for jobRows.Next() {
@@ -192,5 +193,5 @@ func TestUsageLogsCleanupBatch_PartitionedTableDeletesOnlySelectedIDs(t *testing
 		remainingJobUsageIDs = append(remainingJobUsageIDs, id)
 	}
 	require.NoError(t, jobRows.Err())
-	require.Equal(t, []int64{201}, remainingJobUsageIDs, "completed jobs outside the selected IDs must remain")
+	require.Equal(t, []int64{101, 201}, remainingJobUsageIDs, "completed jobs must remain")
 }

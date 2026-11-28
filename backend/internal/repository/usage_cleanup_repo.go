@@ -296,14 +296,15 @@ func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filte
 	}
 	query := fmt.Sprintf(`
 		WITH target AS (
-			SELECT id
+			SELECT tableoid, ctid
 			FROM usage_logs
-			WHERE %s
+			WHERE (%s) AND `+usageLogWithoutRefundReportingJob+`
 			ORDER BY created_at ASC, id ASC
 			LIMIT $%d
+			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM usage_logs
-		WHERE id IN (SELECT id FROM target)
+		WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM target)
 		RETURNING created_at
 	`, whereClause, len(args))
 
@@ -338,14 +339,15 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx 
 	}
 	query := fmt.Sprintf(`
 		WITH target AS (
-			SELECT id
+			SELECT tableoid, ctid
 			FROM usage_logs
-			WHERE %s
+			WHERE (%s) AND `+usageLogWithoutRefundReportingJob+`
 			ORDER BY created_at ASC, id ASC
 			LIMIT $%d
+			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM usage_logs
-		WHERE id IN (SELECT id FROM target)
+		WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM target)
 		RETURNING created_at
 	`, whereClause, len(args))
 	rows, err := tx.QueryContext(ctx, query, args...)

@@ -22,6 +22,11 @@ type dashboardAggregationRepository struct {
 const usageLogsCleanupBatchSize = 10000
 const usageBillingDedupCleanupBatchSize = 10000
 
+// 已完成的退款报表任务同样持有用量日志外键，不能为清理日志而删除任务。
+const usageLogWithoutRefundReportingJob = `NOT EXISTS (
+	SELECT 1 FROM video_task_refund_reporting_jobs j WHERE j.usage_log_id = usage_logs.id
+)`
+
 // NewDashboardAggregationRepository 创建仪表盘预聚合仓储。
 func NewDashboardAggregationRepository(sqlDB *sql.DB) service.DashboardAggregationRepository {
 	if sqlDB == nil {
@@ -266,9 +271,10 @@ func (r *dashboardAggregationRepository) cleanupUsageLogsBatches(ctx context.Con
 			WITH victims AS (
 				SELECT tableoid, ctid
 				FROM usage_logs
-				WHERE created_at < $1
+				WHERE created_at < $1 AND `+usageLogWithoutRefundReportingJob+`
 				ORDER BY created_at ASC, id ASC
 				LIMIT $2
+				FOR UPDATE SKIP LOCKED
 			)
 			DELETE FROM usage_logs
 			WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM victims)
@@ -303,9 +309,10 @@ func cleanupUsageLogsBatchWithRollupInvalidation(ctx context.Context, db *sql.DB
 		WITH victims AS (
 			SELECT tableoid, ctid
 			FROM usage_logs
-			WHERE created_at < $1
+			WHERE created_at < $1 AND `+usageLogWithoutRefundReportingJob+`
 			ORDER BY created_at ASC, id ASC
 			LIMIT $2
+			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM usage_logs
 		WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM victims)
@@ -639,11 +646,30 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartitions(ctx context.Con
 		return nil
 	}
 	for _, partition := range partitions {
-		if _, err := r.sql.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(partition.name))); err != nil {
+		canDrop, err := lockUsageLogsPartitionForDrop(ctx, r.sql, partition.name)
+		if err != nil {
 			return err
+		}
+		if canDrop {
+			if _, err := r.sql.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(partition.name))); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+func lockUsageLogsPartitionForDrop(ctx context.Context, tx sqlExecutor, name string) (bool, error) {
+	partition := pq.QuoteIdentifier(name)
+	// 持有分区锁到提交，防止检查后、删除分区前插入新的退款引用。
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE "+partition+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+		return false, err
+	}
+	var canDrop bool
+	err := scanSingleRow(ctx, tx, `SELECT NOT EXISTS (
+		SELECT 1 FROM video_task_refund_reporting_jobs j JOIN `+partition+` u ON j.usage_log_id = u.id
+	)`, nil, &canDrop)
+	return canDrop, err
 }
 
 func dropUsageLogsPartitionWithRollupInvalidation(ctx context.Context, db *sql.DB, name string, monthStart time.Time) error {
@@ -658,6 +684,13 @@ func dropUsageLogsPartitionWithRollupInvalidation(ctx context.Context, db *sql.D
 
 	if err := lockGroupUsageRollupState(ctx, tx); err != nil {
 		return rollback(err)
+	}
+	canDrop, err := lockUsageLogsPartitionForDrop(ctx, tx, name)
+	if err != nil {
+		return rollback(err)
+	}
+	if !canDrop {
+		return tx.Commit()
 	}
 	if err := invalidateGroupUsageRollupsAt(ctx, tx, monthStart); err != nil {
 		return rollback(err)
