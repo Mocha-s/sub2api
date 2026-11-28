@@ -40,6 +40,7 @@ interface VideoBillingRow {
 }
 
 interface RefundBillingRow {
+  request_id?: string | null
   actual_cost?: number | null
   total_cost?: number | null
   account_stats_cost?: number | null
@@ -75,9 +76,12 @@ export function netTotalCost(row: RefundBillingRow | null | undefined): number {
 }
 
 export function grossAccountCost(row: RefundBillingRow | null | undefined): number {
-  const result = row?.account_stats_cost != null
-    ? row.account_stats_cost
-    : (row?.total_cost ?? 0) * (row?.account_rate_multiplier ?? 1)
+  const base = row?.account_stats_cost ?? row?.total_cost ?? 0
+  // Historical video settlements can have billing_mode=per_request and video_count=0.
+  const isSettlement = /^video:task_[0-9a-f]{32}:charge$/.test(row?.request_id ?? '')
+  const result = isSettlement && row?.account_stats_cost != null
+    ? base
+    : base * (row?.account_rate_multiplier ?? 1)
   return Number.isFinite(result) ? result : 0
 }
 

@@ -101,6 +101,10 @@ func NewVideoTaskSettlementService(repo VideoTaskSettlementRepository, tasks Vid
 	return service
 }
 
+// VideoTaskChargeRequestIDPattern matches settlement IDs generated with GenerateVideoPublicTaskID.
+// Historical per-request video rows may have no video_count, but still use this ID.
+const VideoTaskChargeRequestIDPattern = `^video:task_[0-9a-f]{32}:charge$`
+
 func VideoTaskChargeRequestID(publicTaskID string) string {
 	return "video:" + strings.TrimSpace(publicTaskID) + ":charge"
 }

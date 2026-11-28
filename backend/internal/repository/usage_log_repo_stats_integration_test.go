@@ -145,6 +145,46 @@ func TestUsageLog_GetStatsWithFilters_AggregatesAndEndpoints(t *testing.T) {
 	require.NotEmpty(t, stats.EndpointPaths)
 }
 
+func TestUsageLog_AccountCostDoesNotMultiplyVideoSettlementsTwice(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	client := tx.Client()
+	repo := newUsageLogRepositoryWithSQL(client, tx)
+	user := mustCreateUser(t, client, &service.User{Email: "video-account-cost@test.com"})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "sk-video-account-cost", Name: "k"})
+	account := mustCreateAccount(t, client, &service.Account{Name: "video-account-cost-account"})
+	start := time.Date(2025, 5, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	_, err := tx.ExecContext(ctx, "DELETE FROM usage_logs WHERE created_at >= $1 AND created_at < $2", start, end)
+	require.NoError(t, err)
+	rate, grossVideo, ordinaryBase := 0.1, 11.5, 20.0
+	mode := string(service.BillingModePerRequest)
+	for _, u := range []*service.UsageLog{
+		{RequestID: service.VideoTaskChargeRequestID("task_0123456789abcdef0123456789abcdef"), TotalCost: 115, ActualCost: 17.365, AccountStatsCost: &grossVideo},
+		{RequestID: "ordinary-per-request", TotalCost: 25, ActualCost: 7, AccountStatsCost: &ordinaryBase},
+		{RequestID: "ordinary-without-override", TotalCost: 30, ActualCost: 8},
+	} {
+		u.UserID, u.APIKeyID, u.AccountID, u.Model = user.ID, key.ID, account.ID, "billing-case"
+		u.BillingMode, u.AccountRateMultiplier, u.CreatedAt = &mode, &rate, start.Add(time.Minute)
+		_, err := repo.Create(ctx, u)
+		require.NoError(t, err)
+	}
+	stats, err := repo.GetStatsWithFilters(ctx, usagestats.UsageLogFilters{AccountID: account.ID, StartTime: &start, EndTime: &end})
+	require.NoError(t, err)
+	require.NotNil(t, stats.TotalAccountCost)
+	require.InDelta(t, 16.5, *stats.TotalAccountCost, 1e-9)
+	require.InDelta(t, 32.365, stats.TotalActualCost, 1e-9)
+	window, err := repo.GetAccountWindowStats(ctx, account.ID, start)
+	require.NoError(t, err)
+	require.InDelta(t, 16.5, window.Cost, 1e-9)
+	require.NoError(t, newDashboardAggregationRepositoryWithSQL(tx).AggregateRange(ctx, start, end))
+	var hourly, daily float64
+	require.NoError(t, scanSingleRow(ctx, tx, "SELECT account_cost FROM usage_dashboard_hourly WHERE bucket_start=$1", []any{start}, &hourly))
+	require.NoError(t, scanSingleRow(ctx, tx, "SELECT account_cost FROM usage_dashboard_daily WHERE bucket_date=$1", []any{start}, &daily))
+	require.InDelta(t, 16.5, hourly, 1e-9)
+	require.InDelta(t, 16.5, daily, 1e-9)
+}
+
 func TestUsageLog_GetStatsWithFilters_UsesNetRefundedCosts(t *testing.T) {
 	ctx := context.Background()
 	tx := testEntTx(t)

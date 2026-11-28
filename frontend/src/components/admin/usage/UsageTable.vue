@@ -230,7 +230,7 @@
               </div>
             </div>
             <div v-if="showAccountBilling && row.account_rate_multiplier != null" class="mt-0.5 text-[11px] text-orange-500 dark:text-orange-400">
-              A ${{ accountBilled(row).toFixed(6) }}
+              A ${{ grossAccountCost(row).toFixed(6) }}
             </div>
           </div>
         </template>
@@ -527,13 +527,7 @@
             <div class="flex items-center justify-between gap-6">
               <span class="text-gray-400">{{ t('usage.accountBilled') }}</span>
               <span class="font-semibold text-green-400">
-                ${{ accountBilled({
-                  total_cost: tooltipData?.total_cost,
-                  account_stats_cost: tooltipData?.account_stats_cost,
-                  account_rate_multiplier: tooltipData?.account_rate_multiplier,
-                  video_count: tooltipData?.video_count,
-                  billing_mode: tooltipData?.billing_mode,
-                }).toFixed(8) }}
+                ${{ grossAccountCost(tooltipData).toFixed(8) }}
               </span>
             </div>
           </template>
@@ -567,7 +561,7 @@ import {
   getBillingModeLabel,
   getBillingModeBadgeClass,
   isImageUsage,
-  isVideoBillingMode,
+  grossAccountCost,
   getDisplayBillingMode,
   imageUnitPrice,
 } from '@/utils/billingMode'
@@ -584,17 +578,6 @@ import {
   textInputTokens,
   hasImageInputCost,
 } from '@/utils/imageUsage'
-
-/** Video settlements already store the final account cost after the multiplier. */
-function accountBilled(row: { total_cost?: number | null; account_stats_cost?: number | null; account_rate_multiplier?: number | null; video_count?: number | null; billing_mode?: string | null }): number {
-  if (row.account_stats_cost != null && ((row.video_count ?? 0) > 0 || isVideoBillingMode(row.billing_mode))) {
-    return Number.isFinite(row.account_stats_cost) ? row.account_stats_cost : 0
-  }
-  const base = row.account_stats_cost != null ? row.account_stats_cost : (row.total_cost ?? 0)
-  const result = base * (row.account_rate_multiplier ?? 1)
-  return Number.isNaN(result) ? 0 : result
-}
-
 
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'

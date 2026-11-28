@@ -366,8 +366,9 @@ describe('admin UsageTable tooltip', () => {
     wrapper.unmount()
   })
 
-  it.each(['video', 'video_reference'])('does not multiply settled video account cost twice (%s)', async billingMode => {
-    const row = { ...baseImageRow, billing_mode: billingMode, image_count: 0, video_count: 1,
+  it.each(['video', 'video_reference', 'per_request'])('does not multiply settled video account cost twice (%s)', async billingMode => {
+    const row = { ...baseImageRow, billing_mode: billingMode, image_count: 0, video_count: billingMode === 'per_request' ? 0 : 1,
+      request_id: 'video:task_0123456789abcdef0123456789abcdef:charge',
       total_cost: 6.5, actual_cost: 6.5, account_stats_cost: 0.65, account_rate_multiplier: 0.1 }
     const wrapper = mount(UsageTable, {
       props: { data: [row], loading: false, columns: [] },

@@ -53,9 +53,10 @@ func usageLogNetAccountCostExpr(alias string) string {
 }
 
 func usageLogGrossAccountCostExpr(alias string) string {
-	return fmt.Sprintf("COALESCE(%s, %s * COALESCE(%s, 1))",
-		usageLogCostColumn(alias, "account_stats_cost"), usageLogCostColumn(alias, "total_cost"),
-		usageLogCostColumn(alias, "account_rate_multiplier"))
+	stats := usageLogCostColumn(alias, "account_stats_cost")
+	return fmt.Sprintf("(CASE WHEN %s ~ '%s' AND %s IS NOT NULL THEN %s ELSE COALESCE(%s, %s) * COALESCE(%s, 1) END)",
+		usageLogCostColumn(alias, "request_id"), service.VideoTaskChargeRequestIDPattern, stats, stats,
+		stats, usageLogCostColumn(alias, "total_cost"), usageLogCostColumn(alias, "account_rate_multiplier"))
 }
 
 func usageLogNetStoredCostExpr(alias, grossColumn, refundColumn string) string {

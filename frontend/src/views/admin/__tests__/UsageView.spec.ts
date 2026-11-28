@@ -799,4 +799,19 @@ describe('admin UsageView model audit export', () => {
 		expect(row.slice(4, 8)).toEqual(['gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'Yes'])
 		expect(saveAs).toHaveBeenCalledTimes(1)
 	})
+
+	it('exports the settled account cost for historical per-request video', async () => {
+		exportList.mockResolvedValueOnce({
+			items: [{ request_id: 'video:task_0123456789abcdef0123456789abcdef:charge', billing_mode: 'per_request', video_count: 0,
+				total_cost: 115, actual_cost: 17.365, account_stats_cost: 11.5, account_rate_multiplier: 0.1 }],
+			total: 1,
+		})
+		const wrapper = mountRouteFilteredUsageView()
+		await (wrapper.vm as any).exportToExcel()
+		const headers = aoaToSheet.mock.calls[0][0][0]
+		const row = sheetAddAoa.mock.calls[0][1][0]
+		expect(row[headers.indexOf('usage.accountBilled')]).toBe('11.500000')
+		expect(row[headers.indexOf('usage.userBilled')]).toBe('17.365000')
+		wrapper.unmount()
+	})
 })
