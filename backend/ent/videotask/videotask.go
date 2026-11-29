@@ -37,6 +37,10 @@ const (
 	FieldAccountID = "account_id"
 	// FieldChannelID holds the string denoting the channel_id field in the database.
 	FieldChannelID = "channel_id"
+	// FieldRoutingGroupID holds the string denoting the routing_group_id field in the database.
+	FieldRoutingGroupID = "routing_group_id"
+	// FieldRoutingChannelID holds the string denoting the routing_channel_id field in the database.
+	FieldRoutingChannelID = "routing_channel_id"
 	// FieldRequestedModel holds the string denoting the requested_model field in the database.
 	FieldRequestedModel = "requested_model"
 	// FieldUpstreamModel holds the string denoting the upstream_model field in the database.
@@ -130,6 +134,8 @@ var Columns = []string{
 	FieldSubscriptionID,
 	FieldAccountID,
 	FieldChannelID,
+	FieldRoutingGroupID,
+	FieldRoutingChannelID,
 	FieldRequestedModel,
 	FieldUpstreamModel,
 	FieldBillingModel,
@@ -310,6 +316,16 @@ func ByAccountID(opts ...sql.OrderTermOption) OrderOption {
 // ByChannelID orders the results by the channel_id field.
 func ByChannelID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldChannelID, opts...).ToFunc()
+}
+
+// ByRoutingGroupID orders the results by the routing_group_id field.
+func ByRoutingGroupID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRoutingGroupID, opts...).ToFunc()
+}
+
+// ByRoutingChannelID orders the results by the routing_channel_id field.
+func ByRoutingChannelID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRoutingChannelID, opts...).ToFunc()
 }
 
 // ByRequestedModel orders the results by the requested_model field.

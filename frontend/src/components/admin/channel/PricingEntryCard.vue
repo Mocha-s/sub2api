@@ -233,7 +233,7 @@
           </div>
 
           <!-- Tiers -->
-          <div class="mt-3 flex items-center justify-between">
+          <div v-if="!fixedMedia" class="mt-3 flex items-center justify-between">
             <label class="text-xs font-medium text-gray-500 dark:text-gray-400">
               {{ t('admin.channels.form.requestTiers') }}
             </label>
@@ -251,7 +251,7 @@
               @remove="removeInterval(idx)"
             />
           </div>
-          <div v-else class="mt-2 rounded border border-dashed border-gray-300 p-3 text-center text-xs text-gray-400 dark:border-dark-500">
+          <div v-else-if="!fixedMedia" class="mt-2 rounded border border-dashed border-gray-300 p-3 text-center text-xs text-gray-400 dark:border-dark-500">
             {{ t('admin.channels.form.noTiersYet') }}
           </div>
         </div>
@@ -268,7 +268,7 @@
           </div>
 
           <!-- Image tiers -->
-          <div class="mt-3 flex items-center justify-between">
+          <div v-if="!fixedMedia" class="mt-3 flex items-center justify-between">
             <label class="text-xs font-medium text-gray-500 dark:text-gray-400">
               {{ t('admin.channels.form.imageTiers') }}
             </label>
@@ -308,14 +308,14 @@
               <input :id="videoReferenceDefaultPriceId" :value="entry.video_reference_price_per_second" @input="emitField('video_reference_price_per_second', ($event.target as HTMLInputElement).value)"
                 type="number" step="any" min="0" class="input mt-0.5 text-sm" :placeholder="t('admin.channels.form.pricePlaceholder')" />
             </div>
-            <div>
+            <div v-if="!fixedMedia">
               <label :for="videoDefaultSecondsId" class="text-xs font-medium text-gray-500 dark:text-gray-400">
                 {{ t('admin.channels.form.videoDefaultSeconds') }}
               </label>
               <input :id="videoDefaultSecondsId" :value="entry.video_default_seconds" @input="emitField('video_default_seconds', ($event.target as HTMLInputElement).value)"
                 type="number" step="1" min="1" max="3600" required class="input mt-0.5 text-sm" />
             </div>
-            <div>
+            <div v-if="!fixedMedia">
               <label :for="videoAllowedSecondsId" class="text-xs font-medium text-gray-500 dark:text-gray-400">
                 {{ t('admin.channels.form.videoAllowedSeconds') }}
               </label>
@@ -337,7 +337,7 @@
             </p>
           </div>
 
-          <div class="mt-3 flex items-center justify-between">
+          <div v-if="!fixedMedia" class="mt-3 flex items-center justify-between">
             <label class="text-xs font-medium text-gray-500 dark:text-gray-400">
               {{ t('admin.channels.form.videoTiers') }}
             </label>
@@ -358,7 +358,7 @@
           </div>
         </div>
 
-        <div class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="reasoning-effort-multipliers">
+        <div v-if="!fixedMedia" class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="reasoning-effort-multipliers">
           <div class="flex items-center justify-between gap-2">
             <label class="text-xs font-medium text-gray-500 dark:text-gray-400">
               {{ t('admin.channels.form.reasoningEffortMultipliers') }}
@@ -419,6 +419,7 @@ const props = withDefaults(defineProps<{
   entry: PricingFormEntry
   platform?: string
   upstreamModels?: (model: string) => string[]
+  fixedMedia?: boolean
   hideTokenIntervals?: boolean
   enableTimePricing?: boolean
   enableTierMultipliers?: boolean
@@ -455,7 +456,7 @@ const billingModeOptions = computed(() => [
   { value: 'image', label: t('admin.channels.billingMode.image') },
   { value: 'video', label: t('admin.channels.billingMode.video') },
   { value: 'video_reference', label: t('admin.channels.billingMode.videoReference') }
-])
+].filter(option => !props.fixedMedia || ['per_request', 'image', 'video'].includes(option.value)))
 
 const billingModeLabel = computed(() => {
   const opt = billingModeOptions.value.find(o => o.value === props.entry.billing_mode)

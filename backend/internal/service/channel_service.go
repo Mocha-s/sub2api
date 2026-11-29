@@ -160,6 +160,8 @@ type ChannelCachePubSub interface {
 
 // ChannelService 渠道管理服务
 type ChannelService struct {
+	mediaAccounts        AccountRepository
+	mediaTargets         CompositeGroupTargetRepository
 	repo                 ChannelRepository
 	groupRepo            GroupRepository
 	authCacheInvalidator APIKeyAuthCacheInvalidator
@@ -923,6 +925,7 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 	}
 
 	channel := &Channel{
+		SourceGroupID:              input.SourceGroupID,
 		Name:                       input.Name,
 		Description:                input.Description,
 		Status:                     StatusActive,
@@ -938,13 +941,18 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 	}
 	channel.normalizeBillingModelSource()
 
-	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
+	if err := validateChannelSalePricing(channel); err != nil {
 		return nil, err
 	}
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
 
+	if channel.SourceGroupID != nil {
+		if _, e := s.exclusiveMediaGroups(ctx, channel); e != nil {
+			return nil, e
+		}
+	}
 	if err := s.repo.Create(ctx, channel); err != nil {
 		return nil, fmt.Errorf("create channel: %w", err)
 	}
@@ -980,13 +988,18 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 		return nil, err
 	}
 
-	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
+	if err := validateChannelSalePricing(channel); err != nil {
 		return nil, err
 	}
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
 
+	if channel.SourceGroupID != nil && channel.IsActive() {
+		if _, e := s.exclusiveMediaGroups(ctx, channel); e != nil {
+			return nil, e
+		}
+	}
 	oldGroupIDs := s.getOldGroupIDs(ctx, id)
 
 	if err := s.repo.Update(ctx, channel); err != nil {
@@ -1006,6 +1019,9 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 
 // applyUpdateInput 将更新请求的字段应用到渠道实体上。
 func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel, input *UpdateChannelInput) error {
+	if input.SourceGroupID.Set {
+		channel.SourceGroupID = input.SourceGroupID.Value
+	}
 	if input.Name != "" && input.Name != channel.Name {
 		exists, err := s.repo.ExistsByNameExcluding(ctx, input.Name, channel.ID)
 		if err != nil {
@@ -1236,6 +1252,7 @@ func detectConflicts(entries []modelEntry, platform, errCode, label string) erro
 
 // CreateChannelInput 创建渠道输入
 type CreateChannelInput struct {
+	SourceGroupID              *int64
 	Name                       string
 	Description                string
 	GroupIDs                   []int64
@@ -1251,6 +1268,7 @@ type CreateChannelInput struct {
 
 // UpdateChannelInput 更新渠道输入
 type UpdateChannelInput struct {
+	SourceGroupID              NullableInt64Update
 	Name                       string
 	Description                *string
 	Status                     string

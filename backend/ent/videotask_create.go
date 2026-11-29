@@ -134,6 +134,34 @@ func (_c *VideoTaskCreate) SetNillableChannelID(v *int64) *VideoTaskCreate {
 	return _c
 }
 
+// SetRoutingGroupID sets the "routing_group_id" field.
+func (_c *VideoTaskCreate) SetRoutingGroupID(v int64) *VideoTaskCreate {
+	_c.mutation.SetRoutingGroupID(v)
+	return _c
+}
+
+// SetNillableRoutingGroupID sets the "routing_group_id" field if the given value is not nil.
+func (_c *VideoTaskCreate) SetNillableRoutingGroupID(v *int64) *VideoTaskCreate {
+	if v != nil {
+		_c.SetRoutingGroupID(*v)
+	}
+	return _c
+}
+
+// SetRoutingChannelID sets the "routing_channel_id" field.
+func (_c *VideoTaskCreate) SetRoutingChannelID(v int64) *VideoTaskCreate {
+	_c.mutation.SetRoutingChannelID(v)
+	return _c
+}
+
+// SetNillableRoutingChannelID sets the "routing_channel_id" field if the given value is not nil.
+func (_c *VideoTaskCreate) SetNillableRoutingChannelID(v *int64) *VideoTaskCreate {
+	if v != nil {
+		_c.SetRoutingChannelID(*v)
+	}
+	return _c
+}
+
 // SetRequestedModel sets the "requested_model" field.
 func (_c *VideoTaskCreate) SetRequestedModel(v string) *VideoTaskCreate {
 	_c.mutation.SetRequestedModel(v)
@@ -882,6 +910,14 @@ func (_c *VideoTaskCreate) createSpec() (*VideoTask, *sqlgraph.CreateSpec) {
 		_spec.SetField(videotask.FieldChannelID, field.TypeInt64, value)
 		_node.ChannelID = &value
 	}
+	if value, ok := _c.mutation.RoutingGroupID(); ok {
+		_spec.SetField(videotask.FieldRoutingGroupID, field.TypeInt64, value)
+		_node.RoutingGroupID = &value
+	}
+	if value, ok := _c.mutation.RoutingChannelID(); ok {
+		_spec.SetField(videotask.FieldRoutingChannelID, field.TypeInt64, value)
+		_node.RoutingChannelID = &value
+	}
 	if value, ok := _c.mutation.RequestedModel(); ok {
 		_spec.SetField(videotask.FieldRequestedModel, field.TypeString, value)
 		_node.RequestedModel = value
@@ -1265,6 +1301,54 @@ func (u *VideoTaskUpsert) AddChannelID(v int64) *VideoTaskUpsert {
 // ClearChannelID clears the value of the "channel_id" field.
 func (u *VideoTaskUpsert) ClearChannelID() *VideoTaskUpsert {
 	u.SetNull(videotask.FieldChannelID)
+	return u
+}
+
+// SetRoutingGroupID sets the "routing_group_id" field.
+func (u *VideoTaskUpsert) SetRoutingGroupID(v int64) *VideoTaskUpsert {
+	u.Set(videotask.FieldRoutingGroupID, v)
+	return u
+}
+
+// UpdateRoutingGroupID sets the "routing_group_id" field to the value that was provided on create.
+func (u *VideoTaskUpsert) UpdateRoutingGroupID() *VideoTaskUpsert {
+	u.SetExcluded(videotask.FieldRoutingGroupID)
+	return u
+}
+
+// AddRoutingGroupID adds v to the "routing_group_id" field.
+func (u *VideoTaskUpsert) AddRoutingGroupID(v int64) *VideoTaskUpsert {
+	u.Add(videotask.FieldRoutingGroupID, v)
+	return u
+}
+
+// ClearRoutingGroupID clears the value of the "routing_group_id" field.
+func (u *VideoTaskUpsert) ClearRoutingGroupID() *VideoTaskUpsert {
+	u.SetNull(videotask.FieldRoutingGroupID)
+	return u
+}
+
+// SetRoutingChannelID sets the "routing_channel_id" field.
+func (u *VideoTaskUpsert) SetRoutingChannelID(v int64) *VideoTaskUpsert {
+	u.Set(videotask.FieldRoutingChannelID, v)
+	return u
+}
+
+// UpdateRoutingChannelID sets the "routing_channel_id" field to the value that was provided on create.
+func (u *VideoTaskUpsert) UpdateRoutingChannelID() *VideoTaskUpsert {
+	u.SetExcluded(videotask.FieldRoutingChannelID)
+	return u
+}
+
+// AddRoutingChannelID adds v to the "routing_channel_id" field.
+func (u *VideoTaskUpsert) AddRoutingChannelID(v int64) *VideoTaskUpsert {
+	u.Add(videotask.FieldRoutingChannelID, v)
+	return u
+}
+
+// ClearRoutingChannelID clears the value of the "routing_channel_id" field.
+func (u *VideoTaskUpsert) ClearRoutingChannelID() *VideoTaskUpsert {
+	u.SetNull(videotask.FieldRoutingChannelID)
 	return u
 }
 
@@ -2157,6 +2241,62 @@ func (u *VideoTaskUpsertOne) UpdateChannelID() *VideoTaskUpsertOne {
 func (u *VideoTaskUpsertOne) ClearChannelID() *VideoTaskUpsertOne {
 	return u.Update(func(s *VideoTaskUpsert) {
 		s.ClearChannelID()
+	})
+}
+
+// SetRoutingGroupID sets the "routing_group_id" field.
+func (u *VideoTaskUpsertOne) SetRoutingGroupID(v int64) *VideoTaskUpsertOne {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.SetRoutingGroupID(v)
+	})
+}
+
+// AddRoutingGroupID adds v to the "routing_group_id" field.
+func (u *VideoTaskUpsertOne) AddRoutingGroupID(v int64) *VideoTaskUpsertOne {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.AddRoutingGroupID(v)
+	})
+}
+
+// UpdateRoutingGroupID sets the "routing_group_id" field to the value that was provided on create.
+func (u *VideoTaskUpsertOne) UpdateRoutingGroupID() *VideoTaskUpsertOne {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.UpdateRoutingGroupID()
+	})
+}
+
+// ClearRoutingGroupID clears the value of the "routing_group_id" field.
+func (u *VideoTaskUpsertOne) ClearRoutingGroupID() *VideoTaskUpsertOne {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.ClearRoutingGroupID()
+	})
+}
+
+// SetRoutingChannelID sets the "routing_channel_id" field.
+func (u *VideoTaskUpsertOne) SetRoutingChannelID(v int64) *VideoTaskUpsertOne {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.SetRoutingChannelID(v)
+	})
+}
+
+// AddRoutingChannelID adds v to the "routing_channel_id" field.
+func (u *VideoTaskUpsertOne) AddRoutingChannelID(v int64) *VideoTaskUpsertOne {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.AddRoutingChannelID(v)
+	})
+}
+
+// UpdateRoutingChannelID sets the "routing_channel_id" field to the value that was provided on create.
+func (u *VideoTaskUpsertOne) UpdateRoutingChannelID() *VideoTaskUpsertOne {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.UpdateRoutingChannelID()
+	})
+}
+
+// ClearRoutingChannelID clears the value of the "routing_channel_id" field.
+func (u *VideoTaskUpsertOne) ClearRoutingChannelID() *VideoTaskUpsertOne {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.ClearRoutingChannelID()
 	})
 }
 
@@ -3320,6 +3460,62 @@ func (u *VideoTaskUpsertBulk) UpdateChannelID() *VideoTaskUpsertBulk {
 func (u *VideoTaskUpsertBulk) ClearChannelID() *VideoTaskUpsertBulk {
 	return u.Update(func(s *VideoTaskUpsert) {
 		s.ClearChannelID()
+	})
+}
+
+// SetRoutingGroupID sets the "routing_group_id" field.
+func (u *VideoTaskUpsertBulk) SetRoutingGroupID(v int64) *VideoTaskUpsertBulk {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.SetRoutingGroupID(v)
+	})
+}
+
+// AddRoutingGroupID adds v to the "routing_group_id" field.
+func (u *VideoTaskUpsertBulk) AddRoutingGroupID(v int64) *VideoTaskUpsertBulk {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.AddRoutingGroupID(v)
+	})
+}
+
+// UpdateRoutingGroupID sets the "routing_group_id" field to the value that was provided on create.
+func (u *VideoTaskUpsertBulk) UpdateRoutingGroupID() *VideoTaskUpsertBulk {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.UpdateRoutingGroupID()
+	})
+}
+
+// ClearRoutingGroupID clears the value of the "routing_group_id" field.
+func (u *VideoTaskUpsertBulk) ClearRoutingGroupID() *VideoTaskUpsertBulk {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.ClearRoutingGroupID()
+	})
+}
+
+// SetRoutingChannelID sets the "routing_channel_id" field.
+func (u *VideoTaskUpsertBulk) SetRoutingChannelID(v int64) *VideoTaskUpsertBulk {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.SetRoutingChannelID(v)
+	})
+}
+
+// AddRoutingChannelID adds v to the "routing_channel_id" field.
+func (u *VideoTaskUpsertBulk) AddRoutingChannelID(v int64) *VideoTaskUpsertBulk {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.AddRoutingChannelID(v)
+	})
+}
+
+// UpdateRoutingChannelID sets the "routing_channel_id" field to the value that was provided on create.
+func (u *VideoTaskUpsertBulk) UpdateRoutingChannelID() *VideoTaskUpsertBulk {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.UpdateRoutingChannelID()
+	})
+}
+
+// ClearRoutingChannelID clears the value of the "routing_channel_id" field.
+func (u *VideoTaskUpsertBulk) ClearRoutingChannelID() *VideoTaskUpsertBulk {
+	return u.Update(func(s *VideoTaskUpsert) {
+		s.ClearRoutingChannelID()
 	})
 }
 

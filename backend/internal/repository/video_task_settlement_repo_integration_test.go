@@ -357,6 +357,162 @@ func TestVideoTaskSettlementRepository_PerRequestCanonicalUsageSkipsReconciliati
 	require.Empty(t, claims)
 }
 
+func TestVideoTaskSettlementRepository_ExclusiveVideoUsesSalesFundingAndFreezesRoute(t *testing.T) {
+	ctx := context.Background()
+	for _, salesPlatform := range []string{service.PlatformOpenAI, service.PlatformComposite} {
+		t.Run(salesPlatform, func(t *testing.T) {
+			f := newVideoSettlementFixture(t, false, false)
+			client := testEntClient(t)
+			source := mustCreateGroup(t, client, &service.Group{Name: "video-source-" + uuid.NewString(), Platform: service.PlatformOpenAI})
+			sales := &service.Group{ID: f.groupID, Platform: salesPlatform, IsExclusive: true, AllowVideoGeneration: true, SubscriptionType: service.SubscriptionTypeStandard}
+			source.AllowVideoGeneration = true
+			var sub *service.UserSubscription
+			var subscriptionID *int64
+			if salesPlatform == service.PlatformComposite {
+				sales.SubscriptionType = service.SubscriptionTypeSubscription
+				sub = mustCreateSubscription(t, client, &service.UserSubscription{UserID: f.userID, GroupID: sales.ID})
+				subscriptionID = &sub.ID
+			}
+			_, err := integrationDB.ExecContext(ctx, `UPDATE groups SET platform=$2,is_exclusive=true,allow_video_generation=true,subscription_type=$3 WHERE id=$1`, sales.ID, salesPlatform, sales.SubscriptionType)
+			require.NoError(t, err)
+			_, err = integrationDB.ExecContext(ctx, `UPDATE groups SET allow_video_generation=true WHERE id=$1`, source.ID)
+			require.NoError(t, err)
+			if salesPlatform == service.PlatformComposite {
+				_, err = integrationDB.ExecContext(ctx, `INSERT INTO composite_group_targets(composite_group_id,target_group_id) VALUES ($1,$2)`, sales.ID, source.ID)
+				require.NoError(t, err)
+			}
+			var sourceChannel, salesChannel int64
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO channels(name) VALUES ($1) RETURNING id`, "source-"+uuid.NewString()).Scan(&sourceChannel))
+			_, err = integrationDB.ExecContext(ctx, `INSERT INTO channel_groups(channel_id,group_id) VALUES ($1,$2)`, sourceChannel, source.ID)
+			require.NoError(t, err)
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO channels(name) VALUES ($1) RETURNING id`, "sales-"+uuid.NewString()).Scan(&salesChannel))
+			_, err = integrationDB.ExecContext(ctx, `INSERT INTO channel_groups(channel_id,group_id) VALUES ($1,$2)`, salesChannel, sales.ID)
+			require.NoError(t, err)
+			_, err = integrationDB.ExecContext(ctx, `UPDATE channels SET source_group_id=$2 WHERE id=$1`, salesChannel, source.ID)
+			require.NoError(t, err)
+			tasks := NewVideoTaskRepository(client, integrationDB)
+			legacy, err := tasks.GetByPublicTaskID(ctx, f.publicID)
+			require.NoError(t, err)
+			require.Nil(t, legacy.RoutingGroupID)
+			require.Nil(t, legacy.RoutingChannelID)
+			f.publicID = "task_" + uuid.NewString()
+			created, err := tasks.Create(ctx, service.VideoTaskCreateInput{
+				PublicTaskID: f.publicID, Provider: service.VideoTaskProviderOpenAICompatible, Platform: service.VideoTaskPlatformOpenAIVideo,
+				UserID: f.userID, APIKeyID: f.apiKeyID, GroupID: sales.ID, AccountID: f.accountID, ChannelID: salesChannel,
+				RoutingGroupID: &source.ID, RoutingChannelID: &sourceChannel, SubscriptionID: subscriptionID,
+				Model: "video", Prompt: "prompt", RequestHash: uuid.NewString(),
+			})
+			require.NoError(t, err)
+			require.Equal(t, source.ID, *created.RoutingGroupID)
+			require.Equal(t, sourceChannel, *created.RoutingChannelID)
+			_, err = integrationDB.ExecContext(ctx, `UPDATE video_tasks SET routing_group_id=NULL WHERE public_task_id=$1`, f.publicID)
+			require.ErrorContains(t, err, "video_tasks_routing_pair_check")
+			repo := NewVideoTaskSettlementRepository(client, integrationDB)
+			svc := service.NewVideoTaskSettlementService(repo, tasks, nil, nil, nil, nil, nil)
+			salesPrice, sourcePrice := 3.0, 0.5
+			offer := &service.ExclusiveMediaOffer{SalesGroup: sales, SourceGroup: source, SalesChannelID: salesChannel, SourceChannelID: sourceChannel,
+				SourceChannel: &service.Channel{ID: sourceChannel, Status: service.StatusActive}, PublicModel: "video", SourceModel: "video",
+				Pricing:       &service.ChannelModelPricing{Platform: service.PlatformOpenAI, BillingMode: service.BillingModePerRequest, PerRequestPrice: &salesPrice},
+				SourcePricing: &service.ChannelModelPricing{Platform: service.PlatformOpenAI, BillingMode: service.BillingModePerRequest, PerRequestPrice: &sourcePrice},
+			}
+			create := service.VideoTaskSettlementCreateInput{
+				PublicTaskID: f.publicID, RequestedModel: "video", UpstreamModel: "video", ChannelID: salesChannel,
+				Params:  service.VideoTaskCreateParams{APIKey: &service.APIKey{ID: f.apiKeyID, GroupID: &source.ID, Group: source}, User: &service.User{ID: f.userID}, Subscription: sub},
+				Account: &service.Account{ID: f.accountID, Platform: service.PlatformOpenAI},
+				Quote:   service.VideoTaskQuote{BillingMode: service.BillingModePerRequest, BillingModel: "video", Effective: service.VideoTaskEffectiveParams{VideoCount: 1}, UnitPriceUSD: 3, GrossCostUSD: 3, ActualCostUSD: 3, AccountUnitPriceUSD: 0.5, AccountBaseCostUSD: 0.5, AccountCostUSD: 1, RateMultiplier: 1, AccountRateMultiplier: 2},
+			}
+			cmd, err := svc.Prepare(service.WithExclusiveMediaOffer(ctx, offer), create)
+			require.NoError(t, err)
+			require.Equal(t, sales.ID, *cmd.Admission.UsageLog.GroupID)
+			if sub == nil {
+				require.Equal(t, service.BillingTypeBalance, cmd.BillingType)
+				_, err = repo.Reserve(ctx, cmd)
+				require.ErrorIs(t, err, service.ErrVideoTaskSettlementRelationInvalid, "sales entitlement is required")
+				_, err = integrationDB.ExecContext(ctx, `INSERT INTO user_allowed_groups(user_id,group_id) VALUES ($1,$2)`, f.userID, sales.ID)
+				require.NoError(t, err)
+			} else {
+				require.Equal(t, service.BillingTypeSubscription, cmd.BillingType)
+			}
+			_, err = repo.Reserve(ctx, cmd)
+			require.ErrorIs(t, err, service.ErrVideoTaskSettlementRelationInvalid, "account bound only to sales must be rejected")
+			_, err = integrationDB.ExecContext(ctx, `UPDATE account_groups SET group_id=$2 WHERE account_id=$1`, f.accountID, source.ID)
+			require.NoError(t, err)
+			if sub != nil {
+				wrongSub := mustCreateSubscription(t, client, &service.UserSubscription{UserID: f.userID, GroupID: source.ID})
+				wrong := *cmd
+				admission, usage := *cmd.Admission, *cmd.Admission.UsageLog
+				admission.SubscriptionID, usage.SubscriptionID = &wrongSub.ID, &wrongSub.ID
+				admission.UsageLog, wrong.Admission = &usage, &admission
+				_, err = repo.Reserve(ctx, &wrong)
+				require.ErrorIs(t, err, service.ErrVideoTaskSettlementRelationInvalid, "a source subscription cannot fund a sale")
+			}
+
+			_, err = integrationDB.ExecContext(ctx, `UPDATE channels SET status='disabled' WHERE id=$1`, sourceChannel)
+			require.NoError(t, err)
+			_, err = repo.Reserve(ctx, cmd)
+			require.ErrorIs(t, err, service.ErrVideoTaskSettlementRelationInvalid, "a disabled source channel cannot fund a stale offer")
+			_, err = integrationDB.ExecContext(ctx, `UPDATE channels SET status='active' WHERE id=$1`, sourceChannel)
+			require.NoError(t, err)
+			assertUserMoney(t, f.userID, 20, 0)
+			_, err = repo.GetByPublicTaskID(ctx, f.publicID)
+			require.ErrorIs(t, err, service.ErrVideoTaskSettlementNotFound)
+
+			reserved, err := repo.Reserve(ctx, cmd)
+			require.NoError(t, err)
+			require.True(t, reserved.Applied)
+			require.Equal(t, sales.ID, reserved.Settlement.GroupID)
+			require.Equal(t, source.ID, *reserved.Settlement.RoutingGroupID)
+			require.Equal(t, sourceChannel, *reserved.Settlement.RoutingChannelID)
+			if sub == nil {
+				assertUserMoney(t, f.userID, 17, 3)
+			} else {
+				assertUserMoney(t, f.userID, 20, 0)
+				var usage float64
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd FROM user_subscriptions WHERE id=$1`, sub.ID).Scan(&usage))
+				require.InDelta(t, 3, usage, 1e-9)
+			}
+			var groupID, channelID, routeGroupID, routeChannelID, usageGroupID, usageChannelID int64
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT s.group_id,s.channel_id,s.routing_group_id,s.routing_channel_id,l.group_id,l.channel_id FROM video_task_settlements s JOIN usage_logs l ON l.id=s.usage_log_id WHERE s.charge_request_id=$1`, service.VideoTaskChargeRequestID(f.publicID)).Scan(&groupID, &channelID, &routeGroupID, &routeChannelID, &usageGroupID, &usageChannelID))
+			require.Equal(t, []int64{sales.ID, salesChannel, source.ID, sourceChannel, sales.ID, salesChannel}, []int64{groupID, channelID, routeGroupID, routeChannelID, usageGroupID, usageChannelID})
+
+			_, err = integrationDB.ExecContext(ctx, `UPDATE channels SET source_group_id=NULL,status='disabled' WHERE id=$1`, salesChannel)
+			require.NoError(t, err)
+			_, err = integrationDB.ExecContext(ctx, `UPDATE api_keys SET group_id=$2 WHERE id=$1`, f.apiKeyID, source.ID)
+			require.NoError(t, err)
+			_, err = integrationDB.ExecContext(ctx, `DELETE FROM channels WHERE id=$1`, sourceChannel)
+			require.NoError(t, err, "a frozen routing channel is historical, not a live foreign key")
+			if salesPlatform == service.PlatformComposite {
+				_, err = integrationDB.ExecContext(ctx, `UPDATE composite_group_targets SET enabled=false WHERE composite_group_id=$1`, sales.ID)
+				require.NoError(t, err)
+			}
+			markVideoTaskProviderAccepted(t, f.publicID)
+			replayed, err := repo.Reserve(ctx, cmd)
+			require.NoError(t, err)
+			require.False(t, replayed.Applied)
+			captured, err := repo.Capture(ctx, &service.VideoTaskSettlementCaptureCommand{PublicTaskID: f.publicID})
+			require.NoError(t, err)
+			require.True(t, captured.Applied)
+			require.InDelta(t, 3, captured.Settlement.ActualCostUSD, 1e-9)
+			_, err = integrationDB.ExecContext(ctx, `UPDATE video_tasks SET status='failed' WHERE public_task_id=$1`, f.publicID)
+			require.NoError(t, err)
+			refunded, err := repo.RefundFailed(ctx, &service.VideoTaskSettlementRefundCommand{PublicTaskID: f.publicID, Reason: "upstream failure"})
+			require.NoError(t, err)
+			require.True(t, refunded.Applied)
+			require.InDelta(t, 3, refunded.Settlement.RefundedCostUSD, 1e-9)
+			assertUserMoney(t, f.userID, 20, 0)
+			if sub != nil {
+				var usage float64
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd FROM user_subscriptions WHERE id=$1`, sub.ID).Scan(&usage))
+				require.Zero(t, usage)
+			}
+			replayed, err = repo.RefundFailed(ctx, &service.VideoTaskSettlementRefundCommand{PublicTaskID: f.publicID})
+			require.NoError(t, err)
+			require.False(t, replayed.Applied)
+			assertSettlementEventCount(t, f.publicID, "refund", 1)
+		})
+	}
+}
+
 func TestVideoTaskSettlementRepository_PerRequestBalanceLifecycleExactlyOnce(t *testing.T) {
 	ctx := context.Background()
 	f := newVideoSettlementFixture(t, false, false)

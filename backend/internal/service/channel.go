@@ -67,6 +67,8 @@ type Channel struct {
 
 	// 关联的分组 ID 列表
 	GroupIDs []int64
+	// SourceGroupID 仅显式配置时启用专属媒体系列价；GroupIDs 仍只绑定销售组。
+	SourceGroupID *int64
 	// 模型定价列表（每条含 Platform 字段）
 	ModelPricing []ChannelModelPricing
 	// 渠道级模型映射（按平台分组：platform → {src→dst}）
@@ -257,6 +259,10 @@ func (c *Channel) Clone() *Channel {
 		return nil
 	}
 	cp := *c
+	if c.SourceGroupID != nil {
+		id := *c.SourceGroupID
+		cp.SourceGroupID = &id
+	}
 	if c.GroupIDs != nil {
 		cp.GroupIDs = make([]int64, len(c.GroupIDs))
 		copy(cp.GroupIDs, c.GroupIDs)

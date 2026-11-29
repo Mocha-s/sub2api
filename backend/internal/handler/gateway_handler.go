@@ -2698,3 +2698,16 @@ func (h *GatewayHandler) getUserMsgQueueMode(account *service.Account, parsed *s
 	}
 	return mode
 }
+
+func (h *GatewayHandler) ExclusiveMediaBinding(ctx context.Context, gid int64) (*service.Channel, error) {
+	if h == nil || h.gatewayService == nil {
+		return nil, nil
+	}
+	return h.gatewayService.LoadExclusiveMediaBinding(ctx, gid)
+}
+func (h *GatewayHandler) DeriveExclusiveMedia(ctx context.Context, g *service.Group, ch *service.Channel) (*service.ExclusiveMediaCatalog, error) {
+	return h.gatewayService.DeriveExclusiveMedia(ctx, g, ch)
+}
+func (h *GatewayHandler) AuthorizeExclusiveMedia(ctx context.Context, key *service.APIKey) error {
+	return h.gatewayService.AuthorizeExclusiveMedia(ctx, key)
+}

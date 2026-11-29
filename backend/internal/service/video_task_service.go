@@ -234,6 +234,14 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 	if s.provider == nil {
 		return nil, fmt.Errorf("%w: video task provider is required", ErrVideoTaskAccountUnavailable)
 	}
+	offer := ExclusiveMediaFromContext(ctx)
+	schedulingModel := req.Model
+	if offer != nil {
+		if !offer.validVideoRoute(groupID, requestedModel) {
+			return nil, ErrExclusiveMediaUnavailable
+		}
+		schedulingModel = offer.SourceModel
+	}
 	providerCtx := withVideoTaskEndpoint(ctx, endpoint)
 	providerCtx = withVideoTaskRequestID(providerCtx, idempotencyKey)
 	var (
@@ -247,7 +255,7 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 	)
 	excludedIDs := make(map[int64]struct{})
 	for {
-		selection, err = selectVideoTaskAccount(ctx, s.selector, &groupID, req.Model, excludedIDs)
+		selection, err = selectVideoTaskAccount(ctx, s.selector, &groupID, schedulingModel, excludedIDs)
 		if err != nil {
 			logger.LegacyPrintf("service.video_task", "video task account selection failed: group_id=%d model=%q err=%v", groupID, req.Model, err)
 			if errors.Is(err, ErrNoAvailableAccounts) {
@@ -260,38 +268,19 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 			return nil, fmt.Errorf("%w: no available video task account", ErrVideoTaskAccountUnavailable)
 		}
 		account = selection.Account
-		upstreamModel = strings.TrimSpace(account.GetMappedModel(req.Model))
+		upstreamModel = strings.TrimSpace(account.GetMappedModel(schedulingModel))
 		if upstreamModel == "" {
-			upstreamModel = req.Model
+			upstreamModel = schedulingModel
 		}
-		forwardBody = req.RawBody
-		quote = nil
-		pricingSelection = VideoTaskPricingSelection{}
-		if s.pricingResolver != nil {
-			pricingSelection = s.pricingResolver.ResolveVideoTaskPricing(ctx, VideoTaskPricingResolveInput{
-				GroupID: groupID, UserID: params.User.ID, APIKey: params.APIKey, Account: account,
-				RequestedModel: requestedModel, UpstreamModel: upstreamModel,
-			})
-			if pricingSelection.Pricing != nil && (isVideoBillingMode(pricingSelection.Pricing.BillingMode) || pricingSelection.Pricing.BillingMode == BillingModePerRequest) {
-				resolved, err := ResolveVideoTaskQuote(req.RawBody, pricingSelection.BillingModel, pricingSelection.Pricing, pricingSelection.RateMultiplier, pricingSelection.AccountRateMultiplier)
-				if err != nil {
-					if selection.ReleaseFunc != nil {
-						selection.ReleaseFunc()
-					}
-					return nil, err
-				}
-				applyVideoAccountStatsPricing(&resolved, pricingSelection.AccountStatsPricing, req.RawBody)
-				quote = &resolved
-				if isVideoBillingMode(pricingSelection.Pricing.BillingMode) {
-					forwardBody, err = applyEffectiveVideoDuration(req.RawBody, resolved.Effective.Seconds)
-					if err != nil {
-						if selection.ReleaseFunc != nil {
-							selection.ReleaseFunc()
-						}
-						return nil, err
-					}
-				}
+		pricingSelection, quote, forwardBody, err = s.quoteVideoTask(ctx, req.RawBody, VideoTaskPricingResolveInput{
+			GroupID: groupID, UserID: params.User.ID, APIKey: params.APIKey, Account: account,
+			RequestedModel: requestedModel, UpstreamModel: upstreamModel,
+		})
+		if err != nil {
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
 			}
+			return nil, err
 		}
 		adapterName, err = resolveVideoAdapterName(account, nil)
 		if err != nil {
@@ -328,6 +317,12 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 	metadata := videoTaskCreateMetadata(req, account, requestedModel, upstreamModel, idempotencyKey, adapterName, endpoint)
 	metadata[VideoAdapterMetadataKey] = adapterName
 	channelID := pricingSelection.ChannelID
+	var routingGroupID, routingChannelID, subscriptionID *int64
+	salesGroupID := groupID
+	if offer != nil {
+		routingGroupID, routingChannelID = &groupID, &offer.SourceChannelID
+		salesGroupID = offer.SalesGroup.ID
+	}
 	var reserveCommand *VideoTaskSettlementReserveCommand
 	if quote != nil {
 		if s.settlement == nil {
@@ -336,6 +331,9 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 		reserveCommand, err = s.settlement.Prepare(ctx, VideoTaskSettlementCreateInput{PublicTaskID: publicTaskID, RequestID: VideoTaskChargeRequestID(publicTaskID), Quote: *quote, Params: params, Account: account, RequestedModel: requestedModel, UpstreamModel: upstreamModel, ChannelID: channelID})
 		if err != nil {
 			return nil, err
+		}
+		if offer != nil && reserveCommand.Admission != nil {
+			subscriptionID = reserveCommand.Admission.SubscriptionID
 		}
 		metadata["billing_model"] = quote.BillingModel
 		metadata["billing_model_source"] = pricingSelection.BillingModelSource
@@ -348,20 +346,23 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 		metadata["request_metadata"] = requestMetadata
 	}
 	created, err := s.repo.Create(ctx, VideoTaskCreateInput{
-		PublicTaskID: publicTaskID,
-		Provider:     VideoTaskProviderOpenAICompatible,
-		Platform:     VideoTaskPlatformOpenAIVideo,
-		UserID:       params.User.ID,
-		APIKeyID:     params.APIKey.ID,
-		GroupID:      groupID,
-		AccountID:    account.ID,
-		ChannelID:    channelID,
-		Model:        requestedModel,
-		Prompt:       req.Prompt,
-		RequestHash:  req.RequestHash,
-		PromptHash:   req.PromptHash,
-		RequestBody:  req.RawBody,
-		Metadata:     metadata,
+		PublicTaskID:     publicTaskID,
+		Provider:         VideoTaskProviderOpenAICompatible,
+		Platform:         VideoTaskPlatformOpenAIVideo,
+		UserID:           params.User.ID,
+		APIKeyID:         params.APIKey.ID,
+		GroupID:          salesGroupID,
+		AccountID:        account.ID,
+		ChannelID:        channelID,
+		RoutingGroupID:   routingGroupID,
+		RoutingChannelID: routingChannelID,
+		SubscriptionID:   subscriptionID,
+		Model:            requestedModel,
+		Prompt:           req.Prompt,
+		RequestHash:      req.RequestHash,
+		PromptHash:       req.PromptHash,
+		RequestBody:      req.RawBody,
+		Metadata:         metadata,
 	})
 	if err != nil {
 		if idempotencyKey != "" {
@@ -381,11 +382,17 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 		if err != nil {
 			logger.LegacyPrintf("service.video_task", "video task admission reservation failed before provider dispatch: task_id=%s account_id=%d request_context_err=%v err=%v", publicTaskID, account.ID, ctx.Err(), err)
 			// These business failures roll back reservation; don't mislabel them as interrupted submissions.
-			if errors.Is(err, ErrVideoTaskInsufficientBalance) || errors.Is(err, ErrVideoTaskSubscriptionIneligible) {
-				code := "VIDEO_TASK_INSUFFICIENT_BALANCE"
-				if errors.Is(err, ErrVideoTaskSubscriptionIneligible) {
-					code = "VIDEO_TASK_SUBSCRIPTION_INELIGIBLE"
-				}
+			var code string
+			switch {
+			case errors.Is(err, ErrVideoTaskInsufficientBalance):
+				code = "VIDEO_TASK_INSUFFICIENT_BALANCE"
+			case errors.Is(err, ErrVideoTaskSubscriptionIneligible):
+				code = "VIDEO_TASK_SUBSCRIPTION_INELIGIBLE"
+			case offer != nil && errors.Is(err, ErrVideoTaskSettlementRelationInvalid):
+				code = "VIDEO_TASK_ROUTING_INVALID"
+				err = errors.Join(ErrExclusiveMediaUnavailable, err)
+			}
+			if code != "" {
 				failCtx, cancelFail := videoTaskPersistenceContext(ctx)
 				_, persistErr := s.repo.FailAdmission(failCtx, publicTaskID, code, err.Error())
 				cancelFail()
@@ -843,37 +850,34 @@ func (s *VideoTaskService) Estimate(ctx context.Context, params VideoTaskEstimat
 	if !ok {
 		return nil, unsupportedVideoTaskAction("estimate")
 	}
-	forwardBody := params.Body
-	var quote *VideoTaskQuote
-	if s.pricingResolver != nil {
-		groupID, err := videoTaskGroupID(params.APIKey)
-		if err != nil {
-			return nil, err
-		}
-		pricing := s.pricingResolver.ResolveVideoTaskPricing(ctx, VideoTaskPricingResolveInput{
-			GroupID: groupID, UserID: params.User.ID, APIKey: params.APIKey, Account: account,
-			RequestedModel: requestedModel, UpstreamModel: upstreamModel,
-		})
-		if pricing.Pricing != nil && (isVideoBillingMode(pricing.Pricing.BillingMode) || pricing.Pricing.BillingMode == BillingModePerRequest) {
-			resolved, err := ResolveVideoTaskQuote(params.Body, pricing.BillingModel, pricing.Pricing, pricing.RateMultiplier, pricing.AccountRateMultiplier)
-			if err != nil {
-				return nil, err
-			}
-			applyVideoAccountStatsPricing(&resolved, pricing.AccountStatsPricing, params.Body)
-			if isVideoBillingMode(pricing.Pricing.BillingMode) {
-				forwardBody, err = applyEffectiveVideoDuration(params.Body, resolved.Effective.Seconds)
-				if err != nil {
-					return nil, err
-				}
-			}
-			quote = &resolved
-		}
+	groupID, err := videoTaskGroupID(params.APIKey)
+	if err != nil {
+		return nil, err
+	}
+	_, quote, forwardBody, err := s.quoteVideoTask(ctx, params.Body, VideoTaskPricingResolveInput{
+		GroupID: groupID, UserID: params.User.ID, APIKey: params.APIKey, Account: account,
+		RequestedModel: requestedModel, UpstreamModel: upstreamModel,
+	})
+	if err != nil {
+		return nil, err
 	}
 	result, err := estimator.Estimate(withVideoTaskEndpoint(ctx, endpoint), account, forwardBody, params.ContentType, upstreamModel)
 	if err != nil || quote == nil {
 		return result, err
 	}
 	return applyVideoTaskEstimateQuote(result, *quote)
+}
+
+func (s *VideoTaskService) quoteVideoTask(ctx context.Context, body []byte, input VideoTaskPricingResolveInput) (VideoTaskPricingSelection, *VideoTaskQuote, []byte, error) {
+	var selection VideoTaskPricingSelection
+	if s.pricingResolver != nil {
+		selection = s.pricingResolver.ResolveVideoTaskPricing(ctx, input)
+	}
+	quote, err := resolveSelectedVideoTaskQuote(ctx, body, selection)
+	if err == nil && quote != nil && isVideoBillingMode(quote.BillingMode) {
+		body, err = applyEffectiveVideoDuration(body, quote.Effective.Seconds)
+	}
+	return selection, quote, body, err
 }
 
 func applyVideoTaskEstimateQuote(result *VideoTaskEstimateResult, quote VideoTaskQuote) (*VideoTaskEstimateResult, error) {
@@ -1123,6 +1127,12 @@ func (s *VideoTaskService) selectVideoTaskAccountForAction(ctx context.Context, 
 	if err != nil {
 		return nil, "", nil, err
 	}
+	if offer := ExclusiveMediaFromContext(ctx); offer != nil {
+		if !offer.validVideoRoute(groupID, videoTaskRequestedModel(ctx, model)) {
+			return nil, "", nil, ErrExclusiveMediaUnavailable
+		}
+		model = offer.SourceModel
+	}
 	selection, err := s.selector.SelectVideoTaskAccount(ctx, &groupID, "", model)
 	if err != nil {
 		if errors.Is(err, ErrNoAvailableAccounts) {
@@ -1155,6 +1165,52 @@ func isOpenAIVideoTaskGroup(ctx context.Context, group *Group) bool {
 	return ok && platform == PlatformOpenAI
 }
 
+// ReplayAcceptedExclusive is read-only and accepts the authenticated sales key, not its effective routing copy.
+func (s *VideoTaskService) ReplayAcceptedExclusive(ctx context.Context, params VideoTaskCreateParams) (*VideoTaskCreateResult, error) {
+	key := params.APIKey
+	idempotencyKey := strings.TrimSpace(params.IdempotencyKey)
+	if s == nil || s.repo == nil || key == nil || key.ID <= 0 || params.User == nil || params.User.ID <= 0 || params.User.ID != key.UserID ||
+		key.Group == nil || !key.Group.IsExclusive || key.GroupID == nil || *key.GroupID != key.Group.ID || idempotencyKey == "" {
+		return nil, nil
+	}
+	task, err := s.repo.GetByIdempotencyKey(ctx, key.ID, idempotencyKey)
+	if isVideoTaskNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if task == nil || task.UserID != params.User.ID || task.APIKeyID != key.ID || task.GroupID != key.Group.ID ||
+		task.RoutingGroupID == nil || task.RoutingChannelID == nil || task.UserDeletedAt != nil || VideoTaskLogExpired(task, time.Now()) {
+		return nil, nil
+	}
+	if task.ProviderTaskID == "" || task.SubmittedAt == nil {
+		if task.Status != VideoTaskStatusSubmitting {
+			return nil, nil
+		}
+		snapshot, err := videoTaskAcceptedSnapshotFromMetadata(task.Metadata)
+		if err != nil {
+			return nil, nil
+		}
+		update, err := snapshot.SubmitUpdate()
+		if err != nil {
+			return nil, nil
+		}
+		projected := *task
+		projected.ProviderTaskID, projected.SubmittedAt = update.ProviderTaskID, update.SubmittedAt
+		projected.Status, projected.ProviderStatus, projected.ResponseBody = update.Status, update.ProviderStatus, update.ResponseBody
+		task = &projected
+	}
+	if task.RequestHash != fmt.Sprintf("%x", sha256.Sum256(params.Body)) || videoTaskMetadataString(task.Metadata, VideoTaskEndpointMetadataKey) != normalizeVideoTaskEndpoint(params.Endpoint) {
+		return nil, ErrVideoTaskIdempotencyConflict
+	}
+	body, err := rewriteVideoTaskResponseBody(task)
+	if err != nil {
+		return nil, err
+	}
+	return &VideoTaskCreateResult{Task: task, ResponseBody: body, Header: http.Header{}}, nil
+}
+
 func (s *VideoTaskService) videoTaskIdempotencyResult(ctx context.Context, apiKeyID int64, idempotencyKey string, requestHash string, endpoint string, body []byte, params VideoTaskCreateParams) (*VideoTaskCreateResult, error) {
 	existing, err := s.repo.GetByIdempotencyKey(ctx, apiKeyID, idempotencyKey)
 	if err != nil {
@@ -1173,10 +1229,17 @@ func (s *VideoTaskService) videoTaskReplayResult(ctx context.Context, existing *
 	if VideoTaskLogExpired(existing, time.Now()) {
 		return nil, ErrVideoTaskNotFound
 	}
+	if offer := ExclusiveMediaFromContext(ctx); offer != nil && existing.RoutingGroupID != nil &&
+		(offer.SalesGroup == nil || existing.GroupID != offer.SalesGroup.ID || params.User == nil || existing.UserID != params.User.ID || existing.UserDeletedAt != nil) {
+		return nil, ErrVideoTaskNotFound
+	}
 	if err := validateVideoTaskIdempotencyReplay(existing, requestHash, endpoint, body); err != nil {
 		return nil, err
 	}
 	_, priced := videoTaskQuoteFromMetadata(existing.Metadata)
+	if existing.RoutingGroupID != nil && !priced {
+		return nil, errors.Join(ErrVideoTaskSettlementRetriable, ErrVideoTaskSettlementIntegrity)
+	}
 	if videoTaskIsInterruptedAdmissionOrphan(existing) {
 		if !priced {
 			return nil, errors.Join(ErrVideoTaskSettlementRetriable, ErrVideoTaskSettlementIntegrity)
@@ -1226,7 +1289,7 @@ func videoTaskIsInterruptedAdmissionOrphan(task *VideoTask) bool {
 		return false
 	}
 	switch videoTaskMetadataString(task.Metadata, "reconciliation_error_code") {
-	case VideoTaskAdmissionInterruptedCode, "VIDEO_TASK_INSUFFICIENT_BALANCE", "VIDEO_TASK_SUBSCRIPTION_INELIGIBLE":
+	case VideoTaskAdmissionInterruptedCode, "VIDEO_TASK_INSUFFICIENT_BALANCE", "VIDEO_TASK_SUBSCRIPTION_INELIGIBLE", "VIDEO_TASK_ROUTING_INVALID":
 	default:
 		return false
 	}

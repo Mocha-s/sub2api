@@ -121,6 +121,15 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(parsed.Stream, false)))
 
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, routingModel)
+	if offer := service.ExclusiveMediaFromContext(c.Request.Context()); offer != nil {
+		_, hasCost := offer.ImageSourceUnit(parsed.SizeTier)
+		if !hasCost || offer.PublicModel != requestModel || offer.Pricing.BillingMode != service.BillingModeImage {
+			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Media model unavailable")
+			return
+		}
+		routingModel = offer.SourceModel
+		channelMapping = service.ChannelMappingResult{ChannelID: offer.SourceChannelID, BillingModelSource: offer.SourceChannel.BillingModelSource, MappedModel: routingModel, Mapped: routingModel != requestModel}
+	}
 
 	if h.errorPassthroughService != nil {
 		service.BindErrorPassthroughService(c, h.errorPassthroughService)
@@ -139,7 +148,8 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		defer userReleaseFunc()
 	}
 
-	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
+	fundingKey := service.ExclusiveMediaFundingKey(c.Request.Context(), apiKey)
+	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, fundingKey, fundingKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai.images.billing_eligibility_check_failed", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -150,7 +160,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	}
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: routingModel, BodyBytes: len(body), Kind: service.InflightEstimateImage, Units: parsed.N})
+	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, fundingKey, subscription, service.InflightEstimateRequest{Model: routingModel, BodyBytes: len(body), Kind: service.InflightEstimateImage, Units: parsed.N})
 	if inflightErr != nil {
 		status, code, message, retryAfter := billingErrorDetails(inflightErr)
 		if retryAfter > 0 {

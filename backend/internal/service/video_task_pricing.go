@@ -78,6 +78,67 @@ type videoTaskPricingResolver interface {
 	ResolveVideoTaskPricing(ctx context.Context, input VideoTaskPricingResolveInput) VideoTaskPricingSelection
 }
 
+func (o *ExclusiveMediaOffer) validVideoRoute(groupID int64, model string) bool {
+	return o.matchesSource(groupID) && o.SalesGroup != nil && o.SalesGroup.ID > 0 && o.SalesGroup.ID != groupID &&
+		o.SalesGroup.IsExclusive && !o.SourceGroup.IsExclusive && (o.SalesGroup.Platform == PlatformOpenAI || o.SalesGroup.Platform == PlatformComposite) &&
+		GroupAllowsVideoGeneration(o.SalesGroup) && GroupAllowsVideoGeneration(o.SourceGroup) && o.PublicModel == model &&
+		o.SalesChannelID > 0 && o.SalesChannelID != o.SourceChannelID
+}
+
+func (o *ExclusiveMediaOffer) fixedVideoUnitPrice() (float64, bool) {
+	if !validExclusivePrice(o.Pricing) || o.SourcePricing == nil || !sameExclusiveMediaUnit(o.Pricing.BillingMode, o.SourcePricing.BillingMode) || !explicitSourceMediaPrice(o.SourcePricing) {
+		return 0, false
+	}
+	switch o.Pricing.BillingMode {
+	case BillingModeVideo:
+		return *o.Pricing.VideoPricePerSecond, true
+	case BillingModePerRequest:
+		return *o.Pricing.PerRequestPrice, true
+	default:
+		return 0, false
+	}
+}
+
+func resolveSelectedVideoTaskQuote(ctx context.Context, body []byte, selection VideoTaskPricingSelection) (*VideoTaskQuote, error) {
+	offer := ExclusiveMediaFromContext(ctx)
+	pricing := selection.Pricing
+	var fixedUnit float64
+	if offer != nil {
+		var ok bool
+		if fixedUnit, ok = offer.fixedVideoUnitPrice(); !ok || pricing != offer.SourcePricing {
+			return nil, ErrExclusiveMediaUnavailable
+		}
+	} else if pricing == nil || (!isVideoBillingMode(pricing.BillingMode) && pricing.BillingMode != BillingModePerRequest) {
+		return nil, nil
+	}
+	quote, err := ResolveVideoTaskQuote(body, selection.BillingModel, pricing, selection.RateMultiplier, selection.AccountRateMultiplier)
+	if err != nil {
+		return nil, err
+	}
+	// Historical per-request quotes use zero when no tier or base price matched.
+	if offer != nil && quote.UnitPriceUSD <= 0 {
+		return nil, ErrExclusiveMediaUnavailable
+	}
+	applyVideoAccountStatsPricing(&quote, selection.AccountStatsPricing, body)
+	if offer != nil {
+		quote.BillingModel, quote.RateMultiplier, quote.UnitPriceUSD = offer.PublicModel, 1, fixedUnit
+		quote.BillingMode, quote.BillingSeconds = offer.Pricing.BillingMode, 0
+		quantity := quote.Effective.VideoCount
+		if quote.BillingMode == BillingModeVideo {
+			quantity *= quote.Effective.Seconds
+		}
+		quote.GrossCostUSD, err = NormalizeVideoTaskPricingAmount(quote.UnitPriceUSD * float64(quantity))
+		if err != nil {
+			return nil, err
+		}
+		quote.ActualCostUSD, err = NormalizeVideoTaskSettlementAmount(quote.GrossCostUSD)
+		if err != nil || quote.ActualCostUSD <= 0 || !ValidVideoTaskQuote(&quote) {
+			return nil, ErrExclusiveMediaUnavailable
+		}
+	}
+	return &quote, nil
+}
+
 func ResolveVideoTaskQuote(body []byte, billingModel string, pricing *ChannelModelPricing, rateMultiplier, accountRateMultiplier float64) (VideoTaskQuote, error) {
 	if pricing == nil {
 		return VideoTaskQuote{}, invalidVideoPricingConfig("matched pricing is required")

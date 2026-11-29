@@ -525,6 +525,37 @@ func TestOpenAICompatibleVideoProviderForGatewayValidatesBaseURL(t *testing.T) {
 	require.Nil(t, upstream.lastReq)
 }
 
+func TestExclusiveVideoSchedulerHonorsAdmittedSourceModelAndPrice(t *testing.T) {
+	groupID := int64(5)
+	cache := populateChannelCache([]Channel{{ID: 7, GroupIDs: []int64{groupID}, Status: StatusActive, RestrictModels: true, BillingModelSource: BillingModelSourceRequested,
+		ModelPricing: []ChannelModelPricing{{ID: 10, Platform: PlatformOpenAI, Models: []string{"public"}}, {ID: 11, Platform: PlatformOpenAI, Models: []string{"other"}}},
+	}}, map[int64]string{groupID: PlatformOpenAI})
+	channels := &ChannelService{}
+	channels.cache.Store(cache)
+	svc := &OpenAIGatewayService{channelService: channels}
+	ctx := context.Background()
+	source := cache.channelByGroupID[groupID]
+	offer := &ExclusiveMediaOffer{SourceGroup: &Group{ID: groupID, Platform: PlatformOpenAI}, SourceChannelID: 7, SourceChannel: source,
+		PublicModel: "public", SourceModel: "mapped", SourcePricing: &source.ModelPricing[0]}
+	require.True(t, svc.checkChannelPricingRestriction(ctx, &groupID, "mapped"), "legacy behavior is unchanged")
+	ctx = WithExclusiveMediaOffer(ctx, offer)
+	require.False(t, svc.checkChannelPricingRestriction(ctx, &groupID, "mapped"), "use the admitted public model's source price")
+	require.True(t, svc.checkChannelPricingRestriction(ctx, &groupID, "other"), "an offer cannot authorize an unrelated model")
+	otherGroupID := int64(88)
+	require.True(t, svc.checkChannelPricingRestriction(ctx, &otherGroupID, "mapped"))
+
+	upstreamSource := *source
+	upstreamSource.BillingModelSource = BillingModelSourceUpstream
+	offer.SourceChannel = &upstreamSource
+	require.True(t, svc.needsUpstreamChannelRestrictionCheck(ctx, &groupID))
+	account := &Account{GroupIDs: []int64{groupID}, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"mapped": "other"}}}
+	require.True(t, svc.isUpstreamModelRestrictedByChannel(ctx, groupID, account, "mapped", false), "a different valid source row is not the admitted price")
+	account = &Account{GroupIDs: []int64{groupID}, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"mapped": "public"}}}
+	require.False(t, svc.isUpstreamModelRestrictedByChannel(ctx, groupID, account, "mapped", false))
+	account.GroupIDs = nil
+	require.True(t, svc.isUpstreamModelRestrictedByChannel(ctx, groupID, account, "mapped", false), "an offer cannot grant access to an unrelated account")
+}
+
 func TestResolveVideoTaskPricingRetainsSupportedPricingModesAndSelectsModeSpecificMultiplier(t *testing.T) {
 	groupID := int64(42)
 	const (

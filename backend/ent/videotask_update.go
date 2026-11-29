@@ -234,6 +234,60 @@ func (_u *VideoTaskUpdate) ClearChannelID() *VideoTaskUpdate {
 	return _u
 }
 
+// SetRoutingGroupID sets the "routing_group_id" field.
+func (_u *VideoTaskUpdate) SetRoutingGroupID(v int64) *VideoTaskUpdate {
+	_u.mutation.ResetRoutingGroupID()
+	_u.mutation.SetRoutingGroupID(v)
+	return _u
+}
+
+// SetNillableRoutingGroupID sets the "routing_group_id" field if the given value is not nil.
+func (_u *VideoTaskUpdate) SetNillableRoutingGroupID(v *int64) *VideoTaskUpdate {
+	if v != nil {
+		_u.SetRoutingGroupID(*v)
+	}
+	return _u
+}
+
+// AddRoutingGroupID adds value to the "routing_group_id" field.
+func (_u *VideoTaskUpdate) AddRoutingGroupID(v int64) *VideoTaskUpdate {
+	_u.mutation.AddRoutingGroupID(v)
+	return _u
+}
+
+// ClearRoutingGroupID clears the value of the "routing_group_id" field.
+func (_u *VideoTaskUpdate) ClearRoutingGroupID() *VideoTaskUpdate {
+	_u.mutation.ClearRoutingGroupID()
+	return _u
+}
+
+// SetRoutingChannelID sets the "routing_channel_id" field.
+func (_u *VideoTaskUpdate) SetRoutingChannelID(v int64) *VideoTaskUpdate {
+	_u.mutation.ResetRoutingChannelID()
+	_u.mutation.SetRoutingChannelID(v)
+	return _u
+}
+
+// SetNillableRoutingChannelID sets the "routing_channel_id" field if the given value is not nil.
+func (_u *VideoTaskUpdate) SetNillableRoutingChannelID(v *int64) *VideoTaskUpdate {
+	if v != nil {
+		_u.SetRoutingChannelID(*v)
+	}
+	return _u
+}
+
+// AddRoutingChannelID adds value to the "routing_channel_id" field.
+func (_u *VideoTaskUpdate) AddRoutingChannelID(v int64) *VideoTaskUpdate {
+	_u.mutation.AddRoutingChannelID(v)
+	return _u
+}
+
+// ClearRoutingChannelID clears the value of the "routing_channel_id" field.
+func (_u *VideoTaskUpdate) ClearRoutingChannelID() *VideoTaskUpdate {
+	_u.mutation.ClearRoutingChannelID()
+	return _u
+}
+
 // SetRequestedModel sets the "requested_model" field.
 func (_u *VideoTaskUpdate) SetRequestedModel(v string) *VideoTaskUpdate {
 	_u.mutation.SetRequestedModel(v)
@@ -1119,6 +1173,24 @@ func (_u *VideoTaskUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.ChannelIDCleared() {
 		_spec.ClearField(videotask.FieldChannelID, field.TypeInt64)
 	}
+	if value, ok := _u.mutation.RoutingGroupID(); ok {
+		_spec.SetField(videotask.FieldRoutingGroupID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRoutingGroupID(); ok {
+		_spec.AddField(videotask.FieldRoutingGroupID, field.TypeInt64, value)
+	}
+	if _u.mutation.RoutingGroupIDCleared() {
+		_spec.ClearField(videotask.FieldRoutingGroupID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.RoutingChannelID(); ok {
+		_spec.SetField(videotask.FieldRoutingChannelID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRoutingChannelID(); ok {
+		_spec.AddField(videotask.FieldRoutingChannelID, field.TypeInt64, value)
+	}
+	if _u.mutation.RoutingChannelIDCleared() {
+		_spec.ClearField(videotask.FieldRoutingChannelID, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.RequestedModel(); ok {
 		_spec.SetField(videotask.FieldRequestedModel, field.TypeString, value)
 	}
@@ -1546,6 +1618,60 @@ func (_u *VideoTaskUpdateOne) AddChannelID(v int64) *VideoTaskUpdateOne {
 // ClearChannelID clears the value of the "channel_id" field.
 func (_u *VideoTaskUpdateOne) ClearChannelID() *VideoTaskUpdateOne {
 	_u.mutation.ClearChannelID()
+	return _u
+}
+
+// SetRoutingGroupID sets the "routing_group_id" field.
+func (_u *VideoTaskUpdateOne) SetRoutingGroupID(v int64) *VideoTaskUpdateOne {
+	_u.mutation.ResetRoutingGroupID()
+	_u.mutation.SetRoutingGroupID(v)
+	return _u
+}
+
+// SetNillableRoutingGroupID sets the "routing_group_id" field if the given value is not nil.
+func (_u *VideoTaskUpdateOne) SetNillableRoutingGroupID(v *int64) *VideoTaskUpdateOne {
+	if v != nil {
+		_u.SetRoutingGroupID(*v)
+	}
+	return _u
+}
+
+// AddRoutingGroupID adds value to the "routing_group_id" field.
+func (_u *VideoTaskUpdateOne) AddRoutingGroupID(v int64) *VideoTaskUpdateOne {
+	_u.mutation.AddRoutingGroupID(v)
+	return _u
+}
+
+// ClearRoutingGroupID clears the value of the "routing_group_id" field.
+func (_u *VideoTaskUpdateOne) ClearRoutingGroupID() *VideoTaskUpdateOne {
+	_u.mutation.ClearRoutingGroupID()
+	return _u
+}
+
+// SetRoutingChannelID sets the "routing_channel_id" field.
+func (_u *VideoTaskUpdateOne) SetRoutingChannelID(v int64) *VideoTaskUpdateOne {
+	_u.mutation.ResetRoutingChannelID()
+	_u.mutation.SetRoutingChannelID(v)
+	return _u
+}
+
+// SetNillableRoutingChannelID sets the "routing_channel_id" field if the given value is not nil.
+func (_u *VideoTaskUpdateOne) SetNillableRoutingChannelID(v *int64) *VideoTaskUpdateOne {
+	if v != nil {
+		_u.SetRoutingChannelID(*v)
+	}
+	return _u
+}
+
+// AddRoutingChannelID adds value to the "routing_channel_id" field.
+func (_u *VideoTaskUpdateOne) AddRoutingChannelID(v int64) *VideoTaskUpdateOne {
+	_u.mutation.AddRoutingChannelID(v)
+	return _u
+}
+
+// ClearRoutingChannelID clears the value of the "routing_channel_id" field.
+func (_u *VideoTaskUpdateOne) ClearRoutingChannelID() *VideoTaskUpdateOne {
+	_u.mutation.ClearRoutingChannelID()
 	return _u
 }
 
@@ -2463,6 +2589,24 @@ func (_u *VideoTaskUpdateOne) sqlSave(ctx context.Context) (_node *VideoTask, er
 	}
 	if _u.mutation.ChannelIDCleared() {
 		_spec.ClearField(videotask.FieldChannelID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.RoutingGroupID(); ok {
+		_spec.SetField(videotask.FieldRoutingGroupID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRoutingGroupID(); ok {
+		_spec.AddField(videotask.FieldRoutingGroupID, field.TypeInt64, value)
+	}
+	if _u.mutation.RoutingGroupIDCleared() {
+		_spec.ClearField(videotask.FieldRoutingGroupID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.RoutingChannelID(); ok {
+		_spec.SetField(videotask.FieldRoutingChannelID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRoutingChannelID(); ok {
+		_spec.AddField(videotask.FieldRoutingChannelID, field.TypeInt64, value)
+	}
+	if _u.mutation.RoutingChannelIDCleared() {
+		_spec.ClearField(videotask.FieldRoutingChannelID, field.TypeInt64)
 	}
 	if value, ok := _u.mutation.RequestedModel(); ok {
 		_spec.SetField(videotask.FieldRequestedModel, field.TypeString, value)

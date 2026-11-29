@@ -77,6 +77,7 @@ export interface AccountStatsPricingRule {
 }
 
 export interface Channel {
+  source_group_id?: number | null
   id: number
   name: string
   description: string
@@ -94,6 +95,7 @@ export interface Channel {
 }
 
 export interface CreateChannelRequest {
+  source_group_id?: number | null
   name: string
   description?: string
   group_ids?: number[]
@@ -107,6 +109,7 @@ export interface CreateChannelRequest {
 }
 
 export interface UpdateChannelRequest {
+  source_group_id?: number | null
   name?: string
   description?: string
   status?: string
@@ -221,5 +224,10 @@ export async function syncPricingModels(platform: string): Promise<SyncPricingMo
   return data
 }
 
-const channelsAPI = { list, getById, create, update, remove, getModelDefaultPricing, syncPricingModels }
+export async function previewExclusiveMedia(req: CreateChannelRequest) {
+  const { data } = await apiClient.post<Array<{model: string; billing_mode: string; unit_price: number}>>('/admin/channels/pricing/exclusive-preview', req)
+  return data
+}
+
+const channelsAPI = { previewExclusiveMedia, list, getById, create, update, remove, getModelDefaultPricing, syncPricingModels }
 export default channelsAPI

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -10,6 +11,61 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
+
+func TestExclusiveVideoQuoteSeparatesSourceReferenceSurchargeAndRequiresPricedTier(t *testing.T) {
+	saleUnit, normalUnit, referenceUnit, statsUnit, defaultSeconds := 0.2, 0.06, 0.02, 0.09, 5
+	for _, tc := range []struct {
+		name                      string
+		salesMode, sourceMode     BillingMode
+		body                      string
+		wantCustomer, wantAccount float64
+		wantAccountSeconds        int
+		wantError                 bool
+	}{
+		{"reference source without reference", BillingModeVideo, BillingModeVideoReference, `{"resolution":"720p"}`, 1, 1.08, 8, false},
+		{"reference source with reference", BillingModeVideo, BillingModeVideoReference, `{"resolution":"720p","referenceVideos":["video"]}`, 1, 0.15, 0, false},
+		{"tier-only plain video", BillingModeVideo, BillingModeVideo, `{"resolution":"720p"}`, 1, 0.675, 5, false},
+		{"missing plain video tier", BillingModeVideo, BillingModeVideo, `{"resolution":"1080p"}`, 0, 0, 0, true},
+		{"tier-only per request", BillingModePerRequest, BillingModePerRequest, `{"resolution":"720p"}`, 0.2, 0.135, 0, false},
+		{"missing per request tier", BillingModePerRequest, BillingModePerRequest, `{"resolution":"1080p"}`, 0, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &ChannelModelPricing{Platform: PlatformOpenAI, BillingMode: tc.sourceMode, VideoDefaultSeconds: &defaultSeconds,
+				Intervals: []PricingInterval{{TierLabel: "720p", VideoPricePerSecond: &normalUnit, VideoReferencePricePerSecond: &referenceUnit, PerRequestPrice: &normalUnit}},
+			}
+			stats := &ChannelModelPricing{Platform: PlatformOpenAI, BillingMode: tc.sourceMode, VideoPricePerSecond: &statsUnit, PerRequestPrice: &statsUnit}
+			if tc.sourceMode == BillingModeVideoReference {
+				source.VideoExtraSeconds = 3
+				stats.VideoExtraSeconds = 3
+				if strings.Contains(tc.body, "referenceVideos") {
+					stats = nil // Exercise the source reference rate itself as well as a stats override.
+				}
+			}
+			offer := &ExclusiveMediaOffer{PublicModel: "public", SourcePricing: source,
+				Pricing: &ChannelModelPricing{Platform: PlatformOpenAI, BillingMode: tc.salesMode, VideoPricePerSecond: &saleUnit, PerRequestPrice: &saleUnit},
+			}
+			quote, err := resolveSelectedVideoTaskQuote(WithExclusiveMediaOffer(context.Background(), offer), []byte(tc.body), VideoTaskPricingSelection{
+				Pricing: source, AccountStatsPricing: stats, BillingModel: "provider", RateMultiplier: 1, AccountRateMultiplier: 1.5,
+			})
+			if tc.wantError {
+				require.Error(t, err)
+				require.Nil(t, quote)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.salesMode, quote.BillingMode)
+			require.Equal(t, "public", quote.BillingModel)
+			require.Zero(t, quote.BillingSeconds)
+			if tc.salesMode == BillingModeVideo {
+				require.Equal(t, 5, quote.Effective.Seconds)
+			}
+			require.Equal(t, tc.wantAccountSeconds, quote.AccountBillingSeconds)
+			require.InDelta(t, tc.wantCustomer, quote.ActualCostUSD, 1e-12)
+			require.InDelta(t, tc.wantAccount, quote.AccountCostUSD, 1e-12)
+			require.True(t, ValidVideoTaskQuote(quote), "the frozen quote must pass capture's existing validator")
+		})
+	}
+}
 
 func TestResolveVideoTaskQuoteDurationPrecedenceAndAcceptedForms(t *testing.T) {
 	defaultSeconds := 20

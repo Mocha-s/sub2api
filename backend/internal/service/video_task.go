@@ -498,6 +498,9 @@ type VideoTask struct {
 	LockedUntil    *time.Time
 	PollAttempts   int
 	UserDeletedAt  *time.Time
+
+	RoutingGroupID   *int64
+	RoutingChannelID *int64
 }
 
 type VideoTaskActionParams struct {
@@ -566,6 +569,9 @@ type VideoTaskCreateInput struct {
 	PromptHash     string
 	RequestBody    []byte
 	Metadata       map[string]any
+
+	RoutingGroupID   *int64
+	RoutingChannelID *int64
 }
 
 type VideoTaskSettlementSummary struct {

@@ -129,6 +129,12 @@ export default {
         videoReference: '视频（参考视频独立单价）'
       },
       form: {
+        mediaSource: '专属媒体：来源分组',
+        mediaSourceNone: '不启用（沿用原渠道）',
+        mediaSourceHint: '只绑定一个专属组，售价按来源的公开模型 ID 匹配。使用互不重叠的前缀，视频按秒或按次，图片按张。',
+        mediaPreview: '预览匹配的模型及售价',
+        mediaEmpty: '当前没有可出售的模型',
+        mediaPreviewFailed: '无法预览专属媒体价',
         name: '名称',
         namePlaceholder: '输入渠道名称',
         description: '描述',

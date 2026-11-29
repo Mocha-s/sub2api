@@ -40,6 +40,7 @@ type PlazaModel struct {
 // 支持模型（普通分组按分组平台隔离，Composite 分组展开关联渠道已配置的
 // 具体平台），与「可用渠道」页口径一致。
 type PlazaGroup struct {
+	FixedMediaPrice    bool
 	ID                 int64
 	Name               string
 	Description        string
@@ -178,13 +179,29 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			if !ok {
 				continue
 			}
+			models := supported
+			if ch.SourceGroupID != nil {
+				if s.resolver == nil || s.resolver.channelService == nil {
+					continue
+				}
+				cat, e := s.resolver.channelService.ExclusiveMedia(ctx, groupEnt[gid])
+				if e != nil || cat == nil {
+					continue
+				}
+				models = cat.supported()
+				pg.FixedMediaPrice = true
+				pg.RateMultiplier = 1
+				pg.ImageRateIndependent = false
+				pg.VideoRateIndependent = false
+				pg.PeakRateEnabled = false
+			}
 			idx := modelIdx[gid]
 			if idx == nil {
 				idx = make(map[modelKey]int, len(supported))
 				modelIdx[gid] = idx
 			}
-			for j := range supported {
-				m := supported[j]
+			for j := range models {
+				m := models[j]
 				if pg.Platform == PlatformComposite {
 					if !isConcreteRequestPlatform(m.Platform) {
 						continue
@@ -227,7 +244,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		g := groupEnt[gid]
 		for j := range pg.Models {
 			m := &pg.Models[j]
-			s.fillDisplayPricing(ctx, m, g)
+			if !pg.FixedMediaPrice {
+				s.fillDisplayPricing(ctx, m, g)
+			}
 			// 官方参考价是每 token 价，对按张/按秒/按次计费的模型没有意义。
 			if m.Pricing == nil || m.Pricing.BillingMode == "" || m.Pricing.BillingMode == BillingModeToken {
 				m.OfficialPricing = s.lookupOfficialPricing(ctx, m.Name, officialMemo)

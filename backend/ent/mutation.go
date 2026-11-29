@@ -58767,6 +58767,10 @@ type VideoTaskMutation struct {
 	addaccount_id          *int64
 	channel_id             *int64
 	addchannel_id          *int64
+	routing_group_id       *int64
+	addrouting_group_id    *int64
+	routing_channel_id     *int64
+	addrouting_channel_id  *int64
 	requested_model        *string
 	upstream_model         *string
 	billing_model          *string
@@ -59505,6 +59509,146 @@ func (m *VideoTaskMutation) ResetChannelID() {
 	m.channel_id = nil
 	m.addchannel_id = nil
 	delete(m.clearedFields, videotask.FieldChannelID)
+}
+
+// SetRoutingGroupID sets the "routing_group_id" field.
+func (m *VideoTaskMutation) SetRoutingGroupID(i int64) {
+	m.routing_group_id = &i
+	m.addrouting_group_id = nil
+}
+
+// RoutingGroupID returns the value of the "routing_group_id" field in the mutation.
+func (m *VideoTaskMutation) RoutingGroupID() (r int64, exists bool) {
+	v := m.routing_group_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRoutingGroupID returns the old "routing_group_id" field's value of the VideoTask entity.
+// If the VideoTask object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VideoTaskMutation) OldRoutingGroupID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRoutingGroupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRoutingGroupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRoutingGroupID: %w", err)
+	}
+	return oldValue.RoutingGroupID, nil
+}
+
+// AddRoutingGroupID adds i to the "routing_group_id" field.
+func (m *VideoTaskMutation) AddRoutingGroupID(i int64) {
+	if m.addrouting_group_id != nil {
+		*m.addrouting_group_id += i
+	} else {
+		m.addrouting_group_id = &i
+	}
+}
+
+// AddedRoutingGroupID returns the value that was added to the "routing_group_id" field in this mutation.
+func (m *VideoTaskMutation) AddedRoutingGroupID() (r int64, exists bool) {
+	v := m.addrouting_group_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearRoutingGroupID clears the value of the "routing_group_id" field.
+func (m *VideoTaskMutation) ClearRoutingGroupID() {
+	m.routing_group_id = nil
+	m.addrouting_group_id = nil
+	m.clearedFields[videotask.FieldRoutingGroupID] = struct{}{}
+}
+
+// RoutingGroupIDCleared returns if the "routing_group_id" field was cleared in this mutation.
+func (m *VideoTaskMutation) RoutingGroupIDCleared() bool {
+	_, ok := m.clearedFields[videotask.FieldRoutingGroupID]
+	return ok
+}
+
+// ResetRoutingGroupID resets all changes to the "routing_group_id" field.
+func (m *VideoTaskMutation) ResetRoutingGroupID() {
+	m.routing_group_id = nil
+	m.addrouting_group_id = nil
+	delete(m.clearedFields, videotask.FieldRoutingGroupID)
+}
+
+// SetRoutingChannelID sets the "routing_channel_id" field.
+func (m *VideoTaskMutation) SetRoutingChannelID(i int64) {
+	m.routing_channel_id = &i
+	m.addrouting_channel_id = nil
+}
+
+// RoutingChannelID returns the value of the "routing_channel_id" field in the mutation.
+func (m *VideoTaskMutation) RoutingChannelID() (r int64, exists bool) {
+	v := m.routing_channel_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRoutingChannelID returns the old "routing_channel_id" field's value of the VideoTask entity.
+// If the VideoTask object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VideoTaskMutation) OldRoutingChannelID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRoutingChannelID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRoutingChannelID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRoutingChannelID: %w", err)
+	}
+	return oldValue.RoutingChannelID, nil
+}
+
+// AddRoutingChannelID adds i to the "routing_channel_id" field.
+func (m *VideoTaskMutation) AddRoutingChannelID(i int64) {
+	if m.addrouting_channel_id != nil {
+		*m.addrouting_channel_id += i
+	} else {
+		m.addrouting_channel_id = &i
+	}
+}
+
+// AddedRoutingChannelID returns the value that was added to the "routing_channel_id" field in this mutation.
+func (m *VideoTaskMutation) AddedRoutingChannelID() (r int64, exists bool) {
+	v := m.addrouting_channel_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearRoutingChannelID clears the value of the "routing_channel_id" field.
+func (m *VideoTaskMutation) ClearRoutingChannelID() {
+	m.routing_channel_id = nil
+	m.addrouting_channel_id = nil
+	m.clearedFields[videotask.FieldRoutingChannelID] = struct{}{}
+}
+
+// RoutingChannelIDCleared returns if the "routing_channel_id" field was cleared in this mutation.
+func (m *VideoTaskMutation) RoutingChannelIDCleared() bool {
+	_, ok := m.clearedFields[videotask.FieldRoutingChannelID]
+	return ok
+}
+
+// ResetRoutingChannelID resets all changes to the "routing_channel_id" field.
+func (m *VideoTaskMutation) ResetRoutingChannelID() {
+	m.routing_channel_id = nil
+	m.addrouting_channel_id = nil
+	delete(m.clearedFields, videotask.FieldRoutingChannelID)
 }
 
 // SetRequestedModel sets the "requested_model" field.
@@ -61319,7 +61463,7 @@ func (m *VideoTaskMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *VideoTaskMutation) Fields() []string {
-	fields := make([]string, 0, 49)
+	fields := make([]string, 0, 51)
 	if m.created_at != nil {
 		fields = append(fields, videotask.FieldCreatedAt)
 	}
@@ -61355,6 +61499,12 @@ func (m *VideoTaskMutation) Fields() []string {
 	}
 	if m.channel_id != nil {
 		fields = append(fields, videotask.FieldChannelID)
+	}
+	if m.routing_group_id != nil {
+		fields = append(fields, videotask.FieldRoutingGroupID)
+	}
+	if m.routing_channel_id != nil {
+		fields = append(fields, videotask.FieldRoutingChannelID)
 	}
 	if m.requested_model != nil {
 		fields = append(fields, videotask.FieldRequestedModel)
@@ -61499,6 +61649,10 @@ func (m *VideoTaskMutation) Field(name string) (ent.Value, bool) {
 		return m.AccountID()
 	case videotask.FieldChannelID:
 		return m.ChannelID()
+	case videotask.FieldRoutingGroupID:
+		return m.RoutingGroupID()
+	case videotask.FieldRoutingChannelID:
+		return m.RoutingChannelID()
 	case videotask.FieldRequestedModel:
 		return m.RequestedModel()
 	case videotask.FieldUpstreamModel:
@@ -61606,6 +61760,10 @@ func (m *VideoTaskMutation) OldField(ctx context.Context, name string) (ent.Valu
 		return m.OldAccountID(ctx)
 	case videotask.FieldChannelID:
 		return m.OldChannelID(ctx)
+	case videotask.FieldRoutingGroupID:
+		return m.OldRoutingGroupID(ctx)
+	case videotask.FieldRoutingChannelID:
+		return m.OldRoutingChannelID(ctx)
 	case videotask.FieldRequestedModel:
 		return m.OldRequestedModel(ctx)
 	case videotask.FieldUpstreamModel:
@@ -61772,6 +61930,20 @@ func (m *VideoTaskMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetChannelID(v)
+		return nil
+	case videotask.FieldRoutingGroupID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRoutingGroupID(v)
+		return nil
+	case videotask.FieldRoutingChannelID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRoutingChannelID(v)
 		return nil
 	case videotask.FieldRequestedModel:
 		v, ok := value.(string)
@@ -62058,6 +62230,12 @@ func (m *VideoTaskMutation) AddedFields() []string {
 	if m.addchannel_id != nil {
 		fields = append(fields, videotask.FieldChannelID)
 	}
+	if m.addrouting_group_id != nil {
+		fields = append(fields, videotask.FieldRoutingGroupID)
+	}
+	if m.addrouting_channel_id != nil {
+		fields = append(fields, videotask.FieldRoutingChannelID)
+	}
 	if m.addprogress != nil {
 		fields = append(fields, videotask.FieldProgress)
 	}
@@ -62096,6 +62274,10 @@ func (m *VideoTaskMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedAccountID()
 	case videotask.FieldChannelID:
 		return m.AddedChannelID()
+	case videotask.FieldRoutingGroupID:
+		return m.AddedRoutingGroupID()
+	case videotask.FieldRoutingChannelID:
+		return m.AddedRoutingChannelID()
 	case videotask.FieldProgress:
 		return m.AddedProgress()
 	case videotask.FieldUsageLogID:
@@ -62159,6 +62341,20 @@ func (m *VideoTaskMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddChannelID(v)
 		return nil
+	case videotask.FieldRoutingGroupID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRoutingGroupID(v)
+		return nil
+	case videotask.FieldRoutingChannelID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRoutingChannelID(v)
+		return nil
 	case videotask.FieldProgress:
 		v, ok := value.(int)
 		if !ok {
@@ -62217,6 +62413,12 @@ func (m *VideoTaskMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(videotask.FieldChannelID) {
 		fields = append(fields, videotask.FieldChannelID)
+	}
+	if m.FieldCleared(videotask.FieldRoutingGroupID) {
+		fields = append(fields, videotask.FieldRoutingGroupID)
+	}
+	if m.FieldCleared(videotask.FieldRoutingChannelID) {
+		fields = append(fields, videotask.FieldRoutingChannelID)
 	}
 	if m.FieldCleared(videotask.FieldModelMappingChain) {
 		fields = append(fields, videotask.FieldModelMappingChain)
@@ -62315,6 +62517,12 @@ func (m *VideoTaskMutation) ClearField(name string) error {
 		return nil
 	case videotask.FieldChannelID:
 		m.ClearChannelID()
+		return nil
+	case videotask.FieldRoutingGroupID:
+		m.ClearRoutingGroupID()
+		return nil
+	case videotask.FieldRoutingChannelID:
+		m.ClearRoutingChannelID()
 		return nil
 	case videotask.FieldModelMappingChain:
 		m.ClearModelMappingChain()
@@ -62434,6 +62642,12 @@ func (m *VideoTaskMutation) ResetField(name string) error {
 		return nil
 	case videotask.FieldChannelID:
 		m.ResetChannelID()
+		return nil
+	case videotask.FieldRoutingGroupID:
+		m.ResetRoutingGroupID()
+		return nil
+	case videotask.FieldRoutingChannelID:
+		m.ResetRoutingChannelID()
 		return nil
 	case videotask.FieldRequestedModel:
 		m.ResetRequestedModel()

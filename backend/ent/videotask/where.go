@@ -114,6 +114,16 @@ func ChannelID(v int64) predicate.VideoTask {
 	return predicate.VideoTask(sql.FieldEQ(FieldChannelID, v))
 }
 
+// RoutingGroupID applies equality check predicate on the "routing_group_id" field. It's identical to RoutingGroupIDEQ.
+func RoutingGroupID(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldEQ(FieldRoutingGroupID, v))
+}
+
+// RoutingChannelID applies equality check predicate on the "routing_channel_id" field. It's identical to RoutingChannelIDEQ.
+func RoutingChannelID(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldEQ(FieldRoutingChannelID, v))
+}
+
 // RequestedModel applies equality check predicate on the "requested_model" field. It's identical to RequestedModelEQ.
 func RequestedModel(v string) predicate.VideoTask {
 	return predicate.VideoTask(sql.FieldEQ(FieldRequestedModel, v))
@@ -887,6 +897,106 @@ func ChannelIDIsNil() predicate.VideoTask {
 // ChannelIDNotNil applies the NotNil predicate on the "channel_id" field.
 func ChannelIDNotNil() predicate.VideoTask {
 	return predicate.VideoTask(sql.FieldNotNull(FieldChannelID))
+}
+
+// RoutingGroupIDEQ applies the EQ predicate on the "routing_group_id" field.
+func RoutingGroupIDEQ(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldEQ(FieldRoutingGroupID, v))
+}
+
+// RoutingGroupIDNEQ applies the NEQ predicate on the "routing_group_id" field.
+func RoutingGroupIDNEQ(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldNEQ(FieldRoutingGroupID, v))
+}
+
+// RoutingGroupIDIn applies the In predicate on the "routing_group_id" field.
+func RoutingGroupIDIn(vs ...int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldIn(FieldRoutingGroupID, vs...))
+}
+
+// RoutingGroupIDNotIn applies the NotIn predicate on the "routing_group_id" field.
+func RoutingGroupIDNotIn(vs ...int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldNotIn(FieldRoutingGroupID, vs...))
+}
+
+// RoutingGroupIDGT applies the GT predicate on the "routing_group_id" field.
+func RoutingGroupIDGT(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldGT(FieldRoutingGroupID, v))
+}
+
+// RoutingGroupIDGTE applies the GTE predicate on the "routing_group_id" field.
+func RoutingGroupIDGTE(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldGTE(FieldRoutingGroupID, v))
+}
+
+// RoutingGroupIDLT applies the LT predicate on the "routing_group_id" field.
+func RoutingGroupIDLT(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldLT(FieldRoutingGroupID, v))
+}
+
+// RoutingGroupIDLTE applies the LTE predicate on the "routing_group_id" field.
+func RoutingGroupIDLTE(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldLTE(FieldRoutingGroupID, v))
+}
+
+// RoutingGroupIDIsNil applies the IsNil predicate on the "routing_group_id" field.
+func RoutingGroupIDIsNil() predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldIsNull(FieldRoutingGroupID))
+}
+
+// RoutingGroupIDNotNil applies the NotNil predicate on the "routing_group_id" field.
+func RoutingGroupIDNotNil() predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldNotNull(FieldRoutingGroupID))
+}
+
+// RoutingChannelIDEQ applies the EQ predicate on the "routing_channel_id" field.
+func RoutingChannelIDEQ(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldEQ(FieldRoutingChannelID, v))
+}
+
+// RoutingChannelIDNEQ applies the NEQ predicate on the "routing_channel_id" field.
+func RoutingChannelIDNEQ(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldNEQ(FieldRoutingChannelID, v))
+}
+
+// RoutingChannelIDIn applies the In predicate on the "routing_channel_id" field.
+func RoutingChannelIDIn(vs ...int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldIn(FieldRoutingChannelID, vs...))
+}
+
+// RoutingChannelIDNotIn applies the NotIn predicate on the "routing_channel_id" field.
+func RoutingChannelIDNotIn(vs ...int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldNotIn(FieldRoutingChannelID, vs...))
+}
+
+// RoutingChannelIDGT applies the GT predicate on the "routing_channel_id" field.
+func RoutingChannelIDGT(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldGT(FieldRoutingChannelID, v))
+}
+
+// RoutingChannelIDGTE applies the GTE predicate on the "routing_channel_id" field.
+func RoutingChannelIDGTE(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldGTE(FieldRoutingChannelID, v))
+}
+
+// RoutingChannelIDLT applies the LT predicate on the "routing_channel_id" field.
+func RoutingChannelIDLT(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldLT(FieldRoutingChannelID, v))
+}
+
+// RoutingChannelIDLTE applies the LTE predicate on the "routing_channel_id" field.
+func RoutingChannelIDLTE(v int64) predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldLTE(FieldRoutingChannelID, v))
+}
+
+// RoutingChannelIDIsNil applies the IsNil predicate on the "routing_channel_id" field.
+func RoutingChannelIDIsNil() predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldIsNull(FieldRoutingChannelID))
+}
+
+// RoutingChannelIDNotNil applies the NotNil predicate on the "routing_channel_id" field.
+func RoutingChannelIDNotNil() predicate.VideoTask {
+	return predicate.VideoTask(sql.FieldNotNull(FieldRoutingChannelID))
 }
 
 // RequestedModelEQ applies the EQ predicate on the "requested_model" field.

@@ -54,6 +54,8 @@ func (VideoTask) Fields() []ent.Field {
 		field.Int64("channel_id").
 			Optional().
 			Nillable(),
+		field.Int64("routing_group_id").Optional().Nillable(),
+		field.Int64("routing_channel_id").Optional().Nillable(),
 
 		field.String("requested_model").
 			MaxLen(200).

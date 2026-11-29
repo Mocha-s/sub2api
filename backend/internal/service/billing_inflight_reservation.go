@@ -812,6 +812,9 @@ func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
 
 // EstimateInflightReservation 同 GatewayService.EstimateInflightReservation（OpenAI 网关倍率口径）。
 func (s *OpenAIGatewayService) EstimateInflightReservation(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest) (float64, bool) {
+	if o := ExclusiveMediaFromContext(ctx); o != nil && req.Kind == InflightEstimateImage && validExclusivePrice(o.Pricing) && o.Pricing.BillingMode == BillingModeImage {
+		return *o.Pricing.PerRequestPrice * float64(max(req.Units, 1)), true
+	}
 	if s == nil {
 		return 0, false
 	}

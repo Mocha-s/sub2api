@@ -14,6 +14,7 @@ import (
 // 订阅 vs 标准（SubscriptionType）、默认倍率（RateMultiplier）与高峰倍率规则。
 // 用户专属倍率不在这里暴露，前端自己通过 /groups/rates 拉取，和 API 密钥页面保持一致。
 type AvailableGroupRef struct {
+	FixedMediaPrice    bool
 	ID                 int64
 	Name               string
 	I18n               GroupI18n
@@ -93,7 +94,25 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 		ch.normalizeBillingModelSource()
 
 		supported := ch.SupportedModels()
-		s.fillGlobalPricingFallback(supported)
+		if ch.SourceGroupID != nil {
+			supported = nil
+			if len(ch.GroupIDs) == 1 {
+				for j := range groups {
+					cat, e := s.ExclusiveMedia(ctx, &Group{ID: groups[j].ID, IsExclusive: groups[j].IsExclusive})
+					if e == nil && cat != nil {
+						supported = cat.supported()
+						groups[j].FixedMediaPrice = true
+						groups[j].RateMultiplier = 1
+						groups[j].PeakRateEnabled = false
+					}
+				}
+			}
+			if len(supported) == 0 {
+				continue
+			}
+		} else {
+			s.fillGlobalPricingFallback(supported)
+		}
 
 		out = append(out, AvailableChannel{
 			ID:                 ch.ID,

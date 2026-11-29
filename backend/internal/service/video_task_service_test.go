@@ -2026,6 +2026,141 @@ func TestVideoTaskServiceEstimateUsesSelectedChannelVideoPricing(t *testing.T) {
 	}
 }
 
+func TestExclusiveVideoReplayOnlyReturnsAcceptedOwnedTaskWithoutSideEffects(t *testing.T) {
+	ctx := context.Background()
+	events := &videoTaskServiceTestEvents{}
+	svc, repo, upstream, settlement := pricedVideoTaskServiceFixture(events)
+	key := videoTaskTestAPIKey()
+	key.Group.IsExclusive = true
+	body := []byte(`{"model":"seedance","prompt":"city","seconds":5}`)
+	req, err := ParseVideoTaskCreateEnvelope(body)
+	require.NoError(t, err)
+	params := VideoTaskCreateParams{APIKey: key, User: &User{ID: key.UserID}, Body: body, IdempotencyKey: "idem"}
+	replay := svc.ReplayAcceptedExclusive
+	got, err := replay(ctx, params)
+	require.NoError(t, err)
+	require.Nil(t, got)
+
+	sourceGroupID, sourceChannelID := int64(14), int64(22)
+	task := &VideoTask{PublicTaskID: "task_public", APIKeyID: key.ID, UserID: key.UserID, GroupID: key.Group.ID, RequestHash: req.RequestHash,
+		Status: VideoTaskStatusSubmitting, RoutingGroupID: &sourceGroupID, RoutingChannelID: &sourceChannelID,
+		Metadata: map[string]any{"idempotency_key": params.IdempotencyKey, VideoTaskEndpointMetadataKey: VideoTaskEndpointVideos}}
+	repo.tasks[task.PublicTaskID] = task
+	got, err = replay(ctx, params)
+	require.NoError(t, err)
+	require.Nil(t, got, "a built but unaccepted task must not be adopted or dispatched")
+	now := time.Now()
+	task.ProviderTaskID, task.SubmittedAt, task.Status = "private-upstream", &now, VideoTaskStatusQueued
+	task.ResponseBody = []byte(`{"id":"private-upstream","status":"queued"}`)
+	got, err = replay(ctx, params)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"id":"task_public","status":"queued"}`, string(got.ResponseBody))
+	deletedAt := now
+	task.UserDeletedAt = &deletedAt
+	got, err = replay(ctx, params)
+	require.NoError(t, err)
+	require.Nil(t, got)
+	task.UserDeletedAt = nil
+	params.Endpoint = VideoTaskEndpointVideoGenerations
+	_, err = replay(ctx, params)
+	require.ErrorIs(t, err, ErrVideoTaskIdempotencyConflict)
+	params.Endpoint = ""
+	params.Body = []byte(`{"model":"seedance","prompt":"other"}`)
+	_, err = replay(ctx, params)
+	require.ErrorIs(t, err, ErrVideoTaskIdempotencyConflict)
+	params.Body = body
+	task.GroupID++
+	got, err = replay(ctx, params)
+	require.NoError(t, err)
+	require.Nil(t, got)
+	task.GroupID--
+	task.Status, task.ProviderTaskID, task.SubmittedAt, task.ResponseBody = VideoTaskStatusSubmitting, "", nil, nil
+	task.Metadata["reconciliation_accepted_snapshot"] = VideoTaskAcceptedSnapshot{
+		ProviderTaskID: "private-fallback", Status: VideoTaskStatusQueued, SubmittedAt: &now, NextPollAt: &now,
+		ResponseBody: `{"id":"private-fallback","status":"queued"}`,
+	}
+	got, err = replay(ctx, params)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"id":"task_public","status":"queued"}`, string(got.ResponseBody))
+	require.Equal(t, VideoTaskStatusSubmitting, task.Status, "fallback projection must not persist a state transition")
+	task.RoutingGroupID, task.RoutingChannelID = nil, nil
+	got, err = replay(ctx, params)
+	require.NoError(t, err)
+	require.Nil(t, got, "unrelated legacy orders cannot cross the new path")
+	require.Zero(t, settlement.reconcileCalls)
+	require.Zero(t, settlement.captureCalls)
+	require.Zero(t, upstream.createCalls)
+}
+
+func TestExclusiveVideoEstimateAndCreateUseFixedSalesPriceAndSourceCost(t *testing.T) {
+	for _, tc := range []struct {
+		mode                         BillingMode
+		want5, want10, wantAccount10 float64
+	}{
+		{BillingModeVideo, 1, 2, 0.9},
+		{BillingModePerRequest, 0.2, 0.2, 0.09},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			svc, _, upstream, settlement := pricedVideoTaskServiceFixture(nil)
+			estimator := &fakeVideoTaskEstimator{fakeVideoTaskProvider: upstream}
+			svc.provider = estimator
+			apiKey := videoTaskTestAPIKey()
+			apiKey.Group.RateMultiplier = 8
+			account := svc.selector.(*fakeVideoTaskSelector).selection.Account
+			accountRate := 3.0
+			account.RateMultiplier = &accountRate
+			salesPrice, sourcePrice, statsPrice, defaultSeconds := 0.2, 0.01, 0.03, 5
+			sales := &Group{ID: 12, Platform: PlatformOpenAI, IsExclusive: true, AllowVideoGeneration: true, RateMultiplier: 9}
+			if tc.mode == BillingModePerRequest {
+				sales.Platform = PlatformComposite
+			}
+			sourcePriceRows := []ChannelModelPricing{{ID: 5, Platform: PlatformOpenAI, Models: []string{"mapped-720p"}, BillingMode: tc.mode, VideoPricePerSecond: &sourcePrice, PerRequestPrice: &sourcePrice, VideoDefaultSeconds: &defaultSeconds, VideoAllowedSeconds: []int{5, 10}}}
+			salesPricing := &ChannelModelPricing{Platform: PlatformOpenAI, BillingMode: tc.mode, VideoPricePerSecond: &salesPrice, PerRequestPrice: &salesPrice}
+			sourceChannel := &Channel{ID: 71, Status: StatusActive, BillingModelSource: BillingModelSourceChannelMapped, ModelPricing: sourcePriceRows, AccountStatsPricingRules: []AccountStatsPricingRule{{AccountIDs: []int64{account.ID}, Pricing: []ChannelModelPricing{{Models: []string{"mapped-720p"}, Platform: PlatformOpenAI, BillingMode: tc.mode, VideoPricePerSecond: &statsPrice, PerRequestPrice: &statsPrice}}}}}
+			offer := &ExclusiveMediaOffer{SalesGroup: sales, SourceGroup: apiKey.Group, SalesChannelID: 70, SourceChannelID: 71, SourceChannel: sourceChannel, PublicModel: "seedance", SourceModel: "mapped-720p", Pricing: salesPricing, SourcePricing: &sourcePriceRows[0]}
+			ctx := WithExclusiveMediaOffer(context.Background(), offer)
+			svc.pricingResolver = &OpenAIGatewayService{}
+			user := &User{ID: 7}
+			for _, q := range []struct {
+				body   string
+				amount float64
+			}{
+				{`{"model":"seedance","prompt":"city"}`, tc.want5},
+				{`{"model":"seedance","prompt":"city","seconds":10}`, tc.want10},
+			} {
+				estimate, err := svc.Estimate(ctx, VideoTaskEstimateParams{APIKey: apiKey, User: user, Body: []byte(q.body)})
+				require.NoError(t, err)
+				require.InDelta(t, q.amount, estimate.Metadata["actual_cost_usd"], 1e-12)
+			}
+			body := []byte(`{"model":"seedance","prompt":"city","seconds":10}`)
+			created, err := svc.Create(ctx, VideoTaskCreateParams{APIKey: apiKey, User: user, Body: body})
+			require.NoError(t, err)
+			require.Equal(t, sales.ID, created.Task.GroupID)
+			require.Equal(t, int64(70), created.Task.ChannelID)
+			require.Equal(t, apiKey.Group.ID, *created.Task.RoutingGroupID)
+			require.Equal(t, int64(71), *created.Task.RoutingChannelID)
+			require.Equal(t, "mapped-720p", upstream.createUpstreamModel)
+			require.Equal(t, 1.0, settlement.reserveInput.Quote.RateMultiplier)
+			require.InDelta(t, tc.want10, settlement.reserveInput.Quote.ActualCostUSD, 1e-12)
+			require.InDelta(t, tc.wantAccount10, settlement.reserveInput.Quote.AccountCostUSD, 1e-12)
+			if tc.mode == BillingModeVideo {
+				estimator.estimateBody = nil
+				_, err := svc.Estimate(ctx, VideoTaskEstimateParams{APIKey: apiKey, User: user, Body: []byte(`{"model":"seedance","prompt":"city","seconds":6}`)})
+				require.Error(t, err)
+				require.Nil(t, estimator.estimateBody)
+			}
+			settlement.reserveErr = ErrVideoTaskSettlementRelationInvalid
+			_, err = svc.Create(ctx, VideoTaskCreateParams{APIKey: apiKey, User: user, Body: body})
+			require.ErrorIs(t, err, ErrExclusiveMediaUnavailable)
+			require.Equal(t, 1, upstream.createCalls)
+			offer.Pricing = nil
+			_, err = svc.Create(ctx, VideoTaskCreateParams{APIKey: apiKey, User: user, Body: body})
+			require.ErrorIs(t, err, ErrExclusiveMediaUnavailable)
+			require.Equal(t, 1, upstream.createCalls)
+		})
+	}
+}
+
 func TestVideoTaskServiceEstimatePerRequestPricingPreservesDurationFieldsAndPresentation(t *testing.T) {
 	price := 65.0
 	selector := &fakeVideoTaskSelector{selection: &AccountSelectionResult{Account: &Account{ID: 99, Platform: PlatformOpenAI}}}
@@ -2271,25 +2406,27 @@ func (r *fakeVideoTaskRepository) Create(ctx context.Context, input VideoTaskCre
 		return nil, r.createErr
 	}
 	task := &VideoTask{
-		ID:             int64(len(r.tasks) + 1),
-		PublicTaskID:   input.PublicTaskID,
-		Provider:       input.Provider,
-		Platform:       input.Platform,
-		UserID:         input.UserID,
-		APIKeyID:       input.APIKeyID,
-		GroupID:        input.GroupID,
-		AccountID:      input.AccountID,
-		ChannelID:      input.ChannelID,
-		SubscriptionID: input.SubscriptionID,
-		Model:          input.Model,
-		Prompt:         input.Prompt,
-		Status:         VideoTaskStatusSubmitting,
-		RequestHash:    input.RequestHash,
-		PromptHash:     input.PromptHash,
-		RequestBody:    append([]byte(nil), input.RequestBody...),
-		Metadata:       cloneMap(input.Metadata),
-		CreatedAt:      time.Now(),
-		UpdatedAt:      time.Now(),
+		ID:               int64(len(r.tasks) + 1),
+		PublicTaskID:     input.PublicTaskID,
+		Provider:         input.Provider,
+		Platform:         input.Platform,
+		UserID:           input.UserID,
+		APIKeyID:         input.APIKeyID,
+		GroupID:          input.GroupID,
+		AccountID:        input.AccountID,
+		ChannelID:        input.ChannelID,
+		RoutingGroupID:   input.RoutingGroupID,
+		RoutingChannelID: input.RoutingChannelID,
+		SubscriptionID:   input.SubscriptionID,
+		Model:            input.Model,
+		Prompt:           input.Prompt,
+		Status:           VideoTaskStatusSubmitting,
+		RequestHash:      input.RequestHash,
+		PromptHash:       input.PromptHash,
+		RequestBody:      append([]byte(nil), input.RequestBody...),
+		Metadata:         cloneMap(input.Metadata),
+		CreatedAt:        time.Now(),
+		UpdatedAt:        time.Now(),
 	}
 	r.tasks[task.PublicTaskID] = task
 	r.createdBeforeProvider = true

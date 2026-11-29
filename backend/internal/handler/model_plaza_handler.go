@@ -274,7 +274,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		Models:                    models,
 	}
-	if rate, ok := userRates[g.ID]; ok {
+	if rate, ok := userRates[g.ID]; ok && !g.FixedMediaPrice {
 		dto.UserRateMultiplier = &rate
 	}
 	rankPlazaModels(&dto)

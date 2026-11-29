@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -82,6 +83,7 @@ function visibleSyncButtons(wrapper: ReturnType<typeof mountView>) {
 
 describe('ChannelsView pricing model sync', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     vi.clearAllMocks()
     localStorage.clear()
     listChannels.mockResolvedValue({ items: [], total: 0 })

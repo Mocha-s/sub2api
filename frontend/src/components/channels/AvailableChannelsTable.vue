@@ -100,7 +100,7 @@
                     :platform="g.platform as GroupPlatform"
                     :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                     :rate-multiplier="g.rate_multiplier"
-                    :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                    :user-rate-multiplier="g.fixed_media_price ? null : (userGroupRates[g.id] ?? null)"
                     always-show-rate
                   />
                   <span
@@ -134,7 +134,7 @@
                     :platform="g.platform as GroupPlatform"
                     :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                     :rate-multiplier="g.rate_multiplier"
-                    :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                    :user-rate-multiplier="g.fixed_media_price ? null : (userGroupRates[g.id] ?? null)"
                     always-show-rate
                   />
                   <span
@@ -239,7 +239,7 @@
                         :platform="g.platform as GroupPlatform"
                         :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                         :rate-multiplier="g.rate_multiplier"
-                        :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                        :user-rate-multiplier="g.fixed_media_price ? null : (userGroupRates[g.id] ?? null)"
                         always-show-rate
                       />
                       <span
@@ -274,7 +274,7 @@
                         :platform="g.platform as GroupPlatform"
                         :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                         :rate-multiplier="g.rate_multiplier"
-                        :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                        :user-rate-multiplier="g.fixed_media_price ? null : (userGroupRates[g.id] ?? null)"
                         always-show-rate
                       />
                       <span

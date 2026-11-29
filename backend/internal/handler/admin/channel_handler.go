@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -46,6 +47,7 @@ func (h *ChannelHandler) UpstreamModels(c *gin.Context) {
 // --- Request / Response types ---
 
 type createChannelRequest struct {
+	SourceGroupID              *int64                           `json:"source_group_id"`
 	Name                       string                           `json:"name" binding:"required,max=100"`
 	Description                string                           `json:"description"`
 	GroupIDs                   []int64                          `json:"group_ids"`
@@ -60,6 +62,7 @@ type createChannelRequest struct {
 }
 
 type updateChannelRequest struct {
+	SourceGroupID              dto.NullableInt64Field            `json:"source_group_id"`
 	Name                       string                            `json:"name" binding:"omitempty,max=100"`
 	Description                *string                           `json:"description"`
 	Status                     string                            `json:"status" binding:"omitempty,oneof=active disabled"`
@@ -138,6 +141,7 @@ type accountStatsPricingRuleRequest struct {
 }
 
 type channelResponse struct {
+	SourceGroupID              *int64                            `json:"source_group_id,omitempty"`
 	ID                         int64                             `json:"id"`
 	Name                       string                            `json:"name"`
 	Description                string                            `json:"description"`
@@ -241,6 +245,7 @@ func channelToResponse(ch *service.Channel) *channelResponse {
 		Features:       ch.Features,
 		FeaturesConfig: ch.FeaturesConfig,
 		GroupIDs:       ch.GroupIDs,
+		SourceGroupID:  ch.SourceGroupID,
 		ModelMapping:   ch.ModelMapping,
 		CreatedAt:      ch.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		UpdatedAt:      ch.UpdatedAt.Format("2006-01-02T15:04:05Z"),
@@ -564,6 +569,7 @@ func (h *ChannelHandler) Create(c *gin.Context) {
 	channel, err := h.channelService.Create(c.Request.Context(), &service.CreateChannelInput{
 		Name:                       req.Name,
 		Description:                req.Description,
+		SourceGroupID:              req.SourceGroupID,
 		GroupIDs:                   req.GroupIDs,
 		ModelPricing:               pricing,
 		ModelMapping:               req.ModelMapping,
@@ -601,6 +607,7 @@ func (h *ChannelHandler) Update(c *gin.Context) {
 		Name:                       req.Name,
 		Description:                req.Description,
 		Status:                     req.Status,
+		SourceGroupID:              service.NullableInt64Update{Set: req.SourceGroupID.Set, Value: req.SourceGroupID.Value},
 		GroupIDs:                   req.GroupIDs,
 		ModelMapping:               req.ModelMapping,
 		BillingModelSource:         req.BillingModelSource,
@@ -732,4 +739,26 @@ func (h *ChannelHandler) SyncPricingModels(c *gin.Context) {
 
 	models := h.pricingService.ListModelNamesByProvider(provider)
 	response.Success(c, gin.H{"models": models})
+}
+
+func (h *ChannelHandler) PreviewExclusiveMedia(c *gin.Context) {
+	var req createChannelRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	cat, err := h.channelService.PreviewExclusiveMedia(c.Request.Context(), &service.Channel{Status: service.StatusActive, SourceGroupID: req.SourceGroupID, GroupIDs: req.GroupIDs, ModelMapping: req.ModelMapping, ModelPricing: pricingRequestToService(req.ModelPricing, true)})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	rows := make([]gin.H, 0, len(cat.Offers))
+	for _, o := range cat.Offers {
+		price := o.Pricing.PerRequestPrice
+		if o.Pricing.BillingMode == service.BillingModeVideo {
+			price = o.Pricing.VideoPricePerSecond
+		}
+		rows = append(rows, gin.H{"model": o.PublicModel, "billing_mode": o.Pricing.BillingMode, "unit_price": price})
+	}
+	response.Success(c, rows)
 }

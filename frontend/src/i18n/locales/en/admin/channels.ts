@@ -129,6 +129,12 @@ export default {
         videoReference: 'Video (Reference pricing)'
       },
       form: {
+        mediaSource: 'Exclusive media: source group',
+        mediaSourceNone: 'Disabled (existing channel behavior)',
+        mediaSourceHint: 'Bind one exclusive group. Match source model IDs using non-overlapping prefixes. Video is priced per second or per task; images per image.',
+        mediaPreview: 'Preview matching models and prices',
+        mediaEmpty: 'No models are currently available',
+        mediaPreviewFailed: 'Unable to preview exclusive media prices',
         name: 'Name',
         namePlaceholder: 'Enter channel name',
         description: 'Description',

@@ -2177,6 +2177,8 @@ var (
 		{Name: "subscription_id", Type: field.TypeInt64, Nullable: true},
 		{Name: "account_id", Type: field.TypeInt64},
 		{Name: "channel_id", Type: field.TypeInt64, Nullable: true},
+		{Name: "routing_group_id", Type: field.TypeInt64, Nullable: true},
+		{Name: "routing_channel_id", Type: field.TypeInt64, Nullable: true},
 		{Name: "requested_model", Type: field.TypeString, Size: 200},
 		{Name: "upstream_model", Type: field.TypeString, Size: 200},
 		{Name: "billing_model", Type: field.TypeString, Size: 200},
@@ -2229,7 +2231,7 @@ var (
 			{
 				Name:    "videotask_api_key_id_idempotency_key",
 				Unique:  true,
-				Columns: []*schema.Column{VideoTasksColumns[8], VideoTasksColumns[33]},
+				Columns: []*schema.Column{VideoTasksColumns[8], VideoTasksColumns[35]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "idempotency_key IS NOT NULL",
 				},
@@ -2242,22 +2244,22 @@ var (
 			{
 				Name:    "videotask_account_id_status",
 				Unique:  false,
-				Columns: []*schema.Column{VideoTasksColumns[11], VideoTasksColumns[17]},
+				Columns: []*schema.Column{VideoTasksColumns[11], VideoTasksColumns[19]},
 			},
 			{
 				Name:    "videotask_status_next_poll_at",
 				Unique:  false,
-				Columns: []*schema.Column{VideoTasksColumns[17], VideoTasksColumns[44]},
+				Columns: []*schema.Column{VideoTasksColumns[19], VideoTasksColumns[46]},
 			},
 			{
 				Name:    "videotask_request_hash",
 				Unique:  false,
-				Columns: []*schema.Column{VideoTasksColumns[21]},
+				Columns: []*schema.Column{VideoTasksColumns[23]},
 			},
 			{
 				Name:    "videotask_user_deleted_at",
 				Unique:  false,
-				Columns: []*schema.Column{VideoTasksColumns[49]},
+				Columns: []*schema.Column{VideoTasksColumns[51]},
 			},
 		},
 	}

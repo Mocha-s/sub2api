@@ -332,8 +332,27 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 
+	// 专属售价仅替换客户实付，来源 TotalCost 仍供账号配额与统计计价。
+	offer := ExclusiveMediaFromContext(ctx)
+	if offer != nil {
+		if !validExclusivePrice(offer.Pricing) || offer.Pricing.BillingMode != BillingModeImage || cost == nil || apiKey.GroupID == nil || *apiKey.GroupID != offer.SourceGroup.ID {
+			return ErrExclusiveMediaUnavailable
+		}
+		sourceUnit, ok := offer.ImageSourceUnit(result.ImageSize)
+		if !ok {
+			sourceUnit, ok = offer.ImageSourceUnit(result.ImageInputSize)
+		}
+		if !ok {
+			return ErrExclusiveMediaUnavailable
+		}
+		cost.TotalCost = sourceUnit * float64(result.ImageCount)
+		cost.ActualCost = *offer.Pricing.PerRequestPrice * float64(result.ImageCount)
+		imageMultiplier = 1
+		cost.BillingMode = string(BillingModeImage)
+	}
+	fundingKey := ExclusiveMediaFundingKey(ctx, apiKey)
 	// Determine billing type
-	isSubscriptionBilling := subscription != nil && apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
+	isSubscriptionBilling := subscription != nil && fundingKey.Group != nil && fundingKey.Group.IsSubscriptionType()
 	billingType := BillingTypeBalance
 	if isSubscriptionBilling {
 		billingType = BillingTypeSubscription
@@ -509,6 +528,18 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 
+	if offer != nil {
+		usageLog.GroupID = &offer.SalesGroup.ID
+		usageLog.ChannelID = &offer.SalesChannelID
+		usageLog.RequestedModel = offer.PublicModel
+		usageLog.RateMultiplier = 1
+		sourceTotal := cost.TotalCost
+		usageLog.AccountStatsCost = &sourceTotal
+		if stats := tryCustomRules(offer.SourceChannel, account.ID, offer.SourceGroup.ID, offer.SourceGroup.Platform, firstNonEmpty(result.UpstreamModel, offer.SourceModel), tokens, result.ImageCount, optionalStringValue(result.ReasoningEffort)); stats != nil {
+			usageLog.AccountStatsCost = stats
+		}
+		usageLog.TotalCost = cost.ActualCost
+	}
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
@@ -525,9 +556,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+		ExclusiveMediaSale:         offer != nil,
 		Cost:                       cost,
 		User:                       user,
-		APIKey:                     apiKey,
+		APIKey:                     fundingKey,
 		Account:                    account,
 		Subscription:               subscription,
 		RequestPayloadHash:         resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),

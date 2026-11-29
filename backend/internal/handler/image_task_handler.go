@@ -116,6 +116,9 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	if sourceGroup, ok := service.CompositeBillingGroupFromContext(c.Request.Context()); ok {
 		owner.SourceGroupID = sourceGroup.ID
 	}
+	if offer := service.ExclusiveMediaFromContext(c.Request.Context()); offer != nil {
+		owner.GroupID, owner.SourceGroupID = offer.SalesGroup.ID, offer.SourceGroup.ID
+	}
 	task, err := h.tasks.Create(c.Request.Context(), owner)
 	if err != nil {
 		cancel()

@@ -214,6 +214,18 @@ func calculateVideoStatsCost(pricing *ChannelModelPricing, usage *UsageLog) *flo
 	return calculateVideoStatsCostVariant(pricing, usage, false)
 }
 
+func findVideoAccountStatsPricing(channel *Channel, accountID, groupID int64, platform, model string) *ChannelModelPricing {
+	for i := range channel.AccountStatsPricingRules {
+		rule := &channel.AccountStatsPricingRules[i]
+		if matchAccountStatsRule(rule, accountID, groupID) {
+			if pricing := findPricingForModel(rule.Pricing, platform, strings.ToLower(model)); pricing != nil {
+				return pricing
+			}
+		}
+	}
+	return nil
+}
+
 func applyVideoAccountStatsPricing(quote *VideoTaskQuote, pricing *ChannelModelPricing, body []byte) {
 	if quote == nil || pricing == nil {
 		return

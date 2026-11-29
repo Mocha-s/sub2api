@@ -42,6 +42,10 @@ type VideoTask struct {
 	AccountID int64 `json:"account_id,omitempty"`
 	// ChannelID holds the value of the "channel_id" field.
 	ChannelID *int64 `json:"channel_id,omitempty"`
+	// RoutingGroupID holds the value of the "routing_group_id" field.
+	RoutingGroupID *int64 `json:"routing_group_id,omitempty"`
+	// RoutingChannelID holds the value of the "routing_channel_id" field.
+	RoutingChannelID *int64 `json:"routing_channel_id,omitempty"`
 	// RequestedModel holds the value of the "requested_model" field.
 	RequestedModel string `json:"requested_model,omitempty"`
 	// UpstreamModel holds the value of the "upstream_model" field.
@@ -128,7 +132,7 @@ func (*VideoTask) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case videotask.FieldBilledUsd:
 			values[i] = new(sql.NullFloat64)
-		case videotask.FieldID, videotask.FieldUserID, videotask.FieldAPIKeyID, videotask.FieldGroupID, videotask.FieldSubscriptionID, videotask.FieldAccountID, videotask.FieldChannelID, videotask.FieldProgress, videotask.FieldUsageLogID, videotask.FieldInputTokens, videotask.FieldOutputTokens, videotask.FieldPollAttempts:
+		case videotask.FieldID, videotask.FieldUserID, videotask.FieldAPIKeyID, videotask.FieldGroupID, videotask.FieldSubscriptionID, videotask.FieldAccountID, videotask.FieldChannelID, videotask.FieldRoutingGroupID, videotask.FieldRoutingChannelID, videotask.FieldProgress, videotask.FieldUsageLogID, videotask.FieldInputTokens, videotask.FieldOutputTokens, videotask.FieldPollAttempts:
 			values[i] = new(sql.NullInt64)
 		case videotask.FieldPublicTaskID, videotask.FieldUpstreamTaskID, videotask.FieldProvider, videotask.FieldPlatform, videotask.FieldRequestedModel, videotask.FieldUpstreamModel, videotask.FieldBillingModel, videotask.FieldModelMappingChain, videotask.FieldStatus, videotask.FieldProviderStatus, videotask.FieldPrompt, videotask.FieldRequestHash, videotask.FieldPromptHash, videotask.FieldUpstreamBaseURL, videotask.FieldResultURL, videotask.FieldResultContentType, videotask.FieldErrorCode, videotask.FieldErrorMessage, videotask.FieldIdempotencyKey, videotask.FieldIdempotencyKeyHash, videotask.FieldLockedBy:
 			values[i] = new(sql.NullString)
@@ -229,6 +233,20 @@ func (_m *VideoTask) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.ChannelID = new(int64)
 				*_m.ChannelID = value.Int64
+			}
+		case videotask.FieldRoutingGroupID:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field routing_group_id", values[i])
+			} else if value.Valid {
+				_m.RoutingGroupID = new(int64)
+				*_m.RoutingGroupID = value.Int64
+			}
+		case videotask.FieldRoutingChannelID:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field routing_channel_id", values[i])
+			} else if value.Valid {
+				_m.RoutingChannelID = new(int64)
+				*_m.RoutingChannelID = value.Int64
 			}
 		case videotask.FieldRequestedModel:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -555,6 +573,16 @@ func (_m *VideoTask) String() string {
 	builder.WriteString(", ")
 	if v := _m.ChannelID; v != nil {
 		builder.WriteString("channel_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.RoutingGroupID; v != nil {
+		builder.WriteString("routing_group_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.RoutingChannelID; v != nil {
+		builder.WriteString("routing_channel_id=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")

@@ -207,6 +207,22 @@
               <Select v-model="form.status" :options="statusEditOptions" />
             </div>
 
+            <div>
+              <label for="media-source-group" class="input-label">{{ t('admin.channels.form.mediaSource') }}</label>
+              <select id="media-source-group" v-model="form.source_group_id" class="input">
+                <option :value="null">{{ t('admin.channels.form.mediaSourceNone') }}</option>
+                <option v-for="group in allGroups.filter(g => g.status === 'active' && !g.is_exclusive && g.platform === 'openai')" :key="group.id" :value="group.id">{{ group.name }}</option>
+              </select>
+              <template v-if="form.source_group_id != null">
+                <p class="input-hint">{{ t('admin.channels.form.mediaSourceHint') }}</p>
+                <button type="button" class="btn btn-secondary mt-2" @click="previewMedia">{{ t('admin.channels.form.mediaPreview') }}</button>
+                <ul v-if="mediaPreview" class="mt-2 max-h-40 overflow-auto text-sm" aria-live="polite">
+                  <li v-if="!mediaPreview.length">{{ t('admin.channels.form.mediaEmpty') }}</li>
+                  <li v-for="row in mediaPreview" :key="row.model">{{ row.model }} · {{ row.unit_price }} USD · {{ t(`admin.channels.billingMode.${row.billing_mode === 'per_request' ? 'perRequest' : row.billing_mode}`) }}</li>
+                </ul>
+              </template>
+            </div>
+
             <!-- Model Restriction -->
             <div>
               <label class="flex items-center gap-2 cursor-pointer">
@@ -426,7 +442,7 @@
                 <label class="input-label text-xs mb-0">{{ t('admin.channels.form.modelPricing', 'Model Pricing') }}</label>
                 <div class="flex items-center gap-2">
                   <button
-                    v-if="supportsPricingModelSync(section.platform)"
+                    v-if="form.source_group_id == null && supportsPricingModelSync(section.platform)"
                     type="button"
                     @click="syncLatestModels(sIdx)"
                     :disabled="!!syncingPlatform"
@@ -451,6 +467,7 @@
                   :key="idx"
                   :entry="entry"
                   :platform="section.platform"
+                  :fixed-media="form.source_group_id != null"
                   :input-id-prefix="`channel-${sIdx}-pricing-${idx}`"
                   :upstream-models="model => upstreamModels(section.group_ids, section.platform, model)"
                   enable-time-pricing
@@ -635,7 +652,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -772,11 +789,24 @@ const form = reactive({
   name: '',
   description: '',
   status: 'active',
+  source_group_id: null as number | null,
   restrict_models: false,
   billing_model_source: 'channel_mapped' as string,
   platforms: [] as PlatformSection[],
   apply_pricing_to_account_stats: false,
 })
+
+const mediaPreview = ref<Awaited<ReturnType<typeof adminAPI.channels.previewExclusiveMedia>> | null>(null)
+const mediaDraft = computed(() => form.source_group_id == null ? null : { ...formToAPI(), name: form.name.trim() || 'preview', source_group_id: form.source_group_id })
+watch(mediaDraft, () => { mediaPreview.value = null })
+async function previewMedia() {
+  const draft = mediaDraft.value
+  if (!draft) return
+  try {
+    const result = await adminAPI.channels.previewExclusiveMedia(draft)
+    if (draft === mediaDraft.value) mediaPreview.value = result
+  } catch (err: unknown) { appStore.showError(extractApiErrorMessage(err, t('admin.channels.form.mediaPreviewFailed'))) }
+}
 
 let abortController: AbortController | null = null
 
@@ -824,7 +854,7 @@ function togglePlatform(platform: GroupPlatform) {
 
 function getGroupsForPlatform(platform: GroupPlatform): AdminGroup[] {
   return allGroups.value.filter(
-    g => g.platform === platform || (g.platform === 'composite' && compositePlatforms.value.includes(platform))
+    g => (form.source_group_id == null || (g.is_exclusive && g.status === 'active' && platform === 'openai')) && (g.platform === platform || (g.platform === 'composite' && compositePlatforms.value.includes(platform)))
   )
 }
 
@@ -877,7 +907,7 @@ function addPricingEntry(sectionIdx: number) {
   form.platforms[sectionIdx].model_pricing.push({
     models: [],
     description: '',
-    billing_mode: 'token',
+    billing_mode: form.source_group_id == null ? 'token' : 'image',
     input_price: null,
     output_price: null,
     cache_write_price: null,
@@ -1406,6 +1436,7 @@ function handleSort(key: string, order: 'asc' | 'desc') {
 
 // ── Dialog ──
 function resetForm() {
+  form.source_group_id = null
   form.name = ''
   form.description = ''
   form.status = 'active'
@@ -1428,6 +1459,7 @@ async function openCreateDialog() {
 
 async function openEditDialog(channel: Channel) {
   editingChannel.value = channel
+  form.source_group_id = channel.source_group_id ?? null
   form.name = channel.name
   form.description = channel.description || ''
   form.status = channel.status
@@ -1542,6 +1574,13 @@ async function handleSubmit() {
     return
   }
 
+  if (form.source_group_id != null) {
+    const sales = Array.from(new Set(form.platforms.filter(s => s.enabled).flatMap(s => s.group_ids)))
+    if (sales.length !== 1 || !allGroups.value.some(g => g.id === sales[0] && g.is_exclusive && g.status === 'active')) {
+      appStore.showError(t('admin.channels.form.mediaSourceHint')); return
+    }
+  }
+
   // Check for pricing entries with empty models (would be silently skipped)
   for (const section of form.platforms.filter(s => s.enabled)) {
     if (section.group_ids.length === 0) {
@@ -1629,6 +1668,7 @@ async function handleSubmit() {
     ]
     for (const entry of entries) {
       if (!isVideoBillingMode(entry.billing_mode)) continue
+      if (form.source_group_id != null && section.model_pricing.includes(entry)) continue
       const error = validateVideoPricing(entry, t)
       if (!error) continue
       const platformLabel = t('admin.groups.platforms.' + section.platform, catalogPlatformLabel(section.platform))
@@ -1685,6 +1725,7 @@ async function handleSubmit() {
         name: form.name.trim(),
         description: form.description.trim() || undefined,
         status: form.status,
+        ...(form.source_group_id != null || editingChannel.value?.source_group_id != null ? { source_group_id: form.source_group_id } : {}),
         group_ids,
         model_pricing,
         model_mapping: Object.keys(model_mapping).length > 0 ? model_mapping : {},
@@ -1700,6 +1741,7 @@ async function handleSubmit() {
       const req: CreateChannelRequest = {
         name: form.name.trim(),
         description: form.description.trim() || undefined,
+        ...(form.source_group_id != null ? { source_group_id: form.source_group_id } : {}),
         group_ids,
         model_pricing,
         model_mapping: Object.keys(model_mapping).length > 0 ? model_mapping : {},

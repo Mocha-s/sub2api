@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -108,6 +109,7 @@ function mountView() {
 
 describe('ChannelsView model pricing descriptions', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     vi.clearAllMocks()
     getAllGroups.mockResolvedValue([{ id: 3, name: 'OpenAI', platform: 'openai' }])
     listChannels.mockResolvedValue({ items: [], total: 0 })

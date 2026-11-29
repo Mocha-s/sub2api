@@ -24,6 +24,7 @@ func NewVideoTaskSettlementRepository(_ *dbent.Client, db *sql.DB) service.Video
 type settlementTaskRow struct {
 	id, userID, apiKeyID, groupID, accountID int64
 	channelID, subscriptionID, usageLogID    sql.NullInt64
+	routingGroupID, routingChannelID         sql.NullInt64
 	publicID, platform, status               string
 	providerEvidence                         bool
 }
@@ -31,6 +32,7 @@ type settlementTaskRow struct {
 type settlementRow struct {
 	id, userID, apiKeyID, groupID, accountID int64
 	channelID, subscriptionID, usageLogID    sql.NullInt64
+	routingGroupID, routingChannelID         sql.NullInt64
 	chargeID, state                          string
 	platform                                 string
 	billingType                              int8
@@ -79,6 +81,9 @@ func (r *videoTaskSettlementRepository) Reserve(ctx context.Context, cmd *servic
 		}
 		existing, err := getSettlementForTask(ctx, tx, task.id, true)
 		if err == nil {
+			if (task.routed() || existing.routingGroupID.Valid || existing.routingChannelID.Valid) && taskIdentityDrifted(task, existing) {
+				return nil, service.ErrVideoTaskSettlementIntegrity
+			}
 			return resultFor(taskFromSettlement(task, existing), existing, false), nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -87,6 +92,9 @@ func (r *videoTaskSettlementRepository) Reserve(ctx context.Context, cmd *servic
 		if task.status != string(service.VideoTaskStatusSubmitting) || task.providerEvidence {
 			return nil, service.ErrVideoTaskSettlementStateConflict
 		}
+		if task.routed() && cmd.Admission != nil && !optionalIntMatches(cmd.Admission.SubscriptionID, task.subscriptionID) {
+			return nil, service.ErrVideoTaskSettlementRelationInvalid
+		}
 		if cmd.Admission != nil {
 			if cmd.Admission.SubscriptionID != nil {
 				task.subscriptionID = sql.NullInt64{Int64: *cmd.Admission.SubscriptionID, Valid: true}
@@ -94,19 +102,37 @@ func (r *videoTaskSettlementRepository) Reserve(ctx context.Context, cmd *servic
 				task.subscriptionID = sql.NullInt64{}
 			}
 		}
+		if task.routed() {
+			if !validExclusiveVideoAdmission(task, cmd) {
+				return nil, service.ErrVideoTaskSettlementRelationInvalid
+			}
+			// Serialize new holds against changes to the opt-in bindings (migration 251).
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(702501, 1)`); err != nil {
+				return nil, err
+			}
+		} else if cmd.Admission != nil && (cmd.Admission.RoutingGroupID != nil || cmd.Admission.RoutingChannelID != nil) {
+			return nil, service.ErrVideoTaskSettlementRelationInvalid
+		}
 		if err := lockSettlementFunding(ctx, tx, task, cmd.BillingType); err != nil {
 			return nil, err
 		}
 		if err := lockSettlementAccountPlatform(ctx, tx, task); err != nil {
 			return nil, err
 		}
+		if task.routed() {
+			if err := validateExclusiveVideoRelations(ctx, tx, task, cmd.BillingType); err != nil {
+				return nil, err
+			}
+		}
 		if cmd.Admission != nil {
 			if err := applySettlementAdmission(ctx, tx, task, cmd); err != nil {
 				return nil, err
 			}
 		}
-		if err := validateSettlementTaskRelations(ctx, tx, task); err != nil {
-			return nil, err
+		if !task.routed() {
+			if err := validateSettlementTaskRelations(ctx, tx, task); err != nil {
+				return nil, err
+			}
 		}
 
 		effects := cmd.Effects
@@ -145,13 +171,13 @@ func (r *videoTaskSettlementRepository) Reserve(ctx context.Context, cmd *servic
 		err = tx.QueryRowContext(ctx, `
 			INSERT INTO video_task_settlements
 			(video_task_id,user_id,api_key_id,group_id,account_id,platform,channel_id,subscription_id,usage_log_id,
-			 charge_request_id,state,billing_type,gross_cost_usd,actual_cost_usd,account_cost_usd,pricing_snapshot,effect_snapshot,reserved_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'reserved',$11,$12,$13,$14,$15,$16,NOW())
+			 charge_request_id,state,billing_type,gross_cost_usd,actual_cost_usd,account_cost_usd,pricing_snapshot,effect_snapshot,reserved_at,routing_group_id,routing_channel_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'reserved',$11,$12,$13,$14,$15,$16,NOW(),$17,$18)
 			RETURNING id,user_id,api_key_id,group_id,account_id,platform,channel_id,subscription_id,usage_log_id,
 			 charge_request_id,state,billing_type,gross_cost_usd,actual_cost_usd,account_cost_usd,refunded_cost_usd,pricing_snapshot,effect_snapshot,applied_snapshot,
-			 reserved_at,charged_at,released_at,refunded_at,created_at,updated_at`,
+			 reserved_at,charged_at,released_at,refunded_at,created_at,updated_at,routing_group_id,routing_channel_id`,
 			task.id, task.userID, task.apiKeyID, task.groupID, task.accountID, task.platform, nullIntArg(task.channelID), nullIntArg(task.subscriptionID), nullIntArg(task.usageLogID),
-			eventID(task.publicID, "charge"), cmd.BillingType, cmd.GrossCostUSD, cmd.ActualCostUSD, cmd.AccountCostUSD, pricingJSON, effectsJSON).Scan(settlementScanArgs(row)...)
+			eventID(task.publicID, "charge"), cmd.BillingType, cmd.GrossCostUSD, cmd.ActualCostUSD, cmd.AccountCostUSD, pricingJSON, effectsJSON, nullIntArg(task.routingGroupID), nullIntArg(task.routingChannelID)).Scan(settlementScanArgs(row)...)
 		if err != nil {
 			return nil, err
 		}
@@ -515,7 +541,7 @@ func (r *videoTaskSettlementRepository) GetByPublicTaskID(ctx context.Context, p
 	row := &settlementRow{}
 	err := r.db.QueryRowContext(ctx, `SELECT s.id,s.user_id,s.api_key_id,s.group_id,s.account_id,s.platform,s.channel_id,s.subscription_id,s.usage_log_id,
 		s.charge_request_id,s.state,s.billing_type,s.gross_cost_usd,s.actual_cost_usd,s.account_cost_usd,s.refunded_cost_usd,s.pricing_snapshot,s.effect_snapshot,s.applied_snapshot,
-		s.reserved_at,s.charged_at,s.released_at,s.refunded_at,s.created_at,s.updated_at
+		s.reserved_at,s.charged_at,s.released_at,s.refunded_at,s.created_at,s.updated_at,s.routing_group_id,s.routing_channel_id
 		FROM video_task_settlements s JOIN video_tasks t ON t.id=s.video_task_id WHERE t.public_task_id=$1`, service.NormalizeVideoTaskPublicID(publicID)).Scan(settlementScanArgs(row)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoTaskSettlementNotFound
@@ -1038,9 +1064,10 @@ func lockSettlementTask(ctx context.Context, tx *sql.Tx, publicID string) (*sett
 	err := tx.QueryRowContext(ctx, `SELECT id,user_id,api_key_id,group_id,account_id,channel_id,subscription_id,usage_log_id,public_task_id,status,
 		(upstream_task_id IS NOT NULL OR submitted_at IS NOT NULL OR provider_status IS NOT NULL OR next_poll_at IS NOT NULL
 		 OR upstream_response_body IS NOT NULL OR COALESCE(upstream_response,'{}'::jsonb)<>'{}'::jsonb OR COALESCE(result_metadata,'{}'::jsonb)<>'{}'::jsonb
-		 OR request_metadata ? 'reconciliation_accepted_snapshot' OR request_metadata ? 'reconciliation_upstream_task_id')
+		 OR request_metadata ? 'reconciliation_accepted_snapshot' OR request_metadata ? 'reconciliation_upstream_task_id'),
+		routing_group_id,routing_channel_id
 		FROM video_tasks WHERE public_task_id=$1 FOR UPDATE`, publicID).
-		Scan(&t.id, &t.userID, &t.apiKeyID, &t.groupID, &t.accountID, &t.channelID, &t.subscriptionID, &t.usageLogID, &t.publicID, &t.status, &t.providerEvidence)
+		Scan(&t.id, &t.userID, &t.apiKeyID, &t.groupID, &t.accountID, &t.channelID, &t.subscriptionID, &t.usageLogID, &t.publicID, &t.status, &t.providerEvidence, &t.routingGroupID, &t.routingChannelID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrVideoTaskNotFound
 	}
@@ -1137,6 +1164,96 @@ func int64PtrValue(value *int) int64 {
 	return int64(*value)
 }
 
+func (t *settlementTaskRow) routed() bool {
+	return t.routingGroupID.Valid || t.routingChannelID.Valid
+}
+
+func exclusiveVideoUsageMatches(task *settlementTaskRow, usage *service.UsageLog) bool {
+	return usage != nil && usage.UserID == task.userID && usage.APIKeyID == task.apiKeyID && usage.AccountID == task.accountID &&
+		intPtrValue(usage.GroupID) == task.groupID && optionalIntMatches(usage.ChannelID, task.channelID) &&
+		strings.TrimSpace(usage.RequestID) == eventID(task.publicID, "charge")
+}
+
+func validExclusiveVideoAdmission(task *settlementTaskRow, cmd *service.VideoTaskSettlementReserveCommand) bool {
+	a := cmd.Admission
+	if a == nil || !task.routingGroupID.Valid || !task.routingChannelID.Valid || !task.channelID.Valid ||
+		!optionalIntMatches(a.RoutingGroupID, task.routingGroupID) || !optionalIntMatches(a.RoutingChannelID, task.routingChannelID) ||
+		!exclusiveVideoUsageMatches(task, a.UsageLog) || (cmd.BillingType == service.BillingTypeSubscription) != task.subscriptionID.Valid ||
+		a.UsageLog.BillingType != cmd.BillingType || !optionalIntMatches(a.UsageLog.SubscriptionID, task.subscriptionID) {
+		return false
+	}
+	// Recovery can call Reserve without a live offer; check the durable quote and its monetary effects.
+	var quote service.VideoTaskQuote
+	raw, err := json.Marshal(cmd.PricingSnapshot)
+	return err == nil && json.Unmarshal(raw, &quote) == nil && service.ValidVideoTaskQuote(&quote) &&
+		(quote.BillingMode == service.BillingModeVideo || quote.BillingMode == service.BillingModePerRequest) &&
+		quote.RateMultiplier == 1 && quote.ActualCostUSD > 0 && quote.BillingModel == a.UsageLog.RequestedModel &&
+		sameDecimal(quote.GrossCostUSD, cmd.GrossCostUSD) && sameDecimal(quote.ActualCostUSD, cmd.ActualCostUSD) &&
+		sameDecimal(quote.AccountCostUSD, cmd.AccountCostUSD) && sameDecimal(quote.AccountCostUSD, cmd.Effects.AccountStatsCost)
+}
+
+func validateExclusiveVideoRelations(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, billingType int8) error {
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT k.id
+		FROM api_keys k
+		WHERE k.id=$1 AND k.user_id=$2 AND k.group_id=$3 AND k.status='active' AND k.deleted_at IS NULL
+		  AND (k.expires_at IS NULL OR k.expires_at>NOW()) FOR SHARE`, task.apiKeyID, task.userID, task.groupID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrVideoTaskSettlementRelationInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if billingType == service.BillingTypeBalance {
+		err = tx.QueryRowContext(ctx, `SELECT group_id FROM user_allowed_groups WHERE user_id=$1 AND group_id=$2 FOR SHARE`, task.userID, task.groupID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrVideoTaskSettlementRelationInvalid
+		}
+		if err != nil {
+			return err
+		}
+	}
+	err = tx.QueryRowContext(ctx, `SELECT ag.group_id FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
+		WHERE a.id=$1 AND ag.group_id=$2 AND a.platform=$3 AND a.status='active' AND a.deleted_at IS NULL AND a.schedulable
+		  AND (NOT a.auto_pause_on_expired OR a.expires_at IS NULL OR a.expires_at>NOW())
+		  AND (a.overload_until IS NULL OR a.overload_until<=NOW())
+		  AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at<=NOW())
+		  AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until<=NOW()) FOR SHARE OF ag`,
+		task.accountID, task.routingGroupID.Int64, service.PlatformOpenAI).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrVideoTaskSettlementRelationInvalid
+	}
+	if err != nil {
+		return err
+	}
+	var valid bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM groups sale
+		JOIN channel_groups sale_binding ON sale_binding.group_id=sale.id
+		JOIN channels sale_channel ON sale_channel.id=sale_binding.channel_id
+		JOIN groups source ON source.id=sale_channel.source_group_id
+		JOIN channel_groups source_binding ON source_binding.group_id=source.id
+		JOIN channels source_channel ON source_channel.id=source_binding.channel_id
+		WHERE sale.id=$1 AND sale_channel.id=$2 AND source.id=$3 AND source_channel.id=$4
+		  AND sale.id<>source.id AND sale_channel.id<>source_channel.id
+		  AND sale.is_exclusive AND NOT source.is_exclusive AND sale.deleted_at IS NULL AND source.deleted_at IS NULL
+		  AND sale.allow_video_generation AND source.allow_video_generation AND sale.status='active' AND source.status='active'
+		  AND sale_channel.status='active' AND source_channel.status='active' AND source_channel.source_group_id IS NULL
+		  AND (SELECT COUNT(*) FROM channel_groups WHERE channel_id=sale_channel.id)=1
+		  AND (sale.subscription_type='subscription')=$5::boolean AND source.platform=$6
+		  AND (sale.platform=source.platform OR (sale.platform='composite' AND
+		       (SELECT COUNT(*) FROM composite_group_targets t WHERE t.composite_group_id=sale.id AND t.enabled AND t.deleted_at IS NULL)=1
+		       AND EXISTS (SELECT 1 FROM composite_group_targets t WHERE t.composite_group_id=sale.id AND t.target_group_id=source.id AND t.enabled AND t.deleted_at IS NULL)
+		       AND NOT EXISTS (SELECT 1 FROM composite_model_routes r WHERE r.group_id=sale.id AND r.enabled AND r.deleted_at IS NULL
+		           AND (r.target_platform<>source.platform OR (r.target_group_id IS NOT NULL AND r.target_group_id<>source.id)
+		                OR (r.upstream_model<>'' AND r.upstream_model<>r.public_model)))))
+	)`, task.groupID, task.channelID.Int64, task.routingGroupID.Int64, task.routingChannelID.Int64, billingType == service.BillingTypeSubscription, task.platform).Scan(&valid)
+	if err == nil && !valid {
+		return service.ErrVideoTaskSettlementRelationInvalid
+	}
+	return err
+}
+
 func validateSettlementTaskRelations(ctx context.Context, tx *sql.Tx, task *settlementTaskRow) error {
 	var valid bool
 	// Composite 路由会把 key 的有效组替换为目标组：task 行记录的是目标组，
@@ -1162,12 +1279,17 @@ func validateSettlementTaskRelations(ctx context.Context, tx *sql.Tx, task *sett
 
 func validateSettlementUsageLog(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, row *settlementRow) error {
 	if !row.usageLogID.Valid {
+		if task.routed() {
+			return service.ErrVideoTaskSettlementIntegrity
+		}
 		return nil
 	}
 	var valid bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_logs l WHERE l.id=$1 AND l.user_id=$2 AND l.api_key_id=$3 AND l.account_id=$4 AND l.request_id IN ($5,$9)
-		AND (l.group_id IS NULL OR l.group_id=$6) AND (l.subscription_id IS NULL OR l.subscription_id IS NOT DISTINCT FROM $7::bigint) AND (l.channel_id IS NULL OR l.channel_id IS NOT DISTINCT FROM $8::bigint))`,
-		row.usageLogID.Int64, task.userID, task.apiKeyID, task.accountID, eventID(task.publicID, "charge"), task.groupID, nullIntArg(task.subscriptionID), nullIntArg(task.channelID), task.publicID).Scan(&valid)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_logs l WHERE l.id=$1 AND l.user_id=$2 AND l.api_key_id=$3 AND l.account_id=$4 AND (
+		($10 AND l.request_id=$5 AND l.group_id=$6 AND l.subscription_id IS NOT DISTINCT FROM $7::bigint AND l.channel_id=$8)
+		OR (NOT $10 AND l.request_id IN ($5,$9) AND (l.group_id IS NULL OR l.group_id=$6)
+		    AND (l.subscription_id IS NULL OR l.subscription_id IS NOT DISTINCT FROM $7::bigint) AND (l.channel_id IS NULL OR l.channel_id IS NOT DISTINCT FROM $8::bigint))))`,
+		row.usageLogID.Int64, task.userID, task.apiKeyID, task.accountID, eventID(task.publicID, "charge"), task.groupID, nullIntArg(task.subscriptionID), nullIntArg(task.channelID), task.publicID, task.routed()).Scan(&valid)
 	if err != nil {
 		return err
 	}
@@ -1225,17 +1347,19 @@ func lockOriginalSettlementFunding(ctx context.Context, tx *sql.Tx, task *settle
 
 func taskFromSettlement(current *settlementTaskRow, row *settlementRow) *settlementTaskRow {
 	return &settlementTaskRow{id: current.id, userID: row.userID, apiKeyID: row.apiKeyID, groupID: row.groupID, accountID: row.accountID,
-		channelID: row.channelID, subscriptionID: row.subscriptionID, usageLogID: row.usageLogID, publicID: current.publicID, platform: row.platform, status: current.status}
+		channelID: row.channelID, subscriptionID: row.subscriptionID, usageLogID: row.usageLogID, routingGroupID: row.routingGroupID, routingChannelID: row.routingChannelID,
+		publicID: current.publicID, platform: row.platform, status: current.status}
 }
 
 func taskIdentityDrifted(task *settlementTaskRow, row *settlementRow) bool {
 	return task.userID != row.userID || task.apiKeyID != row.apiKeyID || task.groupID != row.groupID || task.accountID != row.accountID ||
-		!nullIntEqual(task.channelID, row.channelID) || !nullIntEqual(task.subscriptionID, row.subscriptionID) || !nullIntEqual(task.usageLogID, row.usageLogID)
+		!nullIntEqual(task.channelID, row.channelID) || !nullIntEqual(task.subscriptionID, row.subscriptionID) || !nullIntEqual(task.usageLogID, row.usageLogID) ||
+		!nullIntEqual(task.routingGroupID, row.routingGroupID) || !nullIntEqual(task.routingChannelID, row.routingChannelID)
 }
 
 func settlementIdentityEqual(a, b *settlementRow) bool {
 	return a.userID == b.userID && a.apiKeyID == b.apiKeyID && a.groupID == b.groupID && a.accountID == b.accountID && a.platform == b.platform &&
-		nullIntEqual(a.channelID, b.channelID) && nullIntEqual(a.subscriptionID, b.subscriptionID) && nullIntEqual(a.usageLogID, b.usageLogID) && a.billingType == b.billingType
+		nullIntEqual(a.channelID, b.channelID) && nullIntEqual(a.routingGroupID, b.routingGroupID) && nullIntEqual(a.routingChannelID, b.routingChannelID) && nullIntEqual(a.subscriptionID, b.subscriptionID) && nullIntEqual(a.usageLogID, b.usageLogID) && a.billingType == b.billingType
 }
 
 func nullIntEqual(a, b sql.NullInt64) bool {
@@ -1244,6 +1368,17 @@ func nullIntEqual(a, b sql.NullInt64) bool {
 
 func validateCaptureSettlementIdentity(ctx context.Context, tx *sql.Tx, task *settlementTaskRow) error {
 	var valid bool
+	if task.routed() {
+		// The hold already authorized this sale. Do not re-admit it against live routing or pricing.
+		err := tx.QueryRowContext(ctx, `SELECT
+			EXISTS (SELECT 1 FROM api_keys WHERE id=$2 AND user_id=$1)
+			AND ($4::bigint IS NULL OR EXISTS (SELECT 1 FROM user_subscriptions WHERE id=$4 AND user_id=$1 AND group_id=$3))`,
+			task.userID, task.apiKeyID, task.groupID, nullIntArg(task.subscriptionID)).Scan(&valid)
+		if err == nil && !valid {
+			return service.ErrVideoTaskSettlementIntegrity
+		}
+		return err
+	}
 	// 与 validateSettlementTaskRelations 同步：composite 路由下 task.group_id 是目标组，
 	// api_keys.group_id 仍是 key 的 composite 组，必须放宽为接受 composite 动态目标/显式路由。
 	err := tx.QueryRowContext(ctx, `SELECT
@@ -1302,7 +1437,7 @@ func lockTaskFundingSettlement(ctx context.Context, tx *sql.Tx, publicID string)
 }
 
 func getSettlementForTask(ctx context.Context, tx *sql.Tx, taskID int64, lock bool) (*settlementRow, error) {
-	query := `SELECT id,user_id,api_key_id,group_id,account_id,platform,channel_id,subscription_id,usage_log_id,charge_request_id,state,billing_type,gross_cost_usd,actual_cost_usd,account_cost_usd,refunded_cost_usd,pricing_snapshot,effect_snapshot,applied_snapshot,reserved_at,charged_at,released_at,refunded_at,created_at,updated_at FROM video_task_settlements WHERE video_task_id=$1`
+	query := `SELECT id,user_id,api_key_id,group_id,account_id,platform,channel_id,subscription_id,usage_log_id,charge_request_id,state,billing_type,gross_cost_usd,actual_cost_usd,account_cost_usd,refunded_cost_usd,pricing_snapshot,effect_snapshot,applied_snapshot,reserved_at,charged_at,released_at,refunded_at,created_at,updated_at,routing_group_id,routing_channel_id FROM video_task_settlements WHERE video_task_id=$1`
 	if lock {
 		query += ` FOR UPDATE`
 	}
@@ -1312,7 +1447,7 @@ func getSettlementForTask(ctx context.Context, tx *sql.Tx, taskID int64, lock bo
 }
 
 func settlementScanArgs(row *settlementRow) []any {
-	return []any{&row.id, &row.userID, &row.apiKeyID, &row.groupID, &row.accountID, &row.platform, &row.channelID, &row.subscriptionID, &row.usageLogID, &row.chargeID, &row.state, &row.billingType, &row.gross, &row.actual, &row.accountCost, &row.refunded, &row.pricingJSON, &row.effectsJSON, &row.appliedJSON, &row.reservedAt, &row.chargedAt, &row.releasedAt, &row.refundedAt, &row.createdAt, &row.updatedAt}
+	return []any{&row.id, &row.userID, &row.apiKeyID, &row.groupID, &row.accountID, &row.platform, &row.channelID, &row.subscriptionID, &row.usageLogID, &row.chargeID, &row.state, &row.billingType, &row.gross, &row.actual, &row.accountCost, &row.refunded, &row.pricingJSON, &row.effectsJSON, &row.appliedJSON, &row.reservedAt, &row.chargedAt, &row.releasedAt, &row.refundedAt, &row.createdAt, &row.updatedAt, &row.routingGroupID, &row.routingChannelID}
 }
 
 func reserveFunding(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, billingType int8, amount float64, effects *service.VideoTaskBillingEffects) error {
@@ -1682,6 +1817,7 @@ func validateReserveLedger(ctx context.Context, tx *sql.Tx, task *settlementTask
 		AccountCostUSD  float64         `json:"account_cost_usd"`
 		PricingSnapshot json.RawMessage `json:"pricing_snapshot"`
 		EffectSnapshot  json.RawMessage `json:"effect_snapshot"`
+		Admission       json.RawMessage `json:"admission"`
 	}
 	if err := json.Unmarshal(metadataJSON, &metadata); err != nil {
 		return service.ErrVideoTaskSettlementIntegrity
@@ -1691,8 +1827,20 @@ func validateReserveLedger(ctx context.Context, tx *sql.Tx, task *settlementTask
 		!canonicalJSONEqual(metadata.PricingSnapshot, row.pricingJSON) || !canonicalJSONEqual(metadata.EffectSnapshot, row.effectsJSON) {
 		return service.ErrVideoTaskSettlementIntegrity
 	}
+	if task.routed() {
+		var admission service.VideoTaskSettlementAdmission
+		if err := json.Unmarshal(metadata.Admission, &admission); err != nil || !optionalIntMatches(admission.RoutingGroupID, row.routingGroupID) ||
+			!optionalIntMatches(admission.RoutingChannelID, row.routingChannelID) || !optionalIntMatches(admission.SubscriptionID, row.subscriptionID) ||
+			!exclusiveVideoUsageMatches(task, admission.UsageLog) {
+			return service.ErrVideoTaskSettlementIntegrity
+		}
+	}
 	var quote service.VideoTaskQuote
-	if err := json.Unmarshal(row.pricingJSON, &quote); err == nil && (quote.BillingMode == service.BillingModeVideo || quote.BillingMode == service.BillingModeVideoReference) {
+	quoteErr := json.Unmarshal(row.pricingJSON, &quote)
+	if task.routed() && (quoteErr != nil || quote.RateMultiplier != 1 || (quote.BillingMode != service.BillingModeVideo && quote.BillingMode != service.BillingModePerRequest)) {
+		return service.ErrVideoTaskSettlementIntegrity
+	}
+	if quoteErr == nil && (task.routed() || quote.BillingMode == service.BillingModeVideo || quote.BillingMode == service.BillingModeVideoReference) {
 		if !sameDecimalAtScale(quote.GrossCostUSD, row.gross, 10) || !sameDecimalAtScale(quote.ActualCostUSD, planned, 8) || !sameDecimalAtScale(quote.AccountCostUSD, row.accountCost, 8) ||
 			validateVideoTaskPricingAmount(quote.GrossCostUSD) != nil || service.ValidateVideoTaskSettlementAmount(quote.ActualCostUSD) != nil || service.ValidateVideoTaskSettlementAmount(quote.AccountCostUSD) != nil || !service.ValidVideoTaskQuote(&quote) {
 			return service.ErrVideoTaskSettlementIntegrity
@@ -1756,15 +1904,17 @@ func settlementEventExists(ctx context.Context, tx *sql.Tx, settlementID int64, 
 }
 
 type captureSettlementIdentity struct {
-	UserID          int64  `json:"user_id"`
-	APIKeyID        int64  `json:"api_key_id"`
-	GroupID         int64  `json:"group_id"`
-	AccountID       int64  `json:"account_id"`
-	Platform        string `json:"platform"`
-	ChannelID       *int64 `json:"channel_id,omitempty"`
-	SubscriptionID  *int64 `json:"subscription_id,omitempty"`
-	UsageLogID      *int64 `json:"usage_log_id,omitempty"`
-	PlatformQuotaID *int64 `json:"platform_quota_id,omitempty"`
+	UserID           int64  `json:"user_id"`
+	APIKeyID         int64  `json:"api_key_id"`
+	GroupID          int64  `json:"group_id"`
+	AccountID        int64  `json:"account_id"`
+	Platform         string `json:"platform"`
+	ChannelID        *int64 `json:"channel_id,omitempty"`
+	RoutingGroupID   *int64 `json:"routing_group_id,omitempty"`
+	RoutingChannelID *int64 `json:"routing_channel_id,omitempty"`
+	SubscriptionID   *int64 `json:"subscription_id,omitempty"`
+	UsageLogID       *int64 `json:"usage_log_id,omitempty"`
+	PlatformQuotaID  *int64 `json:"platform_quota_id,omitempty"`
 }
 
 type authoritativeCaptureSnapshot struct {
@@ -1780,7 +1930,7 @@ type captureAppliedDimensions struct {
 }
 
 func captureIdentityForAppliedEffects(ctx context.Context, tx *sql.Tx, row *settlementRow, effects service.VideoTaskBillingEffects) (captureSettlementIdentity, error) {
-	identity := captureSettlementIdentity{UserID: row.userID, APIKeyID: row.apiKeyID, GroupID: row.groupID, AccountID: row.accountID, Platform: row.platform, ChannelID: nullIntPtr(row.channelID), SubscriptionID: nullIntPtr(row.subscriptionID), UsageLogID: nullIntPtr(row.usageLogID)}
+	identity := captureSettlementIdentity{UserID: row.userID, APIKeyID: row.apiKeyID, GroupID: row.groupID, AccountID: row.accountID, Platform: row.platform, ChannelID: nullIntPtr(row.channelID), RoutingGroupID: nullIntPtr(row.routingGroupID), RoutingChannelID: nullIntPtr(row.routingChannelID), SubscriptionID: nullIntPtr(row.subscriptionID), UsageLogID: nullIntPtr(row.usageLogID)}
 	if effects.PlatformQuotaCost > 0 {
 		var id int64
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM user_platform_quotas WHERE user_id=$1 AND platform=$2 AND deleted_at IS NULL FOR UPDATE`, row.userID, row.platform).Scan(&id); err != nil {
@@ -1890,7 +2040,7 @@ func billingEffectsAmountsEqual(a, b service.VideoTaskBillingEffects) bool {
 
 func captureIdentityMatchesRow(i captureSettlementIdentity, row *settlementRow) bool {
 	return i.UserID == row.userID && i.APIKeyID == row.apiKeyID && i.GroupID == row.groupID && i.AccountID == row.accountID && i.Platform == row.platform &&
-		optionalIntMatches(i.ChannelID, row.channelID) && optionalIntMatches(i.SubscriptionID, row.subscriptionID) && optionalIntMatches(i.UsageLogID, row.usageLogID)
+		optionalIntMatches(i.ChannelID, row.channelID) && optionalIntMatches(i.RoutingGroupID, row.routingGroupID) && optionalIntMatches(i.RoutingChannelID, row.routingChannelID) && optionalIntMatches(i.SubscriptionID, row.subscriptionID) && optionalIntMatches(i.UsageLogID, row.usageLogID)
 }
 
 func optionalIntMatches(value *int64, row sql.NullInt64) bool {
@@ -1950,7 +2100,7 @@ func snapshotFromRow(publicID string, row *settlementRow) (*service.VideoTaskSet
 	if err := json.Unmarshal(row.effectsJSON, &effects); err != nil {
 		return nil, err
 	}
-	return &service.VideoTaskSettlementSnapshot{ID: row.id, PublicTaskID: publicID, ChargeRequestID: row.chargeID, State: service.VideoTaskSettlementState(row.state), BillingType: row.billingType, UserID: row.userID, APIKeyID: row.apiKeyID, GroupID: row.groupID, AccountID: row.accountID, Platform: row.platform, ChannelID: nullIntPtr(row.channelID), SubscriptionID: nullIntPtr(row.subscriptionID), UsageLogID: nullIntPtr(row.usageLogID), GrossCostUSD: row.gross, ActualCostUSD: row.actual, AccountCostUSD: row.accountCost, RefundedCostUSD: row.refunded, PricingSnapshot: pricing, Effects: effects, ReservedAt: nullTimePtr(row.reservedAt), ChargedAt: nullTimePtr(row.chargedAt), ReleasedAt: nullTimePtr(row.releasedAt), RefundedAt: nullTimePtr(row.refundedAt), CreatedAt: row.createdAt, UpdatedAt: row.updatedAt}, nil
+	return &service.VideoTaskSettlementSnapshot{ID: row.id, PublicTaskID: publicID, ChargeRequestID: row.chargeID, State: service.VideoTaskSettlementState(row.state), BillingType: row.billingType, UserID: row.userID, APIKeyID: row.apiKeyID, GroupID: row.groupID, AccountID: row.accountID, Platform: row.platform, ChannelID: nullIntPtr(row.channelID), RoutingGroupID: nullIntPtr(row.routingGroupID), RoutingChannelID: nullIntPtr(row.routingChannelID), SubscriptionID: nullIntPtr(row.subscriptionID), UsageLogID: nullIntPtr(row.usageLogID), GrossCostUSD: row.gross, ActualCostUSD: row.actual, AccountCostUSD: row.accountCost, RefundedCostUSD: row.refunded, PricingSnapshot: pricing, Effects: effects, ReservedAt: nullTimePtr(row.reservedAt), ChargedAt: nullTimePtr(row.chargedAt), ReleasedAt: nullTimePtr(row.releasedAt), RefundedAt: nullTimePtr(row.refundedAt), CreatedAt: row.createdAt, UpdatedAt: row.updatedAt}, nil
 }
 
 func populatePostAmounts(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, result *service.VideoTaskSettlementResult, platformQuotaID *int64) error {

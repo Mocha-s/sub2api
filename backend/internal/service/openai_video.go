@@ -49,6 +49,27 @@ func (s *OpenAIGatewayService) resolveVideoTaskPricingAt(ctx context.Context, in
 		RateMultiplier:        1,
 		AccountRateMultiplier: input.Account.BillingRateMultiplier(),
 	}
+	if offer := ExclusiveMediaFromContext(ctx); offer != nil {
+		if !offer.validVideoRoute(input.GroupID, input.RequestedModel) || input.Account == nil || input.Account.Platform != PlatformOpenAI {
+			return selection
+		}
+		channel := offer.SourceChannel
+		sourceBillingModel := offer.PublicModel
+		switch channel.BillingModelSource {
+		case BillingModelSourceUpstream:
+			sourceBillingModel = input.UpstreamModel
+		case BillingModelSourceChannelMapped:
+			sourceBillingModel = offer.SourceModel
+		}
+		if !offer.matchesUpstreamPrice(input.UpstreamModel) {
+			return selection
+		}
+		selection.Pricing = offer.SourcePricing
+		selection.ChannelID = offer.SalesChannelID
+		selection.BillingModel = sourceBillingModel
+		selection.AccountStatsPricing = findVideoAccountStatsPricing(channel, input.Account.ID, input.GroupID, PlatformOpenAI, sourceBillingModel)
+		return selection
+	}
 	if s == nil || s.channelService == nil || input.GroupID <= 0 {
 		return selection
 	}
@@ -68,17 +89,8 @@ func (s *OpenAIGatewayService) resolveVideoTaskPricingAt(ctx context.Context, in
 		selection.BillingModel = strings.TrimSpace(input.RequestedModel)
 	}
 	selection.Pricing = s.channelService.GetChannelModelPricing(ctx, input.GroupID, selection.BillingModel)
-	if channel, err := s.channelService.GetChannelForGroup(ctx, input.GroupID); err == nil && channel != nil {
-		for i := range channel.AccountStatsPricingRules {
-			rule := &channel.AccountStatsPricingRules[i]
-			if !matchAccountStatsRule(rule, input.Account.ID, input.GroupID) {
-				continue
-			}
-			if pricing := findPricingForModel(rule.Pricing, s.channelService.GetGroupPlatform(ctx, input.GroupID), strings.ToLower(selection.BillingModel)); pricing != nil {
-				selection.AccountStatsPricing = pricing
-				break
-			}
-		}
+	if channel, err := s.channelService.GetChannelForGroup(ctx, input.GroupID); err == nil && channel != nil && input.Account != nil {
+		selection.AccountStatsPricing = findVideoAccountStatsPricing(channel, input.Account.ID, input.GroupID, s.channelService.GetGroupPlatform(ctx, input.GroupID), selection.BillingModel)
 	}
 	if selection.Pricing == nil || (!isVideoBillingMode(selection.Pricing.BillingMode) && selection.Pricing.BillingMode != BillingModePerRequest) {
 		selection.Pricing = nil

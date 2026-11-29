@@ -124,20 +124,45 @@ func (s *VideoTaskSettlementService) Prepare(ctx context.Context, input VideoTas
 	input.PublicTaskID = strings.TrimSpace(input.PublicTaskID)
 	input.RequestID = VideoTaskChargeRequestID(input.PublicTaskID)
 	billingType := BillingTypeBalance
-	var subscriptionID *int64
-	if input.Params.Subscription != nil && input.Params.APIKey != nil && input.Params.APIKey.Group != nil && input.Params.APIKey.Group.IsSubscriptionType() {
+	var subscriptionID, routingGroupID, routingChannelID *int64
+	var billingGroup *Group
+	if input.Params.APIKey != nil {
+		billingGroup = input.Params.APIKey.Group
+	}
+	if offer := ExclusiveMediaFromContext(ctx); offer != nil {
+		groupID, err := videoTaskGroupID(input.Params.APIKey)
+		if err != nil || !offer.validVideoRoute(groupID, input.RequestedModel) || input.ChannelID != offer.SalesChannelID ||
+			input.Params.User == nil || input.Account == nil || input.Account.Platform != PlatformOpenAI {
+			return nil, ErrVideoTaskSettlementRelationInvalid
+		}
+		unit, ok := offer.fixedVideoUnitPrice()
+		if !ok || input.Quote.BillingMode != offer.Pricing.BillingMode || input.Quote.UnitPriceUSD != unit || input.Quote.BillingModel != offer.PublicModel ||
+			input.Quote.RateMultiplier != 1 || input.Quote.ActualCostUSD <= 0 || !ValidVideoTaskQuote(&input.Quote) {
+			return nil, ErrExclusiveMediaUnavailable
+		}
+		billingGroup = offer.SalesGroup
+		routingGroupID, routingChannelID = &groupID, &offer.SourceChannelID
+		sub := input.Params.Subscription
+		if billingGroup.IsSubscriptionType() && (sub == nil || sub.ID <= 0 || sub.UserID != input.Params.User.ID || sub.GroupID != billingGroup.ID) {
+			return nil, ErrVideoTaskSubscriptionIneligible
+		}
+	}
+	if input.Params.Subscription != nil && billingGroup != nil && billingGroup.IsSubscriptionType() {
 		billingType = BillingTypeSubscription
 		id := input.Params.Subscription.ID
 		subscriptionID = &id
 	}
 	usage := buildVideoTaskSettlementUsage(input, billingType, subscriptionID)
+	if routingGroupID != nil {
+		usage.GroupID = &billingGroup.ID
+	}
 	metadata := map[string]any{"request_id": input.RequestID, "billing_mode": string(input.Quote.BillingMode), "quote": input.Quote}
 	effects := s.videoTaskBillingEffects(ctx, input, billingType)
 	pricing, err := quoteMap(input.Quote)
 	if err != nil {
 		return nil, err
 	}
-	return &VideoTaskSettlementReserveCommand{PublicTaskID: input.PublicTaskID, BillingType: billingType, GrossCostUSD: input.Quote.GrossCostUSD, ActualCostUSD: input.Quote.ActualCostUSD, AccountCostUSD: input.Quote.AccountCostUSD, PricingSnapshot: pricing, Effects: effects, Admission: &VideoTaskSettlementAdmission{SubscriptionID: subscriptionID, UsageLog: usage, UsageMetadata: metadata}}, nil
+	return &VideoTaskSettlementReserveCommand{PublicTaskID: input.PublicTaskID, BillingType: billingType, GrossCostUSD: input.Quote.GrossCostUSD, ActualCostUSD: input.Quote.ActualCostUSD, AccountCostUSD: input.Quote.AccountCostUSD, PricingSnapshot: pricing, Effects: effects, Admission: &VideoTaskSettlementAdmission{SubscriptionID: subscriptionID, RoutingGroupID: routingGroupID, RoutingChannelID: routingChannelID, UsageLog: usage, UsageMetadata: metadata}}, nil
 }
 
 func (s *VideoTaskSettlementService) ReservePrepared(ctx context.Context, cmd *VideoTaskSettlementReserveCommand) (*VideoTaskSubmissionClaim, error) {
@@ -497,6 +522,9 @@ type VideoTaskSettlementAdmission struct {
 	SubscriptionID *int64
 	UsageLog       *UsageLog
 	UsageMetadata  map[string]any
+
+	RoutingGroupID   *int64 `json:",omitempty"`
+	RoutingChannelID *int64 `json:",omitempty"`
 }
 
 type VideoTaskSettlementReleaseCommand struct {
@@ -540,6 +568,9 @@ type VideoTaskSettlementSnapshot struct {
 	RefundedAt      *time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+
+	RoutingGroupID   *int64 `json:",omitempty"`
+	RoutingChannelID *int64 `json:",omitempty"`
 }
 
 type VideoTaskBalancePostState struct {

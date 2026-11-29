@@ -645,7 +645,34 @@ func (s *OpenAIGatewayService) isCodexImageGenerationBridgeEnabled(ctx context.C
 	return s != nil && s.cfg != nil && s.cfg.Gateway.CodexImageGenerationBridgeEnabled
 }
 
+func (o *ExclusiveMediaOffer) matchesSource(groupID int64) bool {
+	return o.SourceGroup != nil && groupID > 0 && o.SourceGroup.ID == groupID && o.SourceGroup.Platform == PlatformOpenAI &&
+		o.SourceChannel != nil && o.SourceChannelID > 0 && o.SourceChannel.ID == o.SourceChannelID && o.SourceChannel.IsActive() &&
+		o.SourceChannel.SourceGroupID == nil && o.SourcePricing != nil && o.SourceModel != "" && o.PublicModel != ""
+}
+
+func (o *ExclusiveMediaOffer) matchesUpstreamPrice(upstreamModel string) bool {
+	if o.SourceChannel.BillingModelSource != BillingModelSourceUpstream {
+		return true
+	}
+	// Preserve normal source matching/normalization, not a fresh cached lookup for the sales group.
+	cache := newEmptyChannelCache()
+	expandPricingToCache(cache, o.SourceChannel, o.SourceGroup.ID, o.SourceGroup.Platform)
+	p := lookupPricingAcrossPlatforms(cache, o.SourceGroup.ID, o.SourceGroup.Platform, upstreamModel)
+	if p == nil {
+		return false
+	}
+	if o.SourcePricing.ID != 0 {
+		return p.ID == o.SourcePricing.ID
+	}
+	// Some in-memory channels have no assigned row IDs yet.
+	return p == o.SourcePricing
+}
+
 func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Context, groupID *int64, requestedModel string) bool {
+	if offer := ExclusiveMediaFromContext(ctx); offer != nil {
+		return groupID == nil || !offer.matchesSource(*groupID) || requestedModel != offer.SourceModel
+	}
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}
@@ -658,6 +685,10 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context, groupID int64, account *Account, requestedModel string, requireCompact bool) bool {
+	if offer := ExclusiveMediaFromContext(ctx); offer != nil {
+		return !offer.matchesSource(groupID) || requestedModel != offer.SourceModel || account == nil || account.Platform != offer.SourceGroup.Platform ||
+			!openAIStickyAccountMatchesGroup(account, &groupID) || !offer.matchesUpstreamPrice(account.GetMappedModel(requestedModel))
+	}
 	if s.channelService == nil {
 		return false
 	}
@@ -673,6 +704,9 @@ func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Co
 }
 
 func (s *OpenAIGatewayService) needsUpstreamChannelRestrictionCheck(ctx context.Context, groupID *int64) bool {
+	if ExclusiveMediaFromContext(ctx) != nil {
+		return groupID != nil
+	}
 	if groupID == nil || s.channelService == nil {
 		return false
 	}

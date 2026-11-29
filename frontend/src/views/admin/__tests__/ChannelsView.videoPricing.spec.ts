@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -89,6 +90,7 @@ function makeChannel(): Channel {
 
 describe('ChannelsView video pricing', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     vi.clearAllMocks()
     getAllGroups.mockResolvedValue([{ id: 3, name: 'OpenAI', platform: 'openai' }])
     listChannels.mockResolvedValue({ items: [], total: 0 })
@@ -148,6 +150,21 @@ describe('ChannelsView video pricing', () => {
         pricing: [expect.objectContaining({ video_price_per_second: 0 })],
       })],
     }))
+  })
+
+  it('saves an exclusive fixed video price without copying the source duration or models', async () => {
+    getAllGroups.mockResolvedValue([{ id: 3, platform: 'openai', is_exclusive: true, status: 'active' }, { id: 4, platform: 'openai', is_exclusive: false, status: 'active' }])
+    const wrapper = mount(ChannelsView, { shallow: true })
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { openEditDialog(c: Channel): Promise<void>; handleSubmit(): Promise<void>; form: { source_group_id: number | null } }
+    const channel = makeChannel()
+    channel.source_group_id = 4
+    channel.account_stats_pricing_rules = []
+    channel.model_pricing = [{ ...channel.model_pricing[0], models: ['seedance-2.0-fast-*'], video_price_per_second: 0.1, video_default_seconds: null, video_allowed_seconds: [], intervals: [] }]
+    await vm.openEditDialog(channel)
+    await vm.handleSubmit()
+    expect(showError).not.toHaveBeenCalled()
+    expect(updateChannel).toHaveBeenCalledWith(7, expect.objectContaining({ source_group_id: 4, group_ids: [3], model_pricing: [expect.objectContaining({ models: ['seedance-2.0-fast-*'], video_price_per_second: 0.1, video_default_seconds: null })] }))
   })
 
   it('rejects duplicate edited durations before payload normalization and submits after correction', async () => {

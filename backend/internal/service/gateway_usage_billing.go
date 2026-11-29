@@ -80,6 +80,7 @@ func optionalFloat64Value(value *float64) float64 {
 
 // postUsageBillingParams 统一扣费所需的参数
 type postUsageBillingParams struct {
+	ExclusiveMediaSale    bool
 	Cost                  *CostBreakdown
 	User                  *User
 	APIKey                *APIKey
@@ -364,6 +365,10 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		if !p.IsSubscriptionBill {
 			platformQuotaCost = p.Cost.ActualCost
 		}
+		refundTotal := p.Cost.TotalCost
+		if p.ExclusiveMediaSale {
+			refundTotal = usageLog.TotalCost
+		}
 		cmd.MediaRefundSnapshot = &MediaRefundEffectSnapshot{
 			RequestID:           requestID,
 			APIKeyID:            p.APIKey.ID,
@@ -373,7 +378,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 			SubscriptionID:      cmd.SubscriptionID,
 			Platform:            p.Platform,
 			BillingType:         usageLog.BillingType,
-			TotalCost:           p.Cost.TotalCost,
+			TotalCost:           refundTotal,
 			ActualCost:          p.Cost.ActualCost,
 			BalanceCost:         cmd.BalanceCost,
 			SubscriptionCost:    cmd.SubscriptionCost,

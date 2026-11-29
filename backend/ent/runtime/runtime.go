@@ -2629,7 +2629,7 @@ func init() {
 		}
 	}()
 	// videotaskDescRequestedModel is the schema descriptor for requested_model field.
-	videotaskDescRequestedModel := videotaskFields[10].Descriptor()
+	videotaskDescRequestedModel := videotaskFields[12].Descriptor()
 	// videotask.RequestedModelValidator is a validator for the "requested_model" field. It is called by the builders before save.
 	videotask.RequestedModelValidator = func() func(string) error {
 		validators := videotaskDescRequestedModel.Validators
@@ -2647,7 +2647,7 @@ func init() {
 		}
 	}()
 	// videotaskDescUpstreamModel is the schema descriptor for upstream_model field.
-	videotaskDescUpstreamModel := videotaskFields[11].Descriptor()
+	videotaskDescUpstreamModel := videotaskFields[13].Descriptor()
 	// videotask.UpstreamModelValidator is a validator for the "upstream_model" field. It is called by the builders before save.
 	videotask.UpstreamModelValidator = func() func(string) error {
 		validators := videotaskDescUpstreamModel.Validators
@@ -2665,7 +2665,7 @@ func init() {
 		}
 	}()
 	// videotaskDescBillingModel is the schema descriptor for billing_model field.
-	videotaskDescBillingModel := videotaskFields[12].Descriptor()
+	videotaskDescBillingModel := videotaskFields[14].Descriptor()
 	// videotask.BillingModelValidator is a validator for the "billing_model" field. It is called by the builders before save.
 	videotask.BillingModelValidator = func() func(string) error {
 		validators := videotaskDescBillingModel.Validators
@@ -2683,31 +2683,31 @@ func init() {
 		}
 	}()
 	// videotaskDescModelMappingChain is the schema descriptor for model_mapping_chain field.
-	videotaskDescModelMappingChain := videotaskFields[13].Descriptor()
+	videotaskDescModelMappingChain := videotaskFields[15].Descriptor()
 	// videotask.ModelMappingChainValidator is a validator for the "model_mapping_chain" field. It is called by the builders before save.
 	videotask.ModelMappingChainValidator = videotaskDescModelMappingChain.Validators[0].(func(string) error)
 	// videotaskDescStatus is the schema descriptor for status field.
-	videotaskDescStatus := videotaskFields[14].Descriptor()
+	videotaskDescStatus := videotaskFields[16].Descriptor()
 	// videotask.DefaultStatus holds the default value on creation for the status field.
 	videotask.DefaultStatus = videotaskDescStatus.Default.(string)
 	// videotask.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	videotask.StatusValidator = videotaskDescStatus.Validators[0].(func(string) error)
 	// videotaskDescProviderStatus is the schema descriptor for provider_status field.
-	videotaskDescProviderStatus := videotaskFields[15].Descriptor()
+	videotaskDescProviderStatus := videotaskFields[17].Descriptor()
 	// videotask.ProviderStatusValidator is a validator for the "provider_status" field. It is called by the builders before save.
 	videotask.ProviderStatusValidator = videotaskDescProviderStatus.Validators[0].(func(string) error)
 	// videotaskDescProgress is the schema descriptor for progress field.
-	videotaskDescProgress := videotaskFields[16].Descriptor()
+	videotaskDescProgress := videotaskFields[18].Descriptor()
 	// videotask.DefaultProgress holds the default value on creation for the progress field.
 	videotask.DefaultProgress = videotaskDescProgress.Default.(int)
 	// videotask.ProgressValidator is a validator for the "progress" field. It is called by the builders before save.
 	videotask.ProgressValidator = videotaskDescProgress.Validators[0].(func(int) error)
 	// videotaskDescPrompt is the schema descriptor for prompt field.
-	videotaskDescPrompt := videotaskFields[17].Descriptor()
+	videotaskDescPrompt := videotaskFields[19].Descriptor()
 	// videotask.PromptValidator is a validator for the "prompt" field. It is called by the builders before save.
 	videotask.PromptValidator = videotaskDescPrompt.Validators[0].(func(string) error)
 	// videotaskDescRequestHash is the schema descriptor for request_hash field.
-	videotaskDescRequestHash := videotaskFields[18].Descriptor()
+	videotaskDescRequestHash := videotaskFields[20].Descriptor()
 	// videotask.RequestHashValidator is a validator for the "request_hash" field. It is called by the builders before save.
 	videotask.RequestHashValidator = func() func(string) error {
 		validators := videotaskDescRequestHash.Validators
@@ -2725,55 +2725,55 @@ func init() {
 		}
 	}()
 	// videotaskDescPromptHash is the schema descriptor for prompt_hash field.
-	videotaskDescPromptHash := videotaskFields[19].Descriptor()
+	videotaskDescPromptHash := videotaskFields[21].Descriptor()
 	// videotask.PromptHashValidator is a validator for the "prompt_hash" field. It is called by the builders before save.
 	videotask.PromptHashValidator = videotaskDescPromptHash.Validators[0].(func(string) error)
 	// videotaskDescRequestMetadata is the schema descriptor for request_metadata field.
-	videotaskDescRequestMetadata := videotaskFields[21].Descriptor()
+	videotaskDescRequestMetadata := videotaskFields[23].Descriptor()
 	// videotask.DefaultRequestMetadata holds the default value on creation for the request_metadata field.
 	videotask.DefaultRequestMetadata = videotaskDescRequestMetadata.Default.(func() map[string]interface{})
 	// videotaskDescUpstreamBaseURL is the schema descriptor for upstream_base_url field.
-	videotaskDescUpstreamBaseURL := videotaskFields[22].Descriptor()
+	videotaskDescUpstreamBaseURL := videotaskFields[24].Descriptor()
 	// videotask.UpstreamBaseURLValidator is a validator for the "upstream_base_url" field. It is called by the builders before save.
 	videotask.UpstreamBaseURLValidator = videotaskDescUpstreamBaseURL.Validators[0].(func(string) error)
 	// videotaskDescResultURL is the schema descriptor for result_url field.
-	videotaskDescResultURL := videotaskFields[25].Descriptor()
+	videotaskDescResultURL := videotaskFields[27].Descriptor()
 	// videotask.ResultURLValidator is a validator for the "result_url" field. It is called by the builders before save.
 	videotask.ResultURLValidator = videotaskDescResultURL.Validators[0].(func(string) error)
 	// videotaskDescResultContentType is the schema descriptor for result_content_type field.
-	videotaskDescResultContentType := videotaskFields[26].Descriptor()
+	videotaskDescResultContentType := videotaskFields[28].Descriptor()
 	// videotask.ResultContentTypeValidator is a validator for the "result_content_type" field. It is called by the builders before save.
 	videotask.ResultContentTypeValidator = videotaskDescResultContentType.Validators[0].(func(string) error)
 	// videotaskDescErrorCode is the schema descriptor for error_code field.
-	videotaskDescErrorCode := videotaskFields[28].Descriptor()
+	videotaskDescErrorCode := videotaskFields[30].Descriptor()
 	// videotask.ErrorCodeValidator is a validator for the "error_code" field. It is called by the builders before save.
 	videotask.ErrorCodeValidator = videotaskDescErrorCode.Validators[0].(func(string) error)
 	// videotaskDescIdempotencyKey is the schema descriptor for idempotency_key field.
-	videotaskDescIdempotencyKey := videotaskFields[30].Descriptor()
+	videotaskDescIdempotencyKey := videotaskFields[32].Descriptor()
 	// videotask.IdempotencyKeyValidator is a validator for the "idempotency_key" field. It is called by the builders before save.
 	videotask.IdempotencyKeyValidator = videotaskDescIdempotencyKey.Validators[0].(func(string) error)
 	// videotaskDescIdempotencyKeyHash is the schema descriptor for idempotency_key_hash field.
-	videotaskDescIdempotencyKeyHash := videotaskFields[31].Descriptor()
+	videotaskDescIdempotencyKeyHash := videotaskFields[33].Descriptor()
 	// videotask.IdempotencyKeyHashValidator is a validator for the "idempotency_key_hash" field. It is called by the builders before save.
 	videotask.IdempotencyKeyHashValidator = videotaskDescIdempotencyKeyHash.Validators[0].(func(string) error)
 	// videotaskDescInputTokens is the schema descriptor for input_tokens field.
-	videotaskDescInputTokens := videotaskFields[34].Descriptor()
+	videotaskDescInputTokens := videotaskFields[36].Descriptor()
 	// videotask.DefaultInputTokens holds the default value on creation for the input_tokens field.
 	videotask.DefaultInputTokens = videotaskDescInputTokens.Default.(int)
 	// videotaskDescOutputTokens is the schema descriptor for output_tokens field.
-	videotaskDescOutputTokens := videotaskFields[35].Descriptor()
+	videotaskDescOutputTokens := videotaskFields[37].Descriptor()
 	// videotask.DefaultOutputTokens holds the default value on creation for the output_tokens field.
 	videotask.DefaultOutputTokens = videotaskDescOutputTokens.Default.(int)
 	// videotaskDescBilledUsd is the schema descriptor for billed_usd field.
-	videotaskDescBilledUsd := videotaskFields[36].Descriptor()
+	videotaskDescBilledUsd := videotaskFields[38].Descriptor()
 	// videotask.DefaultBilledUsd holds the default value on creation for the billed_usd field.
 	videotask.DefaultBilledUsd = videotaskDescBilledUsd.Default.(float64)
 	// videotaskDescLockedBy is the schema descriptor for locked_by field.
-	videotaskDescLockedBy := videotaskFields[44].Descriptor()
+	videotaskDescLockedBy := videotaskFields[46].Descriptor()
 	// videotask.LockedByValidator is a validator for the "locked_by" field. It is called by the builders before save.
 	videotask.LockedByValidator = videotaskDescLockedBy.Validators[0].(func(string) error)
 	// videotaskDescPollAttempts is the schema descriptor for poll_attempts field.
-	videotaskDescPollAttempts := videotaskFields[45].Descriptor()
+	videotaskDescPollAttempts := videotaskFields[47].Descriptor()
 	// videotask.DefaultPollAttempts holds the default value on creation for the poll_attempts field.
 	videotask.DefaultPollAttempts = videotaskDescPollAttempts.Default.(int)
 }

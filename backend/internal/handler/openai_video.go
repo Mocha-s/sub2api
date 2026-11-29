@@ -14,6 +14,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -33,6 +34,51 @@ type videoTaskService interface {
 	Estimate(ctx context.Context, params service.VideoTaskEstimateParams) (*service.VideoTaskEstimateResult, error)
 	References(ctx context.Context, params service.VideoTaskAssetParams) (*service.VideoTaskAssetResult, error)
 	MaterialAssets(ctx context.Context, params service.VideoTaskAssetParams) (*service.VideoTaskAssetResult, error)
+}
+
+// TryExclusiveReplay 只查询已受理的任务；未命中时保留 body 给正常准入，不允许代替 Create 派单。
+func (h *VideoTaskHandler) TryExclusiveReplay(c *gin.Context, key *service.APIKey, unified bool) bool {
+	replay, ok := h.videoTaskService.(interface {
+		ReplayAcceptedExclusive(context.Context, service.VideoTaskCreateParams) (*service.VideoTaskCreateResult, error)
+	})
+	if !ok {
+		return false
+	}
+	idem := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	ep := service.VideoTaskEndpointVideos
+	if unified || idem == "" {
+		idem = strings.TrimSpace(c.GetHeader("X-Request-ID"))
+	}
+	if idem == "" {
+		return false
+	}
+	if unified {
+		ep = service.VideoTaskEndpointVideoGenerations
+	}
+	b, ok := readVideoTaskBody(c)
+	if !ok {
+		return true
+	}
+	requestmodel.ResetRequestBody(c.Request, b)
+	body, content, err := service.NormalizeVideoTaskRequestBody(b, c.GetHeader("Content-Type"))
+	if err != nil {
+		videoTaskErrorResponse(c, 400, "invalid_request_error", err.Error())
+		return true
+	}
+	result, err := replay.ReplayAcceptedExclusive(c.Request.Context(), service.VideoTaskCreateParams{APIKey: key, User: key.User, Body: body, ContentType: content, Endpoint: ep, IdempotencyKey: idem})
+	if err != nil {
+		videoTaskServiceError(c, err)
+		return true
+	}
+	if result == nil {
+		return false
+	}
+	if unified {
+		videoTaskControlPlaneResponse(c, http.StatusAccepted, "accepted", videoTaskPublicData(result.Task))
+	} else {
+		videoTaskRawJSON(c, http.StatusOK, result.ResponseBody)
+	}
+	return true
 }
 
 // VideoTaskHandler handles OpenAI-compatible video task endpoints.
@@ -712,6 +758,8 @@ func videoTaskServiceError(c *gin.Context, err error) {
 		videoTaskErrorResponse(c, http.StatusPaymentRequired, "insufficient_quota", service.ErrVideoTaskInsufficientBalance.Error())
 	case errors.Is(err, service.ErrVideoTaskSubscriptionIneligible):
 		videoTaskErrorResponse(c, http.StatusForbidden, "permission_error", service.ErrVideoTaskSubscriptionIneligible.Error())
+	case errors.Is(err, service.ErrExclusiveMediaUnavailable):
+		videoTaskErrorResponse(c, http.StatusNotFound, "not_found_error", "Media model is unavailable for this group")
 	case errors.Is(err, service.ErrVideoTaskNotFound):
 		videoTaskErrorResponse(c, http.StatusNotFound, "not_found_error", videoTaskErrorMessage(err))
 	case errors.Is(err, service.ErrVideoGenerationPermissionDenied):
