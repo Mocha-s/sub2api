@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -537,6 +538,22 @@ func setupSyncPricingModelsRouter(pricingSvc *service.PricingService) *gin.Engin
 	h := &ChannelHandler{pricingService: pricingSvc}
 	router.GET("/channels/pricing/sync-models", h.SyncPricingModels)
 	return router
+}
+
+func TestCanvasVideoPreviewValidatesDraftBeforeCatalogLookup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	h := NewChannelHandler(nil, nil, nil, nil, service.NewCanvasVideoPolicyService(nil, nil, nil))
+	router.POST("/preview", h.PreviewExclusiveMedia)
+	for _, body := range []string{
+		`{"name":"draft","source_group_id":4,"group_ids":[3],"features_config":{"canvas_video":{"families":[]}}}`,
+		`{"name":"draft","source_group_id":4,"group_ids":[3],"preview_resolution":"bad"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/preview", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+	}
 }
 
 func TestSyncPricingModels_MissingPlatform(t *testing.T) {

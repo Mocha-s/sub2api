@@ -13,11 +13,35 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// 认证失败的订单重试仅可从数据库读取；正常请求仍由原中间件完成资金检查。
+func canvasReplayAwareAuth(auth middleware.APIKeyAuthMiddleware, h *handler.Handlers) middleware.APIKeyAuthMiddleware {
+	replay := func(c *gin.Context, key *service.APIKey) bool {
+		if h.Gateway == nil || h.VideoTask == nil || key.GroupID == nil {
+			return false
+		}
+		ctx := c.Request.Context()
+		ch, err := h.Gateway.ExclusiveMediaBinding(ctx, *key.GroupID)
+		if err != nil || ch == nil || len(ch.GroupIDs) != 1 || ch.GroupIDs[0] != *key.GroupID || h.Gateway.AuthorizeExclusiveMedia(ctx, key, true) != nil {
+			return false
+		}
+		return h.VideoTask.ReplayCanvasVideo(c, key, ch.ID)
+	}
+	return func(c *gin.Context) {
+		if c.Request.Method == http.MethodPost && (c.FullPath() == "/v1/videos" || c.FullPath() == "/videos") {
+			c.Set(middleware.CanvasVideoReplayOnBillingLimit, replay)
+		}
+		auth(c)
+	}
+}
+
 // 路由模板来自 Gin 注册表；不得按用户提交的路径子串开放其他协议。
 func exclusiveMediaGateway(h *handler.GatewayHandler, videos *handler.VideoTaskHandler, subscriptions *service.SubscriptionService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key, ok := middleware.GetAPIKeyFromContext(c)
 		if !ok || key == nil || key.Group == nil || h == nil {
+			if rejectCanvasProbe(c) {
+				return
+			}
 			c.Next()
 			return
 		}
@@ -31,10 +55,13 @@ func exclusiveMediaGateway(h *handler.GatewayHandler, videos *handler.VideoTaskH
 			return
 		}
 		if ch == nil {
+			if rejectCanvasProbe(c) {
+				return
+			}
 			c.Next()
 			return
 		}
-		if err := h.AuthorizeExclusiveMedia(c.Request.Context(), key); err != nil {
+		if err := h.AuthorizeExclusiveMedia(c.Request.Context(), key, middleware.IsCanvasVideoParentRead(c)); err != nil {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": "Media channel unavailable"}})
 			return
 		}
@@ -47,6 +74,20 @@ func exclusiveMediaGateway(h *handler.GatewayHandler, videos *handler.VideoTaskH
 		image := path == "images/generations" || path == "images/edits" || path == "images/generations/async" || path == "images/edits/async"
 		video := path == "videos" || path == "videos/estimate" || path == "video/generations" || path == "video/generations/estimate"
 		listing := method == http.MethodGet && (path == "models" || path == "models/:model")
+		canvasParent := strings.HasPrefix(c.Param("request_id"), "task_canvas_")
+		canvasMode := service.CanvasVideoEnabled(ch)
+		if canvasParent || (canvasMode && (listing || c.Request.Method == http.MethodPost && (video || image))) {
+			if videos == nil || (!ch.IsActive() && !canvasParent) {
+				deny()
+				return
+			}
+			videos.CanvasVideo(c, key, ch, path)
+			c.Abort()
+			return
+		}
+		if !canvasMode && rejectCanvasProbe(c) {
+			return
+		}
 		if !listing && (method != http.MethodPost || (!image && !video)) {
 			// 查已提交任务继续沿用原 handler 的用户归属检查，不授予新任务入口或原生 Grok 查询。
 			lifecycle := false
@@ -158,4 +199,37 @@ func rejectIndirectMediaSale(c *gin.Context, h *handler.GatewayHandler, d servic
 	}
 	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Media model unavailable"}})
 	return true
+}
+
+// 保留的画布 ID 必须在普通视频适配器和透传分支之前拒绝。
+func rejectCanvasProbe(c *gin.Context) bool {
+	deny := func() bool {
+		c.Header("Cache-Control", "private, no-store")
+		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "Model or endpoint is unavailable for this group"}})
+		return true
+	}
+	actionModel, _, _ := strings.Cut(strings.TrimPrefix(c.Param("modelAction"), "/"), ":")
+	if service.IsCanvasVideoStrategyID(actionModel) || service.IsCanvasVideoStrategyID(c.Query("model")) || service.IsCanvasVideoStrategyID(c.Param("model")) || strings.HasPrefix(c.Param("request_id"), "task_canvas_") {
+		return deny()
+	}
+	if c.Request.Method != http.MethodPost || actionModel != "" || c.Param("request_id") != "" {
+		return false
+	}
+	body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+	if err != nil {
+		status := http.StatusBadRequest
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Cannot read request body"}})
+		return true
+	}
+	requestmodel.ResetRequestBody(c.Request, body)
+	for _, id := range requestmodel.FromBodyCandidates(c.FullPath(), c.GetHeader("Content-Type"), body) {
+		if service.IsCanvasVideoStrategyID(id) {
+			return deny()
+		}
+	}
+	return false
 }

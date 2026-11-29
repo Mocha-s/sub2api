@@ -1389,6 +1389,9 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 	}
 	models := make([]claude.Model, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
+		if service.IsCanvasVideoStrategyID(modelID) {
+			continue
+		}
 		models = append(models, claude.Model{
 			ID:          modelID,
 			Type:        "model",
@@ -1429,6 +1432,9 @@ func writeGrokModelsList(c *gin.Context, modelIDs []string) {
 
 	models := make([]grokModelListItem, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
+		if service.IsCanvasVideoStrategyID(modelID) {
+			continue
+		}
 		model, ok := defaultsByID[modelID]
 		if !ok {
 			model = xai.Model{
@@ -1475,6 +1481,9 @@ func writeOpenAIModelsList(c *gin.Context, modelIDs []string) {
 
 	models := make([]openai.Model, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
+		if service.IsCanvasVideoStrategyID(modelID) {
+			continue
+		}
 		if model, ok := defaultsByID[modelID]; ok {
 			models = append(models, model)
 			continue
@@ -2708,6 +2717,6 @@ func (h *GatewayHandler) ExclusiveMediaBinding(ctx context.Context, gid int64) (
 func (h *GatewayHandler) DeriveExclusiveMedia(ctx context.Context, g *service.Group, ch *service.Channel) (*service.ExclusiveMediaCatalog, error) {
 	return h.gatewayService.DeriveExclusiveMedia(ctx, g, ch)
 }
-func (h *GatewayHandler) AuthorizeExclusiveMedia(ctx context.Context, key *service.APIKey) error {
-	return h.gatewayService.AuthorizeExclusiveMedia(ctx, key)
+func (h *GatewayHandler) AuthorizeExclusiveMedia(ctx context.Context, key *service.APIKey, parentRead bool) error {
+	return h.gatewayService.AuthorizeExclusiveMedia(ctx, key, parentRead)
 }

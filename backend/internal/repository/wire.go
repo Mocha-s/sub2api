@@ -86,6 +86,7 @@ var ProviderSet = wire.NewSet(
 	wire.Bind(new(service.MediaUsageRefundRepository), new(*usageBillingRepository)),
 	NewBatchImageRepository,
 	NewVideoTaskRepository,
+	ProvideCanvasVideoRepository,
 	NewVideoTaskSettlementRepository,
 	NewTaskLogRepository,
 	NewImageTaskLogRepository,

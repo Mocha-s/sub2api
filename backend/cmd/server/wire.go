@@ -120,6 +120,7 @@ func provideCleanup(
 	antigravityOAuth *service.AntigravityOAuthService,
 	grokOAuth *service.GrokOAuthService,
 	videoTaskPoller *service.VideoTaskPoller,
+	canvasWorker *service.CanvasVideoWorker,
 	videoTaskSettlementReconciler *service.VideoTaskSettlementReconciler,
 	mediaUsageRefundWorker *service.MediaUsageRefundWorker,
 	openAIGateway *service.OpenAIGatewayService,
@@ -352,6 +353,7 @@ func provideCleanup(
 				}
 				return nil
 			}},
+			{"CanvasVideoWorker", func() error { canvasWorker.Stop(); return nil }},
 			{"VideoTaskPoller", func() error {
 				if videoTaskPoller != nil {
 					videoTaskPoller.Stop()

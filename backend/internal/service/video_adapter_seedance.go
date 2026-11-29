@@ -208,6 +208,7 @@ func buildSeedanceEndpoint(baseURL string, path string) (string, error) {
 }
 
 func (a *seedanceAPIV1VideoAdapter) do(req *http.Request, account *Account) (*http.Response, error) {
+	protectCanvasVideoPost(req)
 	if a != nil && a.openai != nil && a.openai.httpUpstream != nil && account != nil {
 		proxyURL := ""
 		if account.ProxyID != nil && account.Proxy != nil {
@@ -216,7 +217,7 @@ func (a *seedanceAPIV1VideoAdapter) do(req *http.Request, account *Account) (*ht
 		req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
 		return a.openai.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, nil)
 	}
-	return a.httpClient().Do(req)
+	return doVideoHTTPRequest(a.httpClient(), req)
 }
 
 func (a *seedanceAPIV1VideoAdapter) httpClient() *http.Client {
@@ -531,7 +532,12 @@ func fetchVideoResultURLWithDo(ctx context.Context, resultURL string, headers ht
 	for _, value := range headers.Values("Range") {
 		req.Header.Add("Range", value)
 	}
-	if do == nil {
+	if ctx.Value(canvasVideoDownloadKey{}) == true {
+		if req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Hostname() == "" {
+			return nil, ErrCanvasVideoUnavailable
+		}
+		do = canvasResultClient.Do
+	} else if do == nil {
 		do = http.DefaultClient.Do
 	}
 	resp, err := do(req)

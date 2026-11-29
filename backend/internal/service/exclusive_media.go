@@ -146,7 +146,7 @@ func (s *ChannelService) deriveExclusiveMedia(ctx context.Context, sale *Group, 
 	cache := populateChannelCache([]Channel{*sc}, map[int64]string{source.ID: source.Platform})
 	lk := &channelLookup{cache: cache, channel: sc, platform: source.Platform}
 	for m := range candidates {
-		if m == "" || !source.ModelAllowlist.Allows(m) || !sale.ModelAllowlist.Allows(m) {
+		if m == "" || IsCanvasVideoStrategyID(m) || !source.ModelAllowlist.Allows(m) || !sale.ModelAllowlist.Allows(m) {
 			continue
 		}
 		p := findPricingForModel(ch.ModelPricing, source.Platform, strings.ToLower(m))
@@ -256,6 +256,9 @@ func validExclusivePrice(p *ChannelModelPricing) bool {
 	return positiveBase && p.Platform == PlatformOpenAI && (p.BillingMode == BillingModeVideo || p.BillingMode == BillingModePerRequest || p.BillingMode == BillingModeImage) && len(p.Intervals) == 0 && p.TimePricing == nil
 }
 func validateChannelSalePricing(ch *Channel) error {
+	if _, _, err := readCanvasVideoConfig(ch); err != nil {
+		return err
+	}
 	if ch.SourceGroupID == nil {
 		return validateChannelConfig(ch.ModelPricing, ch.ModelMapping)
 	}
@@ -314,17 +317,17 @@ func (s *ChannelService) PreviewExclusiveMedia(ctx context.Context, ch *Channel)
 	}
 	return s.deriveExclusiveMedia(ctx, &Group{ID: ch.GroupIDs[0]}, ch)
 }
-func (s *GatewayService) AuthorizeExclusiveMedia(ctx context.Context, key *APIKey) error {
+func (s *GatewayService) AuthorizeExclusiveMedia(ctx context.Context, key *APIKey, parentRead bool) error {
 	if s == nil || s.channelService == nil || key == nil || key.GroupID == nil {
 		return ErrExclusiveMediaUnavailable
 	}
 	r, ok := s.channelService.repo.(interface {
-		ExclusiveMediaKeyAllowed(context.Context, int64, int64, int64) (bool, error)
+		ExclusiveMediaKeyAllowed(context.Context, int64, int64, int64, bool) (bool, error)
 	})
 	if !ok {
 		return ErrExclusiveMediaUnavailable
 	}
-	allowed, err := r.ExclusiveMediaKeyAllowed(ctx, key.ID, key.UserID, *key.GroupID)
+	allowed, err := r.ExclusiveMediaKeyAllowed(ctx, key.ID, key.UserID, *key.GroupID, parentRead)
 	if err != nil {
 		return err
 	}

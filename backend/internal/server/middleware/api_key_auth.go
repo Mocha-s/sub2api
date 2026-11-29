@@ -169,7 +169,12 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		canvasRead := IsCanvasVideoParentRead(c)
+		if canvasRead && (apiKey.IsExpired() || apiKey.Status == service.StatusAPIKeyExpired) {
+			AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
+			return
+		}
+		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || canvasRead
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -214,22 +219,14 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// ── 6. 计费执行（skipBilling 时整块跳过） ────────────────────
 
 		if !skipBilling {
-			// Key 状态检查
-			switch apiKey.Status {
-			case service.StatusAPIKeyQuotaExhausted:
-				abortWithAPIKeyQuotaError(c)
-				return
-			case service.StatusAPIKeyExpired:
+			if apiKey.IsExpired() || apiKey.Status == service.StatusAPIKeyExpired {
 				AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
 				return
 			}
-
-			// 运行时过期/配额检查（即使状态是 active，也要检查时间和用量）
-			if apiKey.IsExpired() {
-				AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
-				return
-			}
-			if apiKey.IsQuotaExhausted() {
+			if apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.IsQuotaExhausted() {
+				if tryCanvasVideoReplay(c, apiKey) {
+					return
+				}
 				abortWithAPIKeyQuotaError(c)
 				return
 			}
@@ -252,6 +249,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					if errors.Is(validateErr, service.ErrDailyLimitExceeded) ||
 						errors.Is(validateErr, service.ErrWeeklyLimitExceeded) ||
 						errors.Is(validateErr, service.ErrMonthlyLimitExceeded) {
+						if tryCanvasVideoReplay(c, apiKey) {
+							return
+						}
 						code = "USAGE_LIMIT_EXCEEDED"
 						status = 429
 					}
@@ -261,6 +261,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			} else {
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
 				if (apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite) && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+					if tryCanvasVideoReplay(c, apiKey) {
+						return
+					}
 					AbortWithError(c, 403, "INSUFFICIENT_BALANCE", "Insufficient account balance")
 					return
 				}
@@ -329,6 +332,36 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
 		}
+	}
+	return false
+}
+
+// IsCanvasVideoParentRead 只放行注册在画布父任务上的只读操作，创建和旧视频入口仍检查计费。
+func IsCanvasVideoParentRead(c *gin.Context) bool {
+	if !strings.HasPrefix(c.Param("request_id"), "task_canvas_") {
+		return false
+	}
+	switch c.FullPath() {
+	case "/v1/videos/:request_id", "/videos/:request_id":
+		return c.Request.Method == http.MethodGet
+	case "/v1/videos/:request_id/content", "/videos/:request_id/content":
+		return c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead
+	}
+	return false
+}
+
+// CanvasVideoReplayOnBillingLimit 由注册画布创建入口的路由提供，只允许读取已受理订单。
+const CanvasVideoReplayOnBillingLimit = "canvas_video_replay_on_billing_limit"
+
+func tryCanvasVideoReplay(c *gin.Context, key *service.APIKey) bool {
+	if key.Group == nil || !key.Group.IsExclusive || c.GetHeader("Idempotency-Key") == "" {
+		return false
+	}
+	v, _ := c.Get(CanvasVideoReplayOnBillingLimit)
+	replay, ok := v.(func(*gin.Context, *service.APIKey) bool)
+	if ok && replay(c, key) {
+		c.Abort()
+		return true
 	}
 	return false
 }

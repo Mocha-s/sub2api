@@ -89,6 +89,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		antigravityOAuthSvc,
 		nil, // grokOAuth
 		nil, // videoTaskPoller
+		nil, // canvasWorker
 		nil, // videoTaskSettlementReconciler
 		nil, // mediaUsageRefundWorker
 		nil, // openAIGateway

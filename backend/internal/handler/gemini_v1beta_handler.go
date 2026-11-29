@@ -49,14 +49,14 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		return
 	}
 
-	// 分组级模型白名单开启时过滤 models[].name（名字形如 models/xxx）。
+	var allowlist service.GroupModelAllowlist
+	if apiKey.Group != nil {
+		allowlist = apiKey.Group.ModelAllowlist
+	}
 	filterGeminiModels := func(models []gemini.Model) []gemini.Model {
-		if apiKey.Group == nil || !apiKey.Group.ModelAllowlistEnabled() {
-			return models
-		}
 		filtered := make([]gemini.Model, 0, len(models))
 		for _, model := range models {
-			if apiKey.Group.ModelAllowlist.Allows(model.Name) {
+			if !service.IsCanvasVideoStrategyID(strings.TrimPrefix(model.Name, "models/")) && allowlist.Allows(model.Name) {
 				filtered = append(filtered, model)
 			}
 		}
@@ -122,8 +122,8 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		}
 	}
 
-	if apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
-		if filtered, dropped, ok := filterUpstreamGeminiModelsBody(res.Body, apiKey.Group.ModelAllowlist); ok && dropped {
+	if res.StatusCode == http.StatusOK {
+		if filtered, dropped, ok := filterUpstreamGeminiModelsBody(res.Body, allowlist); ok && dropped {
 			// 只在确有条目被过滤时替换响应体；全命中或解析失败时保持原始响应，
 			// 统一经 writeUpstreamResponse 写出（保留全部上游响应头）。
 			res.Body = filtered
@@ -217,7 +217,7 @@ func filterUpstreamGeminiModelsBody(body []byte, allowlist service.GroupModelAll
 		if err := json.Unmarshal(raw, &model); err != nil {
 			return nil, false, false
 		}
-		if allowlist.Allows(model.Name) {
+		if !service.IsCanvasVideoStrategyID(strings.TrimPrefix(model.Name, "models/")) && allowlist.Allows(model.Name) {
 			kept = append(kept, raw)
 		}
 	}

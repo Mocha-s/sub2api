@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -30,6 +31,8 @@ type upstreamStatusKey struct {
 }
 
 type upstreamStatusView struct {
+	// Feed maps are replaced on refresh, never mutated after publication.
+	byHost           map[string]map[string]upstreamStatusRecord
 	byModel          map[upstreamStatusKey][]UpstreamModelStatus
 	compositeTargets map[int64][]int64
 	renamed          map[int64][]CompositeModelRoute
@@ -128,8 +131,23 @@ func (s *UpstreamModelStatusService) StatusFor(groupID int64, platform, model st
 	return nil
 }
 
+func (s *UpstreamModelStatusService) videoRouteSuccessRate(host, model string) float64 {
+	if s != nil {
+		if view := s.view.Load(); view != nil {
+			st := lookupUpstreamStatus(view.byHost[host], upstreamModelRef{Host: host, Model: model, Mode: BillingModeVideo})
+			if st != nil && st.SuccessRate != nil && *st.SuccessRate >= 0 && *st.SuccessRate <= 100 {
+				return *st.SuccessRate
+			}
+		}
+	}
+	return -1
+}
+
 func (s *UpstreamModelStatusService) lookup(ref upstreamModelRef) *UpstreamModelStatus {
-	recs := s.records[ref.Host]
+	return lookupUpstreamStatus(s.records[ref.Host], ref)
+}
+
+func lookupUpstreamStatus(recs map[string]upstreamStatusRecord, ref upstreamModelRef) *UpstreamModelStatus {
 	if len(recs) == 0 {
 		return nil
 	}
@@ -304,7 +322,7 @@ func (s *UpstreamModelStatusService) rebuild(ctx context.Context) {
 			eligible = append(eligible, *a)
 		}
 	}
-	view := &upstreamStatusView{byModel: make(map[upstreamStatusKey][]UpstreamModelStatus), compositeTargets: make(map[int64][]int64), renamed: make(map[int64][]CompositeModelRoute)}
+	view := &upstreamStatusView{byHost: maps.Clone(s.records), byModel: make(map[upstreamStatusKey][]UpstreamModelStatus), compositeTargets: make(map[int64][]int64), renamed: make(map[int64][]CompositeModelRoute)}
 	for gid, platforms := range cache.upstreamRefs(eligible, activeGroups, s.channels.pricingService) {
 		for platform, models := range platforms {
 			for model, refs := range models {

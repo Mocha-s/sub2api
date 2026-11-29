@@ -1,0 +1,142 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func canvasTestFamily(family string, models ...string) map[string]any {
+	return map[string]any{"family": family, "source_models": models, "balanced_min_success_rate": 90, "economy_max_usd": 4}
+}
+
+func TestCanvasVideoQuotePricesOnlyCompatibleAccounts(t *testing.T) {
+	ctx := context.Background()
+	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	rows, _ := cs.repo.ListAll(ctx)
+	const sec = "seedance-2.0-fast-sec-a"
+	const item = "seedance-2.0-fast-task-a"
+	rows[1].ModelPricing = nil
+	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily("seedance-2.0-fast", sec, item)}}}
+	rows[0].ModelMapping = map[string]map[string]string{PlatformOpenAI: {sec: "alias-sec", item: "alias-item"}}
+	ac := Account{ID: 17, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Credentials: map[string]any{VideoAdapterMetadataKey: VideoAdapterMegaAi, "api_key": "test-only", "model_mapping": map[string]any{"alias-sec": "ep-1", "alias-item": "ep-2"}}}
+	broken := ac
+	broken.ID = 18
+	broken.Credentials = map[string]any{VideoAdapterMetadataKey: VideoAdapterSeedanceAPIV1, "api_key": "test-only"} // no required base URL
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{source.ID: {broken, ac}}}
+	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
+	strategies, err := policy.List(ctx, sale.ID)
+	require.NoError(t, err)
+	require.Len(t, strategies, 3)
+	const body = `{"model":"seedance-2.0-fast-reliable","prompt":"sea","seconds":10,"resolution":"720p"}`
+	plan, err := policy.Quote(ctx, 0, sale.ID, "seedance-2.0-fast-reliable", []byte(body), true)
+	require.NoError(t, err)
+	require.Len(t, plan.Candidates, 2)
+	require.Equal(t, 8., plan.PriceUSD)
+	require.Equal(t, int64(17), plan.Candidates[0].AccountID)
+	require.Equal(t, "ep-1", plan.Candidates[0].UpstreamModel)
+	require.Equal(t, sec, plan.Candidates[0].SourceModel)
+	require.Equal(t, "alias-sec", plan.Candidates[0].MappedModel)
+	require.Equal(t, VideoAdapterMegaAi, plan.Candidates[0].Adapter)
+	require.Contains(t, string(plan.Candidates[0].Payload), "ep-1")
+	baseCost := plan.Candidates[0].Quote.GrossCostUSD
+	resolver := &fakeVideoTaskPricingResolver{events: &videoTaskServiceTestEvents{}, selection: VideoTaskPricingSelection{BillingModel: sec, Pricing: &rows[0].ModelPricing[0], ChannelID: rows[0].ID, RateMultiplier: 2}}
+	policy.videos.pricingResolver = resolver
+	buyerPlan, err := policy.Quote(ctx, 37, sale.ID, "seedance-2.0-fast-reliable", []byte(body), false)
+	require.NoError(t, err)
+	require.Equal(t, baseCost*2, buyerPlan.PriceUSD)
+	require.Equal(t, int64(37), resolver.lastInput.UserID)
+	require.Equal(t, source.ID, resolver.lastInput.GroupID)
+}
+
+func TestCanvasVideoPreviewAndQuoteRankCompatibleRoutes(t *testing.T) {
+	ctx := context.Background()
+	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	rows, _ := cs.repo.ListAll(ctx)
+	const family, sec, item = "seedance-2.0-fast", "seedance-2.0-fast-sec-a", "seedance-2.0-fast-task-a"
+	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily(family, sec, item)}}}
+	account := func(id int64, model, mapped, host string) Account {
+		return Account{ID: id, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Credentials: map[string]any{VideoAdapterMetadataKey: VideoAdapterMegaAi, "api_key": "test-only", "base_url": "https://" + host, "model_mapping": map[string]any{model: mapped}}}
+	}
+	accounts := []Account{account(4, item, "item", "offline.example"), account(3, item, "item", "stale.example"), account(2, item, "item", "low.example"), account(1, sec, "sec-720p-10s", "top.example"), account(5, item, "item", "threshold.example")}
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{source.ID: accounts}}
+	rate := func(n float64, at time.Time) upstreamStatusRecord {
+		return upstreamStatusRecord{UpstreamModelStatus: UpstreamModelStatus{SuccessRate: &n, UpdatedAt: at}}
+	}
+	now := time.Now()
+	status := &UpstreamModelStatusService{}
+	status.view.Store(&upstreamStatusView{byHost: map[string]map[string]upstreamStatusRecord{
+		"top.example": {"sec-720p-10s": rate(99, now)}, "threshold.example": {"item": rate(90, now)}, "low.example": {"item": rate(89.99, now)}, "stale.example": {"item": rate(100, now.Add(-upstreamStatusMaxAge))},
+	}})
+	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, status)
+	preview, err := policy.Preview(ctx, &rows[1], 10, "720p")
+	require.NoError(t, err)
+	require.Len(t, preview, 3)
+	for i, test := range []struct {
+		mode string
+		ids  []int64
+		max  float64
+	}{
+		{"reliable", []int64{1, 5, 2, 3, 4}, 8}, {"balanced", []int64{5, 1}, 8}, {"economy", []int64{5, 2, 3, 4}, 4},
+	} {
+		plan, err := policy.Quote(ctx, 0, sale.ID, family+"-"+test.mode, []byte(`{"prompt":"preview","seconds":10,"resolution":"720p"}`), true)
+		require.NoError(t, err)
+		require.Equal(t, test.max, plan.PriceUSD)
+		require.Len(t, plan.Candidates, len(test.ids))
+		require.Equal(t, test.mode, preview[i].Mode)
+		require.Len(t, preview[i].Candidates, len(test.ids))
+		for j, id := range test.ids {
+			require.Equal(t, id, plan.Candidates[j].AccountID)
+			require.Equal(t, id, preview[i].Candidates[j].AccountID)
+			require.Equal(t, plan.Candidates[j].Quote.ActualCostUSD, preview[i].Candidates[j].PriceUSD)
+		}
+	}
+	require.Nil(t, preview[0].Candidates[3].SuccessRate)
+	source.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{sec}}
+	for _, b := range []string{`{"prompt":"p","seconds":5,"resolution":"720p"}`, `{"prompt":"p","seconds":10,"resolution":"1080p"}`} {
+		_, err := policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(b), false)
+		require.ErrorIs(t, err, ErrCanvasVideoUnavailable)
+	}
+	strategies, err := policy.List(ctx, sale.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, strategies, "fixed 10s SKU is discoverable even when default duration is 5s")
+	accounts[3].Credentials[VideoAdapterMetadataKey] = VideoAdapterOpenAIVideosDuration
+	_, err = policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{"prompt":"p","seconds":10,"resolution":"720p","seed":0}`), false)
+	require.ErrorIs(t, err, ErrCanvasVideoUnavailable, "a seeded request must not use an adapter that discards seed")
+	sale.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{family + "-economy"}}
+	_, err = policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{}`), false)
+	require.ErrorIs(t, err, ErrCanvasVideoNotFound)
+}
+
+func TestCanvasVideoChannelPolicyValidation(t *testing.T) {
+	_, _, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	fast := canvasTestFamily("seedance-2.0-fast", "ep-opaque", "agmg-seedance2.0-fast-sec")
+	for _, tc := range []struct {
+		name      string
+		channelID int64
+		families  []any
+		valid     bool
+	}{
+		{"explicit source-only policy", 2, []any{fast}, true},
+		{"ordinary channel", 1, []any{fast}, false},
+		{"missing families", 2, nil, false},
+		{"standard cannot fill fast", 2, []any{canvasTestFamily("seedance-2.0-fast", "seedance-2.0-720p")}, false},
+		{"mixed versions", 2, []any{canvasTestFamily("seedance-2.0-fast", "agmg-seedance2.5-mini")}, false},
+		{"variant after provider variant number", 2, []any{canvasTestFamily("seedance-2.0-fast", "seedance2.0-413-mini")}, false},
+		{"duplicate opaque candidate across families", 2, []any{fast, canvasTestFamily("seedance-2.5-mini", "ep-opaque")}, false},
+		{"wildcard cannot stand for a source model", 2, []any{canvasTestFamily("seedance-2.0-fast", "*")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := cs.Update(context.Background(), tc.channelID, &UpdateChannelInput{FeaturesConfig: map[string]any{"canvas_video": map[string]any{"families": tc.families}}})
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}

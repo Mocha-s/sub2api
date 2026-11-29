@@ -224,8 +224,24 @@ export async function syncPricingModels(platform: string): Promise<SyncPricingMo
   return data
 }
 
-export async function previewExclusiveMedia(req: CreateChannelRequest) {
-  const { data } = await apiClient.post<Array<{model: string; billing_mode: string; unit_price: number}>>('/admin/channels/pricing/exclusive-preview', req)
+export interface CanvasVideoFamily {
+  family: string
+  source_models: string[]
+  balanced_min_success_rate: number
+  economy_max_usd: number
+}
+
+export type ExclusiveMediaPreview = Array<{ model: string; billing_mode: string; unit_price: number }> | {
+  strategies: Array<{
+    id: string
+    family: string
+    mode: 'reliable' | 'balanced' | 'economy'
+    candidates: Array<{ source_model: string; account_id: number; price_usd: number; success_rate: number | null }>
+  }>
+}
+
+export async function previewExclusiveMedia(req: CreateChannelRequest & { preview_seconds?: number; preview_resolution?: string }) {
+  const { data } = await apiClient.post<ExclusiveMediaPreview>('/admin/channels/pricing/exclusive-preview', req)
   return data
 }
 

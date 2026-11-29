@@ -3993,11 +3993,8 @@ func isOpenAIWSUpgradeRequest(r *http.Request) bool {
 // 未命中的值（全部命中或白名单未开启返回空串）。WS 帧与 HTTP 请求体共用该
 // 规则：重复 model 键/大小写变体可能被上游按末值绑定，任一未命中即拒绝。
 func blockedModelAllowlistCandidate(group *service.Group, candidates []string) string {
-	if group == nil || !group.ModelAllowlistEnabled() {
-		return ""
-	}
 	for _, candidate := range candidates {
-		if !group.ModelAllowlist.Allows(candidate) {
+		if service.IsCanvasVideoStrategyID(candidate) || (group != nil && group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(candidate)) {
 			return candidate
 		}
 	}

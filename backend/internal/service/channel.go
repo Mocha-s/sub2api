@@ -624,6 +624,9 @@ func (c *Channel) SupportedModels() []SupportedModel {
 	}
 
 	add := func(platform, displayName string, pricing *ChannelModelPricing) {
+		if IsCanvasVideoStrategyID(displayName) {
+			return
+		}
 		key := dedupKey{platform: platform, name: strings.ToLower(displayName)}
 		if _, ok := seen[key]; ok {
 			return

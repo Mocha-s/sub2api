@@ -265,7 +265,16 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	scheduledTestResultRepository := repository.NewScheduledTestResultRepository(db)
 	scheduledTestService := service.ProvideScheduledTestService(scheduledTestPlanRepository, scheduledTestResultRepository)
 	scheduledTestHandler := admin.NewScheduledTestHandler(scheduledTestService)
-	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService, accountRepository)
+	videoTaskRepository := repository.NewVideoTaskRepository(client, db)
+	videoTaskSettlementRepository := repository.NewVideoTaskSettlementRepository(client, db)
+	videoTaskSettlementService := service.NewVideoTaskSettlementService(videoTaskSettlementRepository, videoTaskRepository, usageLogRepository, billingCacheService, apiKeyAuthCacheInvalidator, dashboardAggregationService, dashboardStatsCache)
+	videoTaskService := service.NewVideoTaskService(videoTaskRepository, accountRepository, openAIGatewayService, videoTaskSettlementService, imageStorageSettingService)
+	upstreamModelStatusService, err := service.ProvideUpstreamModelStatusService(configConfig, channelService, accountRepository, compositeGroupTargetRepository, compositeModelRouteRepository)
+	if err != nil {
+		return nil, err
+	}
+	canvasVideoPolicyService := service.NewCanvasVideoPolicyService(channelService, videoTaskService, upstreamModelStatusService)
+	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService, accountRepository, canvasVideoPolicyService)
 	channelMonitorHandler := admin.NewChannelMonitorHandler(channelMonitorService)
 	channelMonitorRequestTemplateRepository := repository.NewChannelMonitorRequestTemplateRepository(client, db)
 	channelMonitorRequestTemplateService := service.NewChannelMonitorRequestTemplateService(channelMonitorRequestTemplateRepository)
@@ -287,9 +296,6 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	auditLogRepository := repository.NewAuditLogRepository(db)
 	auditLogService := service.ProvideAuditLogService(auditLogRepository, settingService)
 	auditLogHandler := admin.NewAuditLogHandler(auditLogService, totpService)
-	videoTaskSettlementRepository := repository.NewVideoTaskSettlementRepository(client, db)
-	videoTaskRepository := repository.NewVideoTaskRepository(client, db)
-	videoTaskSettlementService := service.NewVideoTaskSettlementService(videoTaskSettlementRepository, videoTaskRepository, usageLogRepository, billingCacheService, apiKeyAuthCacheInvalidator, dashboardAggregationService, dashboardStatsCache)
 	videoTaskSettlementHandler := admin.NewVideoTaskSettlementHandler(videoTaskSettlementService)
 	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, accountTestService, settingService, leaderLockCache, db)
 	openCodeGoUsageService := service.ProvideOpenCodeGoUsageService(accountRepository, httpUpstream, settingService, leaderLockCache, db)
@@ -307,8 +313,10 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	geminiCachedContentService := service.ProvideGeminiCachedContentService(geminiCachedContentRepository, geminiMessagesCompatService, configConfig)
 	gatewayHandler := handler.ProvideGatewayHandler(imageTaskLogService, gatewayService, openAIGatewayService, geminiMessagesCompatService, antigravityGatewayService, userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool, errorPassthroughService, contentModerationService, userMessageQueueService, configConfig, settingService, coordinator, geminiCachedContentService)
 	openAIGatewayHandler := handler.ProvideOpenAIGatewayHandler(imageTaskLogService, openAIGatewayService, pluginManager, concurrencyService, billingCacheService, apiKeyService, usageRecordWorkerPool, errorPassthroughService, contentModerationService, opsService, grokQuotaService, configConfig, coordinator, compositeRouteResolver)
-	videoTaskService := service.NewVideoTaskService(videoTaskRepository, accountRepository, openAIGatewayService, videoTaskSettlementService, imageStorageSettingService)
-	videoTaskHandler := handler.ProvideVideoTaskHandler(videoTaskService, coordinator)
+	canvasVideoRepository := repository.ProvideCanvasVideoRepository(db, videoTaskSettlementService, configConfig)
+	canvasVideoService := service.NewCanvasVideoService(canvasVideoRepository, canvasVideoPolicyService)
+	canvasVideoWorker := service.ProvideCanvasVideoWorker(canvasVideoRepository, accountRepository, videoTaskService)
+	videoTaskHandler := handler.ProvideVideoTaskHandler(videoTaskService, coordinator, canvasVideoService, canvasVideoWorker)
 	handlerSettingHandler := handler.ProvideSettingHandler(settingService, buildInfo, notificationEmailService)
 	totpHandler := handler.NewTotpHandler(totpService)
 	passkeyRepository := repository.NewPasskeyRepository(db)
@@ -321,10 +329,6 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	handlerPaymentHandler := handler.NewPaymentHandler(paymentService, paymentConfigService)
 	paymentWebhookHandler := handler.NewPaymentWebhookHandler(paymentService, registry)
 	availableChannelHandler := handler.NewAvailableChannelHandler(channelService, apiKeyService, settingService)
-	upstreamModelStatusService, err := service.ProvideUpstreamModelStatusService(configConfig, channelService, accountRepository, compositeGroupTargetRepository, compositeModelRouteRepository)
-	if err != nil {
-		return nil, err
-	}
 	modelPlazaService := service.NewModelPlazaService(channelRepository, groupRepository, pricingService, billingService, modelPricingResolver, upstreamModelStatusService)
 	modelPlazaHandler := handler.NewModelPlazaHandler(modelPlazaService, apiKeyService, settingService)
 	imageTaskStore := repository.NewImageTaskStore(redisClient)
@@ -373,7 +377,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher)
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(configConfig, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, imageTaskLogService, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, videoTaskPoller, videoTaskSettlementReconciler, mediaUsageRefundWorker, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, upstreamModelStatusService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, imageTaskLogService, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, videoTaskPoller, canvasVideoWorker, videoTaskSettlementReconciler, mediaUsageRefundWorker, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, upstreamModelStatusService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager)
 	application := &Application{
 		Server:                 httpServer,
 		PromptAudit:            promptService,
@@ -450,6 +454,7 @@ func provideCleanup(
 	antigravityOAuth *service.AntigravityOAuthService,
 	grokOAuth *service.GrokOAuthService,
 	videoTaskPoller *service.VideoTaskPoller,
+	canvasWorker *service.CanvasVideoWorker,
 	videoTaskSettlementReconciler *service.VideoTaskSettlementReconciler,
 	mediaUsageRefundWorker *service.MediaUsageRefundWorker,
 	openAIGateway *service.OpenAIGatewayService,
@@ -681,6 +686,7 @@ func provideCleanup(
 				}
 				return nil
 			}},
+			{"CanvasVideoWorker", func() error { canvasWorker.Stop(); return nil }},
 			{"VideoTaskPoller", func() error {
 				if videoTaskPoller != nil {
 					videoTaskPoller.Stop()

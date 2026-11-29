@@ -21,11 +21,12 @@ type ChannelHandler struct {
 	channelService *service.ChannelService
 	billingService *service.BillingService
 	pricingService *service.PricingService
+	canvasVideo    *service.CanvasVideoPolicyService
 }
 
 // NewChannelHandler creates a new admin channel handler
-func NewChannelHandler(channelService *service.ChannelService, billingService *service.BillingService, pricingService *service.PricingService, accountRepo service.AccountRepository) *ChannelHandler {
-	return &ChannelHandler{channelService: channelService, billingService: billingService, pricingService: pricingService, accountRepo: accountRepo}
+func NewChannelHandler(channelService *service.ChannelService, billingService *service.BillingService, pricingService *service.PricingService, accountRepo service.AccountRepository, canvasVideo *service.CanvasVideoPolicyService) *ChannelHandler {
+	return &ChannelHandler{channelService: channelService, billingService: billingService, pricingService: pricingService, accountRepo: accountRepo, canvasVideo: canvasVideo}
 }
 
 func (h *ChannelHandler) UpstreamModels(c *gin.Context) {
@@ -742,12 +743,34 @@ func (h *ChannelHandler) SyncPricingModels(c *gin.Context) {
 }
 
 func (h *ChannelHandler) PreviewExclusiveMedia(c *gin.Context) {
-	var req createChannelRequest
+	var req struct {
+		createChannelRequest
+		Seconds    *int   `json:"preview_seconds" binding:"omitempty,min=1,max=3600"`
+		Resolution string `json:"preview_resolution" binding:"omitempty,oneof=480p 720p 768p 1080p 4k"`
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	cat, err := h.channelService.PreviewExclusiveMedia(c.Request.Context(), &service.Channel{Status: service.StatusActive, SourceGroupID: req.SourceGroupID, GroupIDs: req.GroupIDs, ModelMapping: req.ModelMapping, ModelPricing: pricingRequestToService(req.ModelPricing, true)})
+	ctx := c.Request.Context()
+	draft := &service.Channel{Status: service.StatusActive, SourceGroupID: req.SourceGroupID, GroupIDs: req.GroupIDs, ModelMapping: req.ModelMapping, ModelPricing: pricingRequestToService(req.ModelPricing, true), FeaturesConfig: req.FeaturesConfig}
+	if service.CanvasVideoEnabled(draft) {
+		seconds := 5
+		if req.Seconds != nil {
+			seconds = *req.Seconds
+		}
+		if req.Resolution == "" {
+			req.Resolution = "720p"
+		}
+		strategies, err := h.canvasVideo.Preview(ctx, draft, seconds, req.Resolution)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, gin.H{"strategies": strategies})
+		return
+	}
+	cat, err := h.channelService.PreviewExclusiveMedia(ctx, draft)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

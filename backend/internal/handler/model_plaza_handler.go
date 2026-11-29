@@ -145,6 +145,7 @@ type modelPlazaResponse struct {
 // Get 返回模型广场数据。
 // GET /api/v1/model-plaza
 func (h *ModelPlazaHandler) Get(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	if h.settingService == nil {
 		response.NotFound(c, "Model plaza is not enabled")
 		return

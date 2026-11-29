@@ -215,10 +215,58 @@
               </select>
               <template v-if="form.source_group_id != null">
                 <p class="input-hint">{{ t('admin.channels.form.mediaSourceHint') }}</p>
-                <button type="button" class="btn btn-secondary mt-2" @click="previewMedia">{{ t('admin.channels.form.mediaPreview') }}</button>
+                <label class="mt-3 flex cursor-pointer items-center gap-2">
+                  <input v-model="form.canvas_video_enabled" type="checkbox" />
+                  <span>{{ t('admin.channels.form.canvasVideo') }}</span>
+                </label>
+                <div v-if="form.canvas_video_enabled" class="mt-2 space-y-3">
+                  <p class="input-hint">{{ t('admin.channels.form.canvasVideoHint') }}</p>
+                  <fieldset v-for="(family, index) in form.canvas_video_families" :key="index" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+                    <legend class="px-1 text-sm">{{ t('admin.channels.form.canvasVideoFamily') }} {{ index + 1 }}</legend>
+                    <label class="block">
+                      <span class="input-label">{{ t('admin.channels.form.canvasVideoFamily') }}</span>
+                      <input v-model.trim="family.family" type="text" class="input" placeholder="seedance-2.0-fast" maxlength="100" />
+                    </label>
+                    <label class="block">
+                      <span class="input-label">{{ t('admin.channels.form.canvasVideoSourceModels') }}</span>
+                      <textarea v-model="family.source_models" rows="3" class="input"></textarea>
+                    </label>
+                    <div class="grid gap-2 sm:grid-cols-2">
+                      <label>
+                        <span class="input-label">{{ t('admin.channels.form.canvasVideoBalanced') }}</span>
+                        <input v-model="family.balanced_min_success_rate" type="number" step="any" class="input" />
+                      </label>
+                      <label>
+                        <span class="input-label">{{ t('admin.channels.form.canvasVideoEconomy') }}</span>
+                        <input v-model="family.economy_max_usd" type="number" step="any" class="input" />
+                      </label>
+                    </div>
+                    <button type="button" class="btn btn-secondary" @click="form.canvas_video_families.splice(index, 1)">{{ t('common.remove') }}</button>
+                  </fieldset>
+                  <button type="button" class="btn btn-secondary" :disabled="form.canvas_video_families.length >= 32" @click="addCanvasVideoFamily">{{ t('admin.channels.form.canvasVideoAddFamily') }}</button>
+                  <div class="grid gap-2 sm:grid-cols-2">
+                    <label><span class="input-label">{{ t('admin.channels.form.canvasPreviewSeconds') }}</span><input v-model="previewSeconds" type="number" class="input" /></label>
+                    <label><span class="input-label">{{ t('admin.channels.form.canvasPreviewResolution') }}</span><select v-model="previewResolution" class="input"><option v-for="res in ['480p','720p','768p','1080p','4k']" :key="res">{{ res }}</option></select></label>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-secondary mt-2" @click="previewMedia">{{ t(form.canvas_video_enabled ? 'admin.channels.form.canvasVideoPreview' : 'admin.channels.form.mediaPreview') }}</button>
                 <ul v-if="mediaPreview" class="mt-2 max-h-40 overflow-auto text-sm" aria-live="polite">
-                  <li v-if="!mediaPreview.length">{{ t('admin.channels.form.mediaEmpty') }}</li>
-                  <li v-for="row in mediaPreview" :key="row.model">{{ row.model }} · {{ row.unit_price }} USD · {{ t(`admin.channels.billingMode.${row.billing_mode === 'per_request' ? 'perRequest' : row.billing_mode}`) }}</li>
+                  <template v-if="Array.isArray(mediaPreview)">
+                    <li v-if="!mediaPreview.length">{{ t('admin.channels.form.mediaEmpty') }}</li>
+                    <li v-for="row in mediaPreview" :key="row.model">{{ row.model }} · {{ row.unit_price }} USD · {{ t(`admin.channels.billingMode.${row.billing_mode === 'per_request' ? 'perRequest' : row.billing_mode}`) }}</li>
+                  </template>
+                  <template v-else>
+                    <li v-if="!mediaPreview.strategies.length">{{ t('admin.channels.form.mediaEmpty') }}</li>
+                    <li v-for="strategy in mediaPreview.strategies" :key="strategy.id" class="mb-2">
+                      <strong>{{ strategy.id }}</strong>
+                      <p v-if="!strategy.candidates.length" class="input-hint">{{ t('admin.channels.form.canvasPreviewNoCandidates') }}</p>
+                      <ol v-else class="list-decimal pl-6">
+                        <li v-for="candidate in strategy.candidates" :key="`${candidate.source_model}/${candidate.account_id}`">
+                          {{ candidate.source_model }} · #{{ candidate.account_id }} · {{ candidate.price_usd }} USD · {{ candidate.success_rate == null ? t('admin.channels.form.canvasPreviewUnknownRate') : `${candidate.success_rate}%` }}
+                        </li>
+                      </ol>
+                    </li>
+                  </template>
                 </ul>
               </template>
             </div>
@@ -657,7 +705,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { adminAPI } from '@/api/admin'
-import type { Channel, ChannelModelPricing, CreateChannelRequest, UpdateChannelRequest, AccountStatsPricingRule } from '@/api/admin/channels'
+import type { Channel, ChannelModelPricing, CreateChannelRequest, UpdateChannelRequest, AccountStatsPricingRule, CanvasVideoFamily } from '@/api/admin/channels'
 import type { PricingFormEntry } from '@/components/admin/channel/types'
 import { apiIntervalsToForm, apiTimePricingToForm, createDefaultTimePricingForm, findModelConflict, formIntervalsToAPI, formReasoningEffortMultipliersToAPI, formTimePricingToAPI, isValidPositiveMultiplier, mTokToPerToken, normalizeVideoAllowedSeconds, perTokenToMTok, toNullableNumber, validateIntervals, validateReasoningEffortMultipliers, validateTimePricing, validateVideoPricing } from '@/components/admin/channel/types'
 import type { AdminGroup, GroupPlatform } from '@/types'
@@ -785,27 +833,67 @@ const groupsLoading = ref(false)
 const allChannelsForConflict = ref<Channel[]>([])
 
 // Form data
+type CanvasVideoFamilyForm = Omit<CanvasVideoFamily, 'source_models' | 'balanced_min_success_rate' | 'economy_max_usd'> & {
+  source_models: string
+  balanced_min_success_rate: number | ''
+  economy_max_usd: number | ''
+}
+
 const form = reactive({
   name: '',
   description: '',
   status: 'active',
   source_group_id: null as number | null,
+  canvas_video_enabled: false,
+  canvas_video_families: [] as CanvasVideoFamilyForm[],
   restrict_models: false,
   billing_model_source: 'channel_mapped' as string,
   platforms: [] as PlatformSection[],
   apply_pricing_to_account_stats: false,
 })
 
+function addCanvasVideoFamily() {
+  form.canvas_video_families.push({ family: '', source_models: '', balanced_min_success_rate: '', economy_max_usd: '' })
+}
+
+const canvasVideoConfig = computed(() => ({
+  families: form.canvas_video_families.map(family => ({
+    family: family.family,
+    source_models: family.source_models.split(/[\n,]+/).map(model => model.trim()).filter(Boolean),
+    balanced_min_success_rate: Number(family.balanced_min_success_rate),
+    economy_max_usd: Number(family.economy_max_usd),
+  })),
+}))
+
+function validateCanvasVideoForm() {
+  if (form.source_group_id == null || !form.canvas_video_enabled) return true
+  const { families } = canvasVideoConfig.value
+  if (families.length && families.every(f => f.family && f.source_models.length &&
+    f.balanced_min_success_rate > 0 && f.balanced_min_success_rate <= 100 &&
+    Number.isFinite(f.economy_max_usd) && f.economy_max_usd > 0)) return true
+  activeTab.value = 'basic'
+  appStore.showError(t('admin.channels.form.canvasVideoInvalid'))
+  return false
+}
+
 const mediaPreview = ref<Awaited<ReturnType<typeof adminAPI.channels.previewExclusiveMedia>> | null>(null)
-const mediaDraft = computed(() => form.source_group_id == null ? null : { ...formToAPI(), name: form.name.trim() || 'preview', source_group_id: form.source_group_id })
-watch(mediaDraft, () => { mediaPreview.value = null })
+const previewSeconds = ref(5)
+const previewResolution = ref('720p')
+const mediaDraft = computed(() => form.source_group_id == null ? null : {
+  ...formToAPI(), name: form.name.trim() || 'preview', source_group_id: form.source_group_id,
+  ...(form.canvas_video_enabled ? { preview_seconds: previewSeconds.value, preview_resolution: previewResolution.value } : {}),
+})
+watch(mediaDraft, () => { mediaPreview.value = null }, { deep: true })
 async function previewMedia() {
   const draft = mediaDraft.value
-  if (!draft) return
+  if (!draft || !validateCanvasVideoForm()) return
+  mediaPreview.value = null
   try {
     const result = await adminAPI.channels.previewExclusiveMedia(draft)
     if (draft === mediaDraft.value) mediaPreview.value = result
-  } catch (err: unknown) { appStore.showError(extractApiErrorMessage(err, t('admin.channels.form.mediaPreviewFailed'))) }
+  } catch (err: unknown) {
+    if (draft === mediaDraft.value) appStore.showError(extractApiErrorMessage(err, t('admin.channels.form.mediaPreviewFailed')))
+  }
 }
 
 let abortController: AbortController | null = null
@@ -1267,6 +1355,12 @@ function formToAPI(): { group_ids: number[], model_pricing: ChannelModelPricing[
     delete featuresConfig.bedrock_cc_compat
   }
 
+  if (form.source_group_id != null && form.canvas_video_enabled) {
+    featuresConfig.canvas_video = canvasVideoConfig.value
+  } else {
+    delete featuresConfig.canvas_video
+  }
+
   return { group_ids: uniqueGroupIds, model_pricing, model_mapping, features_config: featuresConfig }
 }
 
@@ -1437,6 +1531,8 @@ function handleSort(key: string, order: 'asc' | 'desc') {
 // ── Dialog ──
 function resetForm() {
   form.source_group_id = null
+  form.canvas_video_enabled = false
+  form.canvas_video_families = []
   form.name = ''
   form.description = ''
   form.status = 'active'
@@ -1460,6 +1556,14 @@ async function openCreateDialog() {
 async function openEditDialog(channel: Channel) {
   editingChannel.value = channel
   form.source_group_id = channel.source_group_id ?? null
+  form.canvas_video_enabled = 'canvas_video' in (channel.features_config ?? {})
+  const cfg = channel.features_config?.canvas_video as { families?: CanvasVideoFamily[] } | undefined
+  form.canvas_video_families = Array.isArray(cfg?.families) ? cfg.families.map(f => ({
+    family: f?.family ?? '',
+    source_models: Array.isArray(f?.source_models) ? f.source_models.join('\n') : '',
+    balanced_min_success_rate: f?.balanced_min_success_rate ?? '',
+    economy_max_usd: f?.economy_max_usd ?? '',
+  })) : []
   form.name = channel.name
   form.description = channel.description || ''
   form.status = channel.status
@@ -1568,7 +1672,7 @@ function closeDialog() {
 }
 
 async function handleSubmit() {
-  if (submitting.value) return
+  if (submitting.value || !validateCanvasVideoForm()) return
   if (!form.name.trim()) {
     appStore.showError(t('admin.channels.nameRequired', 'Please enter a channel name'))
     return

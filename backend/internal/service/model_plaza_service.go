@@ -180,7 +180,15 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 				continue
 			}
 			models := supported
-			if ch.SourceGroupID != nil {
+			if CanvasVideoEnabled(ch) {
+				if !pg.IsExclusive || !groupEnt[gid].AllowVideoGeneration {
+					continue
+				}
+				models = canvasCatalogEntries(ch, groupEnt[gid])
+				pg.FixedMediaPrice = true
+				pg.RateMultiplier = 1
+				pg.PeakRateEnabled = false
+			} else if ch.SourceGroupID != nil {
 				if s.resolver == nil || s.resolver.channelService == nil {
 					continue
 				}
@@ -244,6 +252,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		g := groupEnt[gid]
 		for j := range pg.Models {
 			m := &pg.Models[j]
+			if IsCanvasVideoStrategyID(m.Name) {
+				continue
+			}
 			if !pg.FixedMediaPrice {
 				s.fillDisplayPricing(ctx, m, g)
 			}

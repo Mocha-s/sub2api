@@ -94,7 +94,22 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 		ch.normalizeBillingModelSource()
 
 		supported := ch.SupportedModels()
-		if ch.SourceGroupID != nil {
+		if CanvasVideoEnabled(ch) {
+			if len(groups) != 1 || !groups[0].IsExclusive {
+				continue
+			}
+			sale, err := s.groupRepo.GetByIDLite(ctx, groups[0].ID)
+			if err != nil || sale == nil || !sale.AllowVideoGeneration {
+				continue
+			}
+			supported = canvasCatalogEntries(ch, sale)
+			if len(supported) == 0 {
+				continue
+			}
+			groups[0].FixedMediaPrice = true
+			groups[0].RateMultiplier = 1
+			groups[0].PeakRateEnabled = false
+		} else if ch.SourceGroupID != nil {
 			supported = nil
 			if len(ch.GroupIDs) == 1 {
 				for j := range groups {

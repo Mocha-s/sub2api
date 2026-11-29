@@ -767,6 +767,9 @@ func UsageLogFromService(l *service.UsageLog) *UsageLog {
 		return nil
 	}
 	u := usageLogFromServiceUser(l)
+	if service.IsCanvasVideoStrategyID(u.Model) {
+		u.AccountID = 0
+	}
 	return &u
 }
 

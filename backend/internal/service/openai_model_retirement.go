@@ -40,7 +40,7 @@ func openAIModelRetiredForAccounts(accounts []Account, modelID string) bool {
 func filterRetiredOpenAIModelIDs(accounts []Account, models []string) []string {
 	filtered := make([]string, 0, len(models))
 	for _, model := range models {
-		if !openAIModelRetiredForAccounts(accounts, model) {
+		if !IsCanvasVideoStrategyID(model) && !openAIModelRetiredForAccounts(accounts, model) {
 			filtered = append(filtered, model)
 		}
 	}
@@ -66,7 +66,7 @@ func filterRetiredOpenAIPublicModelsBody(body []byte, accounts []Account, codex 
 		if json.Unmarshal(raw, &entry) == nil {
 			_ = json.Unmarshal(entry[idField], &id)
 		}
-		if !openAIModelRetiredForAccounts(accounts, id) {
+		if !IsCanvasVideoStrategyID(id) && !openAIModelRetiredForAccounts(accounts, id) {
 			filtered = append(filtered, raw)
 		}
 	}

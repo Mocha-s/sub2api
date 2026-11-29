@@ -562,9 +562,14 @@ func (r *channelRepository) ExclusiveMediaChannelID(ctx context.Context, gid int
 	return id, err
 }
 
-func (r *channelRepository) ExclusiveMediaKeyAllowed(ctx context.Context, key, user, gid int64) (bool, error) {
+func (r *channelRepository) ExclusiveMediaKeyAllowed(ctx context.Context, key, user, gid int64, parentRead bool) (bool, error) {
 	var ok bool
-	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys k JOIN groups g ON g.id=k.group_id JOIN users u ON u.id=k.user_id WHERE k.id=$1 AND u.id=$2 AND g.id=$3 AND k.deleted_at IS NULL AND k.status='active' AND u.deleted_at IS NULL AND u.status='active' AND g.deleted_at IS NULL AND g.status='active' AND g.is_exclusive AND CASE WHEN g.subscription_type='subscription' THEN EXISTS(SELECT 1 FROM user_subscriptions us WHERE us.user_id=u.id AND us.group_id=g.id AND us.deleted_at IS NULL AND us.status='active' AND us.expires_at>now()) ELSE EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id) END)`, key, user, gid).Scan(&ok)
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys k JOIN groups g ON g.id=k.group_id JOIN users u ON u.id=k.user_id
+		WHERE k.id=$1 AND u.id=$2 AND g.id=$3 AND k.deleted_at IS NULL
+		AND (k.status='active' OR ($4 AND k.status='quota_exhausted'))
+		AND (k.expires_at IS NULL OR k.expires_at>now())
+		AND u.deleted_at IS NULL AND u.status='active' AND g.deleted_at IS NULL AND g.status='active' AND g.is_exclusive
+		AND CASE WHEN g.subscription_type='subscription' THEN EXISTS(SELECT 1 FROM user_subscriptions us WHERE us.user_id=u.id AND us.group_id=g.id AND us.deleted_at IS NULL AND us.status='active' AND us.starts_at<=now() AND us.expires_at>now()) ELSE EXISTS(SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id) END)`, key, user, gid, parentRead).Scan(&ok)
 	return ok, err
 }
 

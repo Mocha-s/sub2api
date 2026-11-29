@@ -47,6 +47,7 @@ func RegisterGatewayRoutes(
 	// 保证校验发生在合成路由改写与调度之前，且只看客户端书写的模型名。
 	groupModelAllowlist := middleware.GroupModelAllowlist()
 	privateMedia := exclusiveMediaGateway(h.Gateway, h.VideoTask, subscriptionService)
+	apiKeyAuth = canvasReplayAwareAuth(apiKeyAuth, h)
 
 	isOpenAIResponsesCompatibleGatewayPlatform := func(c *gin.Context) bool {
 		// openai、grok 与多协议 API Key 供应商经 OpenAI 网关转发（平台清单）。
@@ -331,6 +332,8 @@ func RegisterGatewayRoutes(
 		gateway.GET("/videos/extensions/:request_id", videoStatusHandler)
 		gateway.GET("/videos/:request_id", videoStatusHandler)
 		gateway.GET("/videos/:request_id/content", videoContentHandler)
+		// 画布由 privateMedia 代理 HEAD；其他视频保留原有的 404。
+		gateway.HEAD("/videos/:request_id/content", func(c *gin.Context) { c.Status(http.StatusNotFound) })
 		gateway.POST("/videos/:request_id/refresh", openAIVideoTaskHandler(h.VideoTask.Refresh))
 		gateway.POST("/videos/:request_id/cancel", openAIVideoTaskHandler(h.VideoTask.Cancel))
 		gateway.GET("/video/generations/:request_id", openAIVideoTaskHandler(h.VideoTask.Fetch))

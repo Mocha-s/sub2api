@@ -198,6 +198,7 @@ func (p *openAICompatibleVideoProvider) openAIVideoToken(ctx context.Context, ac
 }
 
 func (p *openAICompatibleVideoProvider) do(req *http.Request, account *Account) (*http.Response, error) {
+	protectCanvasVideoPost(req)
 	if p != nil && p.openai != nil && p.openai.httpUpstream != nil && account != nil {
 		proxyURL := ""
 		if account.ProxyID != nil && account.Proxy != nil {
@@ -210,7 +211,7 @@ func (p *openAICompatibleVideoProvider) do(req *http.Request, account *Account) 
 	if p != nil && p.client != nil {
 		client = p.client
 	}
-	return client.Do(req)
+	return doVideoHTTPRequest(client, req)
 }
 
 func (p *openAICompatibleVideoProvider) Create(ctx context.Context, account *Account, body []byte, contentType string, upstreamModel string) (*VideoProviderCreateResult, error) {

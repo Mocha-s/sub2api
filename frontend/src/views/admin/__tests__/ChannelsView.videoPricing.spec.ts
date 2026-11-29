@@ -5,10 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Channel } from '@/api/admin/channels'
 import ChannelsView from '../ChannelsView.vue'
 
-const { getAllGroups, listChannels, updateChannel, showError } = vi.hoisted(() => ({
+const { getAllGroups, listChannels, updateChannel, previewExclusiveMedia, showError } = vi.hoisted(() => ({
   getAllGroups: vi.fn(),
   listChannels: vi.fn(),
   updateChannel: vi.fn(),
+  previewExclusiveMedia: vi.fn(),
   showError: vi.fn(),
 }))
 
@@ -17,6 +18,7 @@ vi.mock('@/api/admin', () => ({
     channels: {
       list: listChannels,
       update: updateChannel,
+      previewExclusiveMedia,
       create: vi.fn(),
       delete: vi.fn(),
       syncPricingModels: vi.fn(),
@@ -165,6 +167,49 @@ describe('ChannelsView video pricing', () => {
     await vm.handleSubmit()
     expect(showError).not.toHaveBeenCalled()
     expect(updateChannel).toHaveBeenCalledWith(7, expect.objectContaining({ source_group_id: 4, group_ids: [3], model_pricing: [expect.objectContaining({ models: ['seedance-2.0-fast-*'], video_price_per_second: 0.1, video_default_seconds: null })] }))
+  })
+
+  it('previews and saves a canvas policy draft, then removes only that feature when disabled', async () => {
+    getAllGroups.mockResolvedValue([{ id: 3, platform: 'openai', is_exclusive: true, status: 'active' }, { id: 4, platform: 'openai', status: 'active' }])
+    const wrapper = mount(ChannelsView, { shallow: true })
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      openEditDialog(channel: Channel): Promise<void>
+      handleSubmit(): Promise<void>
+      previewMedia(): Promise<void>
+      mediaPreview: unknown
+      form: { canvas_video_enabled: boolean; canvas_video_families: Array<{ source_models: string; economy_max_usd: number }> }
+    }
+    const family = { family: 'seedance-2.0-fast', source_models: ['first', 'second'], balanced_min_success_rate: 90, economy_max_usd: 4 }
+    const channel: Channel = { ...makeChannel(), source_group_id: 4, model_pricing: [], account_stats_pricing_rules: [], features_config: { other: 42, canvas_video: { families: [family] } } }
+    await vm.openEditDialog(channel)
+    expect(vm.form.canvas_video_enabled).toBe(true)
+    expect(vm.form.canvas_video_families[0].source_models).toBe('first\nsecond')
+    vm.form.canvas_video_families[0].source_models = 'second\nfirst,third'
+    vm.form.canvas_video_families[0].economy_max_usd = 3.5
+    const draft = { ...family, source_models: ['second', 'first', 'third'], economy_max_usd: 3.5 }
+    const payload = expect.objectContaining({ features_config: expect.objectContaining({ other: 42, canvas_video: { families: [draft] } }) })
+    const result = { strategies: [{ id: 'seedance-2.0-fast-balanced', candidates: [] }] }
+    previewExclusiveMedia.mockResolvedValue(result)
+    await vm.previewMedia()
+    expect(previewExclusiveMedia).toHaveBeenCalledWith(payload)
+    expect(vm.mediaPreview).toEqual(result)
+    expect(updateChannel).not.toHaveBeenCalled()
+    vm.form.canvas_video_families[0].economy_max_usd = 0
+    await vm.handleSubmit()
+    await flushPromises()
+    expect(vm.mediaPreview).toBeNull()
+    expect(updateChannel).not.toHaveBeenCalled()
+    vm.form.canvas_video_families[0].economy_max_usd = 3.5
+    await vm.handleSubmit()
+    expect(updateChannel).toHaveBeenCalledWith(7, payload)
+    expect(channel.features_config?.canvas_video).toEqual({ families: [family] })
+    await vm.openEditDialog(channel)
+    vm.form.canvas_video_enabled = false
+    await vm.handleSubmit()
+    const { features_config } = updateChannel.mock.lastCall![1]
+    expect(features_config).not.toHaveProperty('canvas_video')
+    expect(features_config.other).toBe(42)
   })
 
   it('rejects duplicate edited durations before payload normalization and submits after correction', async () => {

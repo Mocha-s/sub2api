@@ -83,6 +83,8 @@ func (h *VideoTaskHandler) TryExclusiveReplay(c *gin.Context, key *service.APIKe
 
 // VideoTaskHandler handles OpenAI-compatible video task endpoints.
 type VideoTaskHandler struct {
+	canvas                   canvasVideoAPI
+	canvasContent            canvasVideoContent
 	videoTaskService         videoTaskService
 	securityAuditCoordinator *securityaudit.Coordinator
 }
@@ -95,8 +97,9 @@ func NewVideoTaskHandler(videoTaskService *service.VideoTaskService) *VideoTaskH
 	return h
 }
 
-func ProvideVideoTaskHandler(videoTaskService *service.VideoTaskService, coordinator *securityaudit.Coordinator) *VideoTaskHandler {
+func ProvideVideoTaskHandler(videoTaskService *service.VideoTaskService, coordinator *securityaudit.Coordinator, canvas *service.CanvasVideoService, worker *service.CanvasVideoWorker) *VideoTaskHandler {
 	h := NewVideoTaskHandler(videoTaskService)
+	h.canvas, h.canvasContent = canvas, worker
 	h.securityAuditCoordinator = coordinator
 	return h
 }
