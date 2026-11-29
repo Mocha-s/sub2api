@@ -117,12 +117,16 @@ func TestCanvasVideoQuoteFallbackStaysOnRequestedResolution(t *testing.T) {
 	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
 	rows, _ := cs.repo.ListAll(ctx)
 	const family = "seedance-2.0-fast"
-	const model720 = family + "-720p"
-	const model1080 = family + "-1080p"
+	const model720 = family + "-720p.source"
+	const model1080 = family + "-1080p.source"
 	price720, price1080 := 0.2, 0.4
 	rows[0].ModelPricing = []ChannelModelPricing{
-		{Platform: PlatformOpenAI, Models: []string{model720}, BillingMode: BillingModeVideo, VideoPricePerSecond: &price720, VideoDefaultSeconds: testPtrInt(4)},
-		{Platform: PlatformOpenAI, Models: []string{model1080}, BillingMode: BillingModeVideo, VideoPricePerSecond: &price1080, VideoDefaultSeconds: testPtrInt(4)},
+		{Platform: PlatformOpenAI, Models: []string{model720}, BillingMode: BillingModeVideo, VideoPricePerSecond: &price720, VideoDefaultSeconds: testPtrInt(4), Intervals: []PricingInterval{
+			{TierLabel: "720p", VideoPricePerSecond: &price720}, {TierLabel: "1080p", VideoPricePerSecond: &price1080},
+		}},
+		{Platform: PlatformOpenAI, Models: []string{model1080}, BillingMode: BillingModeVideo, VideoPricePerSecond: &price1080, VideoDefaultSeconds: testPtrInt(4), Intervals: []PricingInterval{
+			{TierLabel: "720p", VideoPricePerSecond: &price720}, {TierLabel: "1080p", VideoPricePerSecond: &price1080},
+		}},
 	}
 	rows[1].ModelPricing = nil
 	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily(family, model720, model1080)}}}
@@ -135,18 +139,18 @@ func TestCanvasVideoQuoteFallbackStaysOnRequestedResolution(t *testing.T) {
 		}}
 	}
 	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{
-		source.ID: {account(1, model720, "upstream-720p"), account(2, model1080, "upstream-1080p")},
+		source.ID: {account(1, model720, "upstream-720"), account(2, model1080, "upstream-1080")},
 	}}
 	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
 
 	plan, err := policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{"prompt":"preview","seconds":4,"resolution":"720p"}`), true)
 	require.NoError(t, err)
-	require.NotEmpty(t, plan.Candidates)
-	for _, candidate := range plan.Candidates {
-		require.NotContains(t, candidate.SourceModel, "1080p")
-		require.NotContains(t, candidate.MappedModel, "1080p")
-		require.NotContains(t, candidate.UpstreamModel, "1080p")
-	}
+	require.Len(t, plan.Candidates, 1)
+	require.Equal(t, int64(1), plan.Candidates[0].AccountID)
+	require.Equal(t, model720, plan.Candidates[0].SourceModel)
+	require.Equal(t, model720, plan.Candidates[0].MappedModel)
+	require.Equal(t, "upstream-720", plan.Candidates[0].UpstreamModel)
+	require.Equal(t, 0.8, plan.Candidates[0].Quote.GrossCostUSD)
 }
 
 func TestCanvasVideoQuoteKeepsGenericBaseVideoPricing(t *testing.T) {
@@ -174,6 +178,7 @@ func TestCanvasVideoQuoteKeepsGenericBaseVideoPricing(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, plan.Candidates, 1)
 	require.Equal(t, model, plan.Candidates[0].SourceModel)
+	require.Equal(t, 0.8, plan.Candidates[0].Quote.GrossCostUSD)
 }
 
 func TestCanvasVideoQuoteResolutionTiersFilterGenericModels(t *testing.T) {
