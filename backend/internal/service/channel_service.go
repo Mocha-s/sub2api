@@ -989,7 +989,9 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	}
 
 	if err := validateChannelSalePricing(channel); err != nil {
-		return nil, err
+		if infraerrors.Reason(err) != canvasSalesPricingRequired || !input.onlyDisablesChannel() {
+			return nil, err
+		}
 	}
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
@@ -1015,6 +1017,13 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	}
 	updated.normalizeBillingModelSource()
 	return updated, nil
+}
+
+func (in *UpdateChannelInput) onlyDisablesChannel() bool {
+	return in.Status == StatusDisabled && !in.SourceGroupID.Set && in.Name == "" && in.Description == nil &&
+		in.GroupIDs == nil && in.ModelPricing == nil && in.ModelMapping == nil && in.BillingModelSource == "" &&
+		in.RestrictModels == nil && in.Features == nil && in.FeaturesConfig == nil &&
+		in.ApplyPricingToAccountStats == nil && in.AccountStatsPricingRules == nil
 }
 
 // applyUpdateInput 将更新请求的字段应用到渠道实体上。

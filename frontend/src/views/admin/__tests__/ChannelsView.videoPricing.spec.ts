@@ -180,15 +180,15 @@ describe('ChannelsView video pricing', () => {
       mediaPreview: unknown
       form: { canvas_video_enabled: boolean; canvas_video_families: Array<{ source_models: string; economy_max_usd: number }> }
     }
-    const family = { family: 'seedance-2.0-fast', source_models: ['first', 'second'], balanced_min_success_rate: 90, economy_max_usd: 4 }
+    const family = { family: 'seedance-2.0-fast', source_models: ['first', 'second'], balanced_min_success_rate: 90, economy_max_usd: 4, billing_mode: 'video', sales_pricing: { tiers: [{ tier_label: '480p', price_usd: 1, reference_price_usd: 1 }, { tier_label: '720p', price_usd: 1, reference_price_usd: 1 }, { tier_label: '1080p', price_usd: 1, reference_price_usd: 1 }] } }
     const channel: Channel = { ...makeChannel(), source_group_id: 4, model_pricing: [], account_stats_pricing_rules: [], features_config: { other: 42, canvas_video: { families: [family] } } }
     await vm.openEditDialog(channel)
     expect(vm.form.canvas_video_enabled).toBe(true)
-    expect(vm.form.canvas_video_families[0].source_models).toBe('first\nsecond')
-    vm.form.canvas_video_families[0].source_models = 'second\nfirst,third'
+    expect(vm.form.canvas_video_families[0].family).toBe('seedance-2.0-fast')
+    expect(vm.form.canvas_video_families[0].sales_pricing.tiers).toHaveLength(3)
     vm.form.canvas_video_families[0].economy_max_usd = 3.5
-    const draft = { ...family, source_models: ['second', 'first', 'third'], economy_max_usd: 3.5 }
-    const payload = expect.objectContaining({ features_config: expect.objectContaining({ other: 42, canvas_video: { families: [draft] } }) })
+    const draft = { family: family.family, economy_max_usd: 3.5, billing_mode: 'video', sales_pricing: expect.any(Object) }
+    const payload = expect.objectContaining({ features_config: expect.objectContaining({ other: 42, canvas_video: { families: [expect.objectContaining(draft)] } }), model_pricing: [] })
     const result = { strategies: [{ id: 'seedance-2.0-fast-balanced', candidates: [] }] }
     previewExclusiveMedia.mockResolvedValue(result)
     await vm.previewMedia()

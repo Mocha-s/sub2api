@@ -39,6 +39,16 @@ func IsCanvasVideoStrategyID(s string) bool {
 	return false
 }
 
+func normalizeCanvasVideoTier(value string) string {
+	switch tier := NormalizeVideoResolutionTier(value); tier {
+	case "480p", "720p", "768p", "1080p", "4k":
+		return tier
+	case "480", "720", "1080":
+		return tier + "p"
+	}
+	return ""
+}
+
 var errCanvasRequest = infraerrors.BadRequest("INVALID_CANVAS_VIDEO_REQUEST", "Invalid canvas video request")
 
 type canvasVideoRequest struct {
@@ -71,10 +81,8 @@ func parseCanvasVideoRequest(body []byte, create bool) (*canvasVideoRequest, err
 	if json.Unmarshal(in["model"], &model) != nil || !IsCanvasVideoStrategyID(model) || model != strings.ToLower(strings.TrimSpace(model)) || json.Unmarshal(in["prompt"], &prompt) != nil || strings.TrimSpace(prompt) == "" || json.Unmarshal(in["resolution"], &res) != nil {
 		return nil, errCanvasRequest
 	}
-	res = strings.ToLower(strings.TrimSpace(res))
-	switch res {
-	case "480p", "720p", "768p", "1080p", "4k":
-	default:
+	res = normalizeCanvasVideoTier(res)
+	if res == "" {
 		return nil, errCanvasRequest
 	}
 	d, ok := in["duration"]

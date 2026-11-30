@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -32,7 +33,7 @@ func (s *CanvasVideoService) Estimate(ctx context.Context, scope CanvasVideoScop
 	if p == nil || p.SalesGroupID != scope.SalesGroupID || p.SalesChannelID != scope.ChannelID || len(p.Candidates) == 0 {
 		return nil, ErrCanvasVideoNotFound
 	}
-	q := &CanvasVideoQuote{ID: "cq_" + uuid.NewString(), Scope: scope, Model: r.model, Family: p.Strategy.Family, Strategy: string(p.Strategy.Mode), Fingerprint: r.hash, Price: p.PriceUSD, Candidates: p.Candidates, Policy: p.Policy, SourceGroupID: p.SourceGroupID, SourceChannelID: p.SourceChannelID, ExpiresAt: time.Now().UTC().Add(5 * time.Minute)}
+	q := &CanvasVideoQuote{ID: "cq_" + uuid.NewString(), Scope: scope, Model: r.model, Family: p.Strategy.Family, Strategy: string(p.Strategy.Mode), Fingerprint: canvasPlanFingerprint(r.hash, p), Price: p.SalesPriceUSD, SalesUnitPriceUSD: p.SalesUnitPriceUSD, SalesPriceUSD: p.SalesPriceUSD, SalesBillingMode: p.SalesBillingMode, SalesTierLabel: p.SalesTierLabel, SalesReference: p.SalesReference, Candidates: p.Candidates, Policy: p.Policy, SourceGroupID: p.SourceGroupID, SourceChannelID: p.SourceChannelID, ExpiresAt: time.Now().UTC().Add(5 * time.Minute)}
 	if err = s.store.SaveQuote(ctx, q); err != nil {
 		return nil, err
 	}
@@ -54,7 +55,27 @@ func (s *CanvasVideoService) submit(ctx context.Context, scope CanvasVideoScope,
 	if err != nil {
 		return nil, err
 	}
-	return lookup(ctx, scope, r.quoteID, idem, r.hash)
+	q, err := s.store.GetQuote(ctx, scope, r.quoteID)
+	if err != nil {
+		return nil, err
+	}
+	return lookup(ctx, scope, r.quoteID, idem, canvasQuoteFingerprint(r.hash, q))
+}
+
+func canvasPlanFingerprint(requestHash string, p *CanvasVideoPlan) string {
+	if p == nil || len(p.Candidates) == 0 || p.Candidates[0].Sale == nil || p.Candidates[0].Sale.UnitPriceUSD == nil {
+		return requestHash
+	}
+	sale := p.Candidates[0].Sale
+	return fmt.Sprintf("%s:%s:%s:%s:%t:%d:%s:%g:%g", requestHash, p.Strategy.Family, p.Strategy.Mode, sale.BillingMode, sale.ReferenceVideo, sale.Seconds, sale.Resolution, *sale.UnitPriceUSD, p.SalesPriceUSD)
+}
+
+func canvasQuoteFingerprint(requestHash string, q *CanvasVideoQuote) string {
+	if q == nil || len(q.Candidates) == 0 || q.Candidates[0].Sale == nil {
+		return requestHash
+	}
+	sale := q.Candidates[0].Sale
+	return fmt.Sprintf("%s:%s:%s:%s:%t:%d:%s:%g:%g", requestHash, q.Family, q.Strategy, sale.BillingMode, sale.ReferenceVideo, sale.Seconds, sale.Resolution, *sale.UnitPriceUSD, q.Price)
 }
 func (s *CanvasVideoService) Get(ctx context.Context, scope CanvasVideoScope, id string) (*CanvasVideoJob, error) {
 	return s.store.GetJob(ctx, scope, id)

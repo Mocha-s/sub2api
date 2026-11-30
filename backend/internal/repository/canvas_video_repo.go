@@ -50,13 +50,35 @@ func (r *canvasVideoRepository) SaveQuote(ctx context.Context, q *service.Canvas
 		return service.ErrCanvasVideoUnavailable
 	}
 	price, err := service.NormalizeVideoTaskSettlementAmount(q.Price)
-	if err != nil || price <= 0 || price != q.Price {
+	if err != nil || price != q.Price {
+		return service.ErrCanvasVideoUnavailable
+	}
+	var sale *service.CanvasVideoSale
+	if len(q.Candidates) > 0 {
+		sale = q.Candidates[0].Sale
+	}
+	if sale == nil && price == 0 {
 		return service.ErrCanvasVideoUnavailable
 	}
 	for _, c := range q.Candidates {
+		if (sale == nil) != (c.Sale == nil) {
+			return service.ErrCanvasVideoUnavailable
+		}
+		if c.Sale != nil {
+			order, err := c.Sale.OrderPrice()
+			if err != nil || order != price {
+				return service.ErrCanvasVideoUnavailable
+			}
+			if sale.BillingMode != c.Sale.BillingMode || sale.Resolution != c.Sale.Resolution || sale.Seconds != c.Sale.Seconds || sale.ReferenceVideo != c.Sale.ReferenceVideo || sale.UnitPriceUSD == nil || c.Sale.UnitPriceUSD == nil || *sale.UnitPriceUSD != *c.Sale.UnitPriceUSD {
+				return service.ErrCanvasVideoUnavailable
+			}
+		}
 		if c.AccountID <= 0 || c.Platform != service.PlatformOpenAI || c.Adapter == "" || c.UpstreamModel == "" || c.MappedModel == "" || c.SourceModel == "" || !json.Valid(c.Payload) || !service.ValidVideoTaskQuote(&c.Quote) {
 			return service.ErrCanvasVideoUnavailable
 		}
+	}
+	if price == 0 && sale == nil {
+		return service.ErrCanvasVideoUnavailable
 	}
 	candidates, err := json.Marshal(q.Candidates)
 	if err != nil {
@@ -158,6 +180,13 @@ func canvasQuote(ctx context.Context, db dbExec, scope service.CanvasVideoScope,
 	}
 	q.Policy = policy
 	err = json.Unmarshal(candidates, &q.Candidates)
+	if err == nil && len(q.Candidates) > 0 && q.Candidates[0].Sale != nil && q.Candidates[0].Sale.UnitPriceUSD != nil {
+		q.SalesUnitPriceUSD = *q.Candidates[0].Sale.UnitPriceUSD
+		q.SalesBillingMode = q.Candidates[0].Sale.BillingMode
+		q.SalesTierLabel = q.Candidates[0].Sale.Resolution
+		q.SalesReference = q.Candidates[0].Sale.ReferenceVideo
+		q.SalesPriceUSD = q.Price
+	}
 	return q, live, err
 }
 
@@ -237,6 +266,9 @@ func (r *canvasVideoRepository) CreateJob(ctx context.Context, scope service.Can
 		}
 		if !live {
 			return nil, service.ErrCanvasVideoQuoteExpired
+		}
+		if err := service.ValidateCanvasVideoQuotePolicy(q.Policy); err != nil {
+			return nil, err
 		}
 		task, err := canvasAdmission(ctx, tx, q)
 		if err != nil {

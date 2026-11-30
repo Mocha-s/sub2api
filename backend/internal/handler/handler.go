@@ -43,34 +43,35 @@ type AdminHandlers struct {
 	Affiliate              *admin.AffiliateHandler
 	Compliance             *admin.ComplianceHandler
 	AuditLog               *admin.AuditLogHandler
-	VideoTaskSettlement     *admin.VideoTaskSettlementHandler
+	VideoTaskSettlement    *admin.VideoTaskSettlementHandler
 }
 
 // Handlers contains all HTTP handlers
 type Handlers struct {
-	Auth             *AuthHandler
-	User             *UserHandler
-	APIKey           *APIKeyHandler
-	Usage            *UsageHandler
-	Redeem           *RedeemHandler
-	Subscription     *SubscriptionHandler
-	Announcement     *AnnouncementHandler
-	ChannelMonitor   *ChannelMonitorUserHandler
-	ChannelMonitorV2 *ChannelMonitorV2Handler
-	Admin            *AdminHandlers
-	Gateway          *GatewayHandler
-	OpenAIGateway    *OpenAIGatewayHandler
-	VideoTask        *VideoTaskHandler
-	Setting          *SettingHandler
-	Totp             *TotpHandler
-	Passkey          *PasskeyHandler
-	Payment          *PaymentHandler
-	PaymentWebhook   *PaymentWebhookHandler
-	AvailableChannel *AvailableChannelHandler
-	ModelPlaza       *ModelPlazaHandler
-	AsyncImage       *AsyncImageHandler
-	BatchImage       *BatchImageHandler
-	TaskLog          *TaskLogHandler
+	Auth                    *AuthHandler
+	User                    *UserHandler
+	APIKey                  *APIKeyHandler
+	Usage                   *UsageHandler
+	Redeem                  *RedeemHandler
+	Subscription            *SubscriptionHandler
+	Announcement            *AnnouncementHandler
+	ChannelMonitor          *ChannelMonitorUserHandler
+	ChannelMonitorV2        *ChannelMonitorV2Handler
+	Admin                   *AdminHandlers
+	Gateway                 *GatewayHandler
+	OpenAIGateway           *OpenAIGatewayHandler
+	VideoTask               *VideoTaskHandler
+	Setting                 *SettingHandler
+	Totp                    *TotpHandler
+	Passkey                 *PasskeyHandler
+	Payment                 *PaymentHandler
+	PaymentWebhook          *PaymentWebhookHandler
+	AvailableChannel        *AvailableChannelHandler
+	ModelPlaza              *ModelPlazaHandler
+	AsyncImage              *AsyncImageHandler
+	BatchImage              *BatchImageHandler
+	TaskLog                 *TaskLogHandler
+	CanvasGroupProvisioning *CanvasGroupProvisioningHandler
 }
 
 // BuildInfo contains build-time information
