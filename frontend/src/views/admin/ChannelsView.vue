@@ -253,6 +253,7 @@
                     <li v-for="row in mediaPreview" :key="row.model">{{ row.model }} · {{ row.unit_price }} USD · {{ t(`admin.channels.billingMode.${row.billing_mode === 'per_request' ? 'perRequest' : row.billing_mode}`) }}</li>
                   </template>
                   <template v-else>
+                    <li class="mb-2 text-xs font-medium text-gray-500 dark:text-dark-300"><span>{{ t('admin.channels.form.canvasBaselinePreview', '基准预览（不是用户最终账单）') }}</span> · {{ t('admin.channels.form.canvasPreviewResolution') }}: {{ previewResolution }}</li>
                     <li v-if="!mediaPreview.strategies.length">{{ t('admin.channels.form.mediaEmpty') }}</li>
                     <li v-for="strategy in mediaPreview.strategies" :key="strategy.id" class="mb-2">
                       <strong>{{ strategy.id }}</strong>
@@ -481,8 +482,8 @@
               </div>
             </div>
 
-            <!-- Model Pricing -->
-            <div>
+            <!-- Model Pricing (legacy path only; Canvas uses the sales matrix above) -->
+            <div v-if="!canvasMode">
               <div class="mb-1 flex items-center justify-between">
                 <label class="input-label text-xs mb-0">{{ t('admin.channels.form.modelPricing', 'Model Pricing') }}</label>
                 <div class="flex items-center gap-2">
@@ -853,7 +854,13 @@ function addCanvasVideoFamily() {
 }
 
 const canvasVideoConfig = computed(() => ({
-  families: form.canvas_video_families.map(f => ({ ...f, sales_pricing: { tiers: f.sales_pricing.tiers.map(tier => ({ ...tier })) } })),
+  families: form.canvas_video_families.map(f => ({
+    family: f.family,
+    billing_mode: f.billing_mode,
+    balanced_min_success_rate: Number(f.balanced_min_success_rate),
+    economy_max_usd: Number(f.economy_max_usd),
+    sales_pricing: { tiers: f.sales_pricing.tiers.map(tier => ({ ...tier })) },
+  })),
 }))
 
 function validateCanvasVideoForm() {
@@ -869,20 +876,21 @@ function validateCanvasVideoForm() {
 const mediaPreview = ref<Awaited<ReturnType<typeof adminAPI.channels.previewExclusiveMedia>> | null>(null)
 const previewSeconds = ref(5)
 const previewResolution = ref('720p')
+const previewRevision = ref(0)
 const mediaDraft = computed(() => form.source_group_id == null ? null : {
   ...formToAPI(), name: form.name.trim() || 'preview', source_group_id: form.source_group_id,
   ...(form.canvas_video_enabled ? { preview_seconds: previewSeconds.value, preview_resolution: previewResolution.value } : {}),
 })
-watch(mediaDraft, () => { mediaPreview.value = null }, { deep: true })
+watch(mediaDraft, () => { mediaPreview.value = null; previewRevision.value++ }, { deep: true })
 async function previewMedia() {
   const draft = mediaDraft.value
   if (!draft || !validateCanvasVideoForm()) return
   mediaPreview.value = null
   try {
     const result = await adminAPI.channels.previewExclusiveMedia(draft)
-    if (draft === mediaDraft.value) mediaPreview.value = result
+    mediaPreview.value = result
   } catch (err: unknown) {
-    if (draft === mediaDraft.value) appStore.showError(extractApiErrorMessage(err, t('admin.channels.form.mediaPreviewFailed')))
+    appStore.showError(extractApiErrorMessage(err, t('admin.channels.form.mediaPreviewFailed')))
   }
 }
 
