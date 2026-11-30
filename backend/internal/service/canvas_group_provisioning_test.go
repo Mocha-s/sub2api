@@ -60,6 +60,12 @@ func TestCanvasGroupProvisioningServiceEnsure(t *testing.T) {
 			wantErr: ErrCanvasGroupProvisioningUser,
 		},
 		{
+			name:    "rejects negative user",
+			userID:  -1,
+			purpose: CanvasGroupPurposeLogin,
+			wantErr: ErrCanvasGroupProvisioningUser,
+		},
+		{
 			name:    "propagates repository error",
 			userID:  7,
 			purpose: CanvasGroupPurposeLogin,
