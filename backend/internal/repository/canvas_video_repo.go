@@ -50,13 +50,32 @@ func (r *canvasVideoRepository) SaveQuote(ctx context.Context, q *service.Canvas
 		return service.ErrCanvasVideoUnavailable
 	}
 	price, err := service.NormalizeVideoTaskSettlementAmount(q.Price)
-	if err != nil || price <= 0 || price != q.Price {
+	if err != nil || price != q.Price {
 		return service.ErrCanvasVideoUnavailable
 	}
+	var sale *service.CanvasVideoSale
+	if len(q.Candidates) > 0 {
+		sale = q.Candidates[0].Sale
+	}
 	for _, c := range q.Candidates {
+		if (sale == nil) != (c.Sale == nil) {
+			return service.ErrCanvasVideoUnavailable
+		}
+		if c.Sale != nil {
+			order, err := c.Sale.OrderPrice()
+			if err != nil || order != price {
+				return service.ErrCanvasVideoUnavailable
+			}
+			if sale.BillingMode != c.Sale.BillingMode || sale.Resolution != c.Sale.Resolution || sale.Seconds != c.Sale.Seconds || sale.ReferenceVideo != c.Sale.ReferenceVideo || sale.UnitPriceUSD == nil || c.Sale.UnitPriceUSD == nil || *sale.UnitPriceUSD != *c.Sale.UnitPriceUSD {
+				return service.ErrCanvasVideoUnavailable
+			}
+		}
 		if c.AccountID <= 0 || c.Platform != service.PlatformOpenAI || c.Adapter == "" || c.UpstreamModel == "" || c.MappedModel == "" || c.SourceModel == "" || !json.Valid(c.Payload) || !service.ValidVideoTaskQuote(&c.Quote) {
 			return service.ErrCanvasVideoUnavailable
 		}
+	}
+	if price == 0 && sale == nil {
+		return service.ErrCanvasVideoUnavailable
 	}
 	candidates, err := json.Marshal(q.Candidates)
 	if err != nil {

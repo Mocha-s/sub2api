@@ -163,7 +163,7 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	body := `{"model":"seedance-2.0-reliable","prompt":"harbor","resolution":"720p","seconds":5,"fallback_enabled":true}`
 	request(ordinary, "POST", "/v1/videos/estimate", body, 404)
 	estimate := request(owner, "POST", "/v1/videos/estimate", body, 200)
-	require.Equal(t, 2., gjson.Get(estimate, "actual_cost_usd").Float())
+	require.Equal(t, 5., gjson.Get(estimate, "actual_cost_usd").Float())
 	quote := gjson.Get(estimate, "quote_id").String()
 	require.NotEmpty(t, quote)
 	order := strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"quote_id":%q}`, quote)

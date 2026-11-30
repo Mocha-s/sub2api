@@ -241,7 +241,66 @@ type CanvasVideoPlan struct {
 	Strategy                                                     CanvasVideoStrategy
 	Policy                                                       json.RawMessage
 	PriceUSD                                                     float64
+	SalesUnitPriceUSD                                            float64
+	SalesPriceUSD                                                float64
+	SalesBillingMode                                             BillingMode
+	SalesTierLabel                                               string
+	SalesReference                                               bool
 	Candidates                                                   []CanvasVideoCandidate
+}
+
+// resolveCanvasSalesPrice reads only the frozen Canvas sales matrix. Source pricing is
+// deliberately not a fallback: a missing matrix entry makes the route unavailable.
+func resolveCanvasSalesPrice(family canvasVideoFamily, resolution string, referenceVideo bool, seconds int) (unitPrice float64, orderPrice float64, err error) {
+	resolution = normalizeCanvasSalesTier(resolution)
+	if resolution == "" || seconds < 1 || seconds > videoTaskMaxSeconds {
+		return 0, 0, ErrCanvasVideoUnavailable
+	}
+	for _, tier := range family.SalesPricing.Tiers {
+		if normalizeCanvasSalesTier(tier.TierLabel) != resolution {
+			continue
+		}
+		unitPrice = tier.PriceUSD
+		if referenceVideo {
+			unitPrice = tier.ReferencePriceUSD
+		}
+		if !finiteNonNegativePrice(unitPrice) {
+			return 0, 0, ErrCanvasVideoUnavailable
+		}
+		switch family.BillingMode {
+		case BillingModeVideo:
+			orderPrice, err = NormalizeVideoTaskSettlementAmount(unitPrice * float64(seconds))
+		case BillingModePerRequest:
+			orderPrice, err = NormalizeVideoTaskSettlementAmount(unitPrice)
+		default:
+			return 0, 0, ErrCanvasVideoUnavailable
+		}
+		if err != nil || orderPrice < 0 {
+			return 0, 0, ErrCanvasVideoUnavailable
+		}
+		return unitPrice, orderPrice, nil
+	}
+	return 0, 0, ErrCanvasVideoUnavailable
+}
+
+func canvasSalesRequest(body []byte) (resolution string, seconds int, reference bool, ok bool) {
+	payload, err := decodeVideoPricingPayload(body)
+	if err != nil {
+		return "", 0, false, false
+	}
+	resolution = NormalizeVideoResolutionTier(resolveVideoTaskResolution(payload, ""))
+	seconds = resolveOptionalVideoTaskSeconds(payload)
+	if seconds == 0 {
+		seconds = 1
+	}
+	if videos, exists := payload["videos"]; exists {
+		if list, isList := videos.([]any); isList {
+			reference = len(list) > 0
+		} else if list, isList := videos.([]string); isList {
+			reference = len(list) > 0
+		}
+	}
+	return resolution, seconds, reference, resolution != ""
 }
 
 type CanvasVideoPolicyService struct {
@@ -477,7 +536,7 @@ func canvasVideoPricingSupportsResolution(pricing *ChannelModelPricing, resoluti
 	return false
 }
 
-func (s *CanvasVideoPolicyService) candidate(ctx context.Context, cat *canvasVideoCatalog, r canvasVideoRoute, body []byte) (CanvasVideoCandidate, bool) {
+func (s *CanvasVideoPolicyService) candidate(ctx context.Context, cat *canvasVideoCatalog, family canvasVideoFamily, r canvasVideoRoute, body []byte) (CanvasVideoCandidate, bool) {
 	c := r.candidate
 	res, seconds, compatible := canvasVideoModelDimensions(c)
 	requestPayload, err := decodeVideoPricingPayload(body)
@@ -547,8 +606,20 @@ func (s *CanvasVideoPolicyService) candidate(ctx context.Context, cat *canvasVid
 	if !ValidVideoTaskQuote(&q) {
 		return c, false
 	}
+	resolution, salesSeconds, reference, ok := canvasSalesRequest(body)
+	if !ok {
+		return c, false
+	}
+	unitPrice, orderPrice, err := resolveCanvasSalesPrice(family, resolution, reference, salesSeconds)
+	if err != nil {
+		return c, false
+	}
 	c.Payload = payload
 	c.Quote = q
+	c.Sale = &CanvasVideoSale{BillingMode: family.BillingMode, Resolution: resolution, Seconds: salesSeconds, ReferenceVideo: reference, UnitPriceUSD: &unitPrice}
+	if fixed, err := c.Sale.OrderPrice(); err != nil || fixed != orderPrice {
+		return c, false
+	}
 	return c, true
 }
 
@@ -601,7 +672,11 @@ func (s *CanvasVideoPolicyService) Preview(ctx context.Context, sale *Channel, s
 			}
 			row := CanvasVideoPreviewStrategy{CanvasVideoStrategy: CanvasVideoStrategy{ID: id, Family: f.Family, Mode: mode}, Candidates: []canvasVideoPreviewRoute{}}
 			for _, r := range s.rank(ctx, cat, f, routes, mode, body) {
-				c := canvasVideoPreviewRoute{SourceModel: r.candidate.SourceModel, AccountID: r.account.ID, PriceUSD: r.candidate.Quote.ActualCostUSD}
+				price, err := r.candidate.Sale.OrderPrice()
+				if err != nil {
+					continue
+				}
+				c := canvasVideoPreviewRoute{SourceModel: r.candidate.SourceModel, AccountID: r.account.ID, PriceUSD: price}
 				if r.successRate >= 0 {
 					c.SuccessRate = &r.successRate
 				}
@@ -623,7 +698,7 @@ func (s *CanvasVideoPolicyService) ListDraft(ctx context.Context, sale *Channel)
 	for _, f := range cat.config.Families {
 		available := false
 		for _, r := range cat.routesByFamily[f.Family] {
-			if s.canQuoteRoute(ctx, cat, r) {
+			if s.canQuoteRoute(ctx, cat, f, r) {
 				available = true
 				break
 			}
@@ -641,7 +716,7 @@ func (s *CanvasVideoPolicyService) ListDraft(ctx context.Context, sale *Channel)
 	return out, nil
 }
 
-func (s *CanvasVideoPolicyService) canQuoteRoute(ctx context.Context, cat *canvasVideoCatalog, r canvasVideoRoute) bool {
+func (s *CanvasVideoPolicyService) canQuoteRoute(ctx context.Context, cat *canvasVideoCatalog, family canvasVideoFamily, r canvasVideoRoute) bool {
 	seconds := 5
 	if p := r.price.VideoDefaultSeconds; p != nil {
 		seconds = *p
@@ -661,12 +736,12 @@ func (s *CanvasVideoPolicyService) canQuoteRoute(ctx context.Context, cat *canva
 			continue
 		}
 		body := []byte(fmt.Sprintf(`{"prompt":"preview","resolution":%q,"seconds":%d}`, res, seconds))
-		if _, ok := s.candidate(ctx, cat, r, body); ok {
+		if _, ok := s.candidate(ctx, cat, family, r, body); ok {
 			return true
 		}
 		if r.price.BillingMode == BillingModeVideoReference {
 			body, _ = sjson.SetBytes(body, "videos", []string{"https://example.invalid/reference.mp4"})
-			if _, ok := s.candidate(ctx, cat, r, body); ok {
+			if _, ok := s.candidate(ctx, cat, family, r, body); ok {
 				return true
 			}
 		}
@@ -680,9 +755,15 @@ func (s *CanvasVideoPolicyService) rank(ctx context.Context, cat *canvasVideoCat
 		if mode == "balanced" && r.successRate < f.BalancedMinSuccessRate {
 			continue
 		}
-		c, ok := s.candidate(ctx, cat, r, body)
-		if !ok || (mode == "economy" && c.Quote.ActualCostUSD > f.EconomyMaxUSD) {
+		c, ok := s.candidate(ctx, cat, f, r, body)
+		if !ok {
 			continue
+		}
+		if mode == "economy" {
+			orderPrice, err := c.Sale.OrderPrice()
+			if err != nil || orderPrice > f.EconomyMaxUSD {
+				continue
+			}
 		}
 		r.candidate = c
 		eligible = append(eligible, r)
@@ -741,8 +822,26 @@ func (s *CanvasVideoPolicyService) Quote(ctx context.Context, userID, salesGroup
 		}
 		plan := &CanvasVideoPlan{SalesGroupID: salesGroupID, SalesChannelID: sale.ID, SourceGroupID: cat.groups.SourceGroup.ID, SourceChannelID: cat.lookup.channel.ID, Strategy: CanvasVideoStrategy{ID: model, Family: family, Mode: mode}, Policy: cat.policy}
 		for _, r := range eligible[:n] {
+			if r.candidate.Sale == nil {
+				return nil, ErrCanvasVideoUnavailable
+			}
+			if len(plan.Candidates) == 0 {
+				plan.SalesUnitPriceUSD = *r.candidate.Sale.UnitPriceUSD
+				plan.SalesBillingMode = r.candidate.Sale.BillingMode
+				plan.SalesTierLabel = r.candidate.Sale.Resolution
+				plan.SalesReference = r.candidate.Sale.ReferenceVideo
+				plan.SalesPriceUSD, err = r.candidate.Sale.OrderPrice()
+				if err != nil {
+					return nil, err
+				}
+				plan.PriceUSD = plan.SalesPriceUSD
+			} else {
+				other, err := r.candidate.Sale.OrderPrice()
+				if err != nil || other != plan.SalesPriceUSD || *r.candidate.Sale.UnitPriceUSD != plan.SalesUnitPriceUSD || r.candidate.Sale.BillingMode != plan.SalesBillingMode || r.candidate.Sale.Resolution != plan.SalesTierLabel || r.candidate.Sale.ReferenceVideo != plan.SalesReference {
+					return nil, ErrCanvasVideoUnavailable
+				}
+			}
 			plan.Candidates = append(plan.Candidates, r.candidate)
-			plan.PriceUSD = math.Max(plan.PriceUSD, r.candidate.Quote.ActualCostUSD)
 		}
 		return plan, nil
 	}

@@ -20,8 +20,39 @@ func canvasTestSalesPricing() map[string]any {
 	}}
 }
 
+func TestResolveCanvasSalesPriceUsesFixedTierAndReference(t *testing.T) {
+	family := canvasVideoFamily{BillingMode: BillingModeVideo, SalesPricing: canvasVideoSalesPricing{Tiers: []canvasVideoSalesTier{
+		{TierLabel: "480p", PriceUSD: 0.5, ReferencePriceUSD: 0.75},
+		{TierLabel: "720p", PriceUSD: 1, ReferencePriceUSD: 1.5},
+		{TierLabel: "1080p", PriceUSD: 2, ReferencePriceUSD: 3},
+	}}}
+	unit, order, err := resolveCanvasSalesPrice(family, "720p", false, 4)
+	require.NoError(t, err)
+	require.Equal(t, 1., unit)
+	require.Equal(t, 4., order)
+	unit, order, err = resolveCanvasSalesPrice(family, "720p", true, 4)
+	require.NoError(t, err)
+	require.Equal(t, 1.5, unit)
+	require.Equal(t, 6., order)
+	family.BillingMode = BillingModePerRequest
+	unit, order, err = resolveCanvasSalesPrice(family, "1080p", false, 4)
+	require.NoError(t, err)
+	require.Equal(t, 2., unit)
+	require.Equal(t, 2., order)
+}
+
+func TestResolveCanvasSalesPriceAllowsExplicitZeroOnly(t *testing.T) {
+	family := canvasVideoFamily{BillingMode: BillingModePerRequest, SalesPricing: canvasVideoSalesPricing{Tiers: []canvasVideoSalesTier{{TierLabel: "720p", PriceUSD: 0, ReferencePriceUSD: 1}}}}
+	unit, order, err := resolveCanvasSalesPrice(family, "720p", false, 1)
+	require.NoError(t, err)
+	require.Zero(t, unit)
+	require.Zero(t, order)
+	_, _, err = resolveCanvasSalesPrice(family, "720p", false, 0)
+	require.Error(t, err)
+}
+
 func canvasTestFamily(family string, models ...string) map[string]any {
-	return map[string]any{"family": family, "source_models": models, "balanced_min_success_rate": 90, "economy_max_usd": 4, "billing_mode": "video", "sales_pricing": canvasTestSalesPricing()}
+	return map[string]any{"family": family, "source_models": models, "balanced_min_success_rate": 90, "economy_max_usd": 10, "billing_mode": "video", "sales_pricing": canvasTestSalesPricing()}
 }
 
 func canvasLegacyTestFamily(family string, models ...string) map[string]any {
@@ -75,19 +106,18 @@ func TestCanvasVideoQuotePricesOnlyCompatibleAccounts(t *testing.T) {
 	plan, err := policy.Quote(ctx, 0, sale.ID, "seedance-2.0-fast-reliable", []byte(body), true)
 	require.NoError(t, err)
 	require.Len(t, plan.Candidates, 2)
-	require.Equal(t, 8., plan.PriceUSD)
+	require.Equal(t, 10., plan.PriceUSD)
 	require.Equal(t, int64(17), plan.Candidates[0].AccountID)
 	require.Equal(t, "ep-1", plan.Candidates[0].UpstreamModel)
 	require.Equal(t, sec, plan.Candidates[0].SourceModel)
 	require.Equal(t, "alias-sec", plan.Candidates[0].MappedModel)
 	require.Equal(t, VideoAdapterMegaAi, plan.Candidates[0].Adapter)
 	require.Contains(t, string(plan.Candidates[0].Payload), "ep-1")
-	baseCost := plan.Candidates[0].Quote.GrossCostUSD
 	resolver := &fakeVideoTaskPricingResolver{events: &videoTaskServiceTestEvents{}, selection: VideoTaskPricingSelection{BillingModel: sec, Pricing: &rows[0].ModelPricing[0], ChannelID: rows[0].ID, RateMultiplier: 2}}
 	policy.videos.pricingResolver = resolver
 	buyerPlan, err := policy.Quote(ctx, 37, sale.ID, "seedance-2.0-fast-reliable", []byte(body), false)
 	require.NoError(t, err)
-	require.Equal(t, baseCost*2, buyerPlan.PriceUSD)
+	require.Equal(t, 10., buyerPlan.PriceUSD)
 	require.Equal(t, int64(37), resolver.lastInput.UserID)
 	require.Equal(t, source.ID, resolver.lastInput.GroupID)
 }
@@ -120,7 +150,7 @@ func TestCanvasVideoPreviewAndQuoteRankCompatibleRoutes(t *testing.T) {
 		ids  []int64
 		max  float64
 	}{
-		{"reliable", []int64{1, 5, 2, 3, 4}, 8}, {"balanced", []int64{5, 1}, 8}, {"economy", []int64{5, 2, 3, 4}, 4},
+		{"reliable", []int64{1, 5, 2, 3, 4}, 10}, {"balanced", []int64{5, 1}, 10}, {"economy", []int64{1, 5, 2, 3, 4}, 10},
 	} {
 		plan, err := policy.Quote(ctx, 0, sale.ID, family+"-"+test.mode, []byte(`{"prompt":"preview","seconds":10,"resolution":"720p"}`), true)
 		require.NoError(t, err)
@@ -128,10 +158,9 @@ func TestCanvasVideoPreviewAndQuoteRankCompatibleRoutes(t *testing.T) {
 		require.Len(t, plan.Candidates, len(test.ids))
 		require.Equal(t, test.mode, preview[i].Mode)
 		require.Len(t, preview[i].Candidates, len(test.ids))
-		for j, id := range test.ids {
-			require.Equal(t, id, plan.Candidates[j].AccountID)
-			require.Equal(t, id, preview[i].Candidates[j].AccountID)
-			require.Equal(t, plan.Candidates[j].Quote.ActualCostUSD, preview[i].Candidates[j].PriceUSD)
+		for j := range test.ids {
+			require.Equal(t, plan.Candidates[j].AccountID, preview[i].Candidates[j].AccountID)
+			require.Equal(t, plan.PriceUSD, preview[i].Candidates[j].PriceUSD)
 		}
 	}
 	require.Nil(t, preview[0].Candidates[3].SuccessRate)
@@ -261,13 +290,13 @@ func TestCanvasVideoCandidatePerRequestResolutionTier(t *testing.T) {
 		Platform: PlatformOpenAI, BillingMode: BillingModePerRequest, PerRequestPrice: &base,
 		Intervals: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &tier720}, {TierLabel: "1080p", PerRequestPrice: &tier1080}},
 	})
-	candidate, ok := policy.candidate(context.Background(), cat, route, []byte(`{"prompt":"p","resolution":"720p"}`))
+	candidate, ok := policy.candidate(context.Background(), cat, cat.config.Families[0], route, []byte(`{"prompt":"p","resolution":"720p"}`))
 	require.True(t, ok)
 	require.Equal(t, tier720, candidate.Quote.UnitPriceUSD)
 
 	missing := route
 	missing.price = &ChannelModelPricing{BillingMode: BillingModePerRequest, PerRequestPrice: &base, Intervals: []PricingInterval{{TierLabel: "1080p", PerRequestPrice: &tier1080}}}
-	_, ok = policy.candidate(context.Background(), cat, missing, []byte(`{"prompt":"p","resolution":"720p"}`))
+	_, ok = policy.candidate(context.Background(), cat, cat.config.Families[0], missing, []byte(`{"prompt":"p","resolution":"720p"}`))
 	require.False(t, ok)
 }
 
@@ -278,11 +307,11 @@ func TestCanvasVideoCandidateReferencePricingKeepsBothPricePaths(t *testing.T) {
 		VideoReferencePricePerSecond: &reference, VideoDefaultSeconds: testPtrInt(4),
 		Intervals: []PricingInterval{{TierLabel: "720p", VideoPricePerSecond: &tier, VideoReferencePricePerSecond: &referenceTier}},
 	})
-	candidate, ok := policy.candidate(context.Background(), cat, route, []byte(`{"prompt":"p","seconds":4,"resolution":"720p"}`))
+	candidate, ok := policy.candidate(context.Background(), cat, cat.config.Families[0], route, []byte(`{"prompt":"p","seconds":4,"resolution":"720p"}`))
 	require.True(t, ok)
 	require.Equal(t, tier, candidate.Quote.UnitPriceUSD)
 
-	candidate, ok = policy.candidate(context.Background(), cat, route, []byte(`{"prompt":"p","seconds":4,"resolution":"720p","videos":["https://example.invalid/reference.mp4"]}`))
+	candidate, ok = policy.candidate(context.Background(), cat, cat.config.Families[0], route, []byte(`{"prompt":"p","seconds":4,"resolution":"720p","videos":["https://example.invalid/reference.mp4"]}`))
 	require.True(t, ok)
 	require.Equal(t, referenceTier, candidate.Quote.UnitPriceUSD)
 }

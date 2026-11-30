@@ -33,7 +33,7 @@ type CanvasVideoCandidate struct {
 	Sale                                                                            *CanvasVideoSale `json:",omitempty"`
 }
 
-// CanvasVideoSale 随候选冻结，不覆盖来源报价；缺失单价不能被当作免费。
+// CanvasVideoSale is the frozen user-facing price input, separate from source cost.
 type CanvasVideoSale struct {
 	BillingMode    BillingMode `json:"billing_mode"`
 	Resolution     string      `json:"resolution"`
@@ -48,20 +48,16 @@ func CanvasVideoCapabilityFingerprint(c CanvasVideoCandidate) string {
 }
 
 func (s CanvasVideoSale) OrderPrice() (float64, error) {
-	if s.UnitPriceUSD == nil || s.Seconds < 1 || s.Seconds > videoTaskMaxSeconds {
+	if s.UnitPriceUSD == nil || s.Seconds < 1 || s.Seconds > videoTaskMaxSeconds || !finiteNonNegativePrice(*s.UnitPriceUSD) {
 		return 0, ErrCanvasVideoUnavailable
 	}
-	switch s.Resolution {
-	case "480p", "720p", "768p", "1080p", "4k":
-	default:
+	if NormalizeVideoResolutionTier(s.Resolution) == "" {
 		return 0, ErrCanvasVideoUnavailable
 	}
 	amount := *s.UnitPriceUSD
-	switch s.BillingMode {
-	case BillingModeVideo:
+	if s.BillingMode == BillingModeVideo {
 		amount *= float64(s.Seconds)
-	case BillingModePerRequest:
-	default:
+	} else if s.BillingMode != BillingModePerRequest {
 		return 0, ErrCanvasVideoUnavailable
 	}
 	return NormalizeVideoTaskSettlementAmount(amount)
@@ -73,6 +69,11 @@ type CanvasVideoQuote struct {
 	SourceGroupID, SourceChannelID       int64
 	Family, Model, Strategy, Fingerprint string
 	Price                                float64
+	SalesUnitPriceUSD                    float64
+	SalesPriceUSD                        float64
+	SalesBillingMode                     BillingMode
+	SalesTierLabel                       string
+	SalesReference                       bool
 	Policy                               json.RawMessage
 	Candidates                           []CanvasVideoCandidate
 	ExpiresAt                            time.Time
