@@ -238,6 +238,9 @@ func (r *canvasVideoRepository) CreateJob(ctx context.Context, scope service.Can
 		if !live {
 			return nil, service.ErrCanvasVideoQuoteExpired
 		}
+		if err := service.ValidateCanvasVideoQuotePolicy(q.Policy); err != nil {
+			return nil, err
+		}
 		task, err := canvasAdmission(ctx, tx, q)
 		if err != nil {
 			return nil, err

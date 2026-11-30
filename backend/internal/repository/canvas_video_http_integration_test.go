@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,7 +57,8 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	require.NoError(t, err)
 
 	const family, model = "seedance-2.0", "seedance-2.0-reliable"
-	const primary, backup = "source-primary", "source-backup"
+	const primary, backup = family + "-source-a", family + "-source-b"
+	const salesPricing = `{"tiers":[{"tier_label":"480p","price_usd":0.4,"reference_price_usd":0.4},{"tier_label":"720p","price_usd":0.4,"reference_price_usd":0.4},{"tier_label":"1080p","price_usd":0.4,"reference_price_usd":0.4}]}`
 	var submitted, content [2]atomic.Int32
 	sourceChannel := &service.Channel{Name: source.Name, Status: "active", GroupIDs: []int64{source.ID}, BillingModelSource: service.BillingModelSourceRequested}
 	var winner int64
@@ -106,7 +108,10 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 		sourceChannel.ModelPricing = append(sourceChannel.ModelPricing, service.ChannelModelPricing{Platform: service.PlatformOpenAI, Models: []string{alias}, BillingMode: service.BillingModeVideo, VideoPricePerSecond: &unit, VideoDefaultSeconds: &seconds})
 	}
 	require.NoError(t, channels.Create(ctx, sourceChannel))
-	saleChannel := &service.Channel{Name: sale.Name, Status: "active", GroupIDs: []int64{sale.ID}, SourceGroupID: &source.ID, FeaturesConfig: map[string]any{"canvas_video": map[string]any{"families": []any{map[string]any{"family": family, "source_models": []string{primary, backup}, "balanced_min_success_rate": 90, "economy_max_usd": 3}}}}}
+	saleChannel := &service.Channel{Name: sale.Name, Status: "active", GroupIDs: []int64{sale.ID}, SourceGroupID: &source.ID, FeaturesConfig: map[string]any{"canvas_video": map[string]any{"families": []any{map[string]any{
+		"family": family, "balanced_min_success_rate": 90, "economy_max_usd": 3, "billing_mode": "video",
+		"sales_pricing": json.RawMessage(salesPricing),
+	}}}}}
 	require.NoError(t, channels.Create(ctx, saleChannel))
 	buyer := mustCreateUser(t, client, &service.User{Balance: balance, AllowedGroups: []int64{sale.ID}})
 	owner := mustCreateApiKey(t, client, &service.APIKey{UserID: buyer.ID, GroupID: &sale.ID, Quota: quota})
@@ -162,6 +167,19 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	quote := gjson.Get(estimate, "quote_id").String()
 	require.NotEmpty(t, quote)
 	order := strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"quote_id":%q}`, quote)
+	// Simulate a live, unconsumed quote issued before sales pricing was required.
+	_, err = integrationDB.Exec(`UPDATE canvas_video_quotes SET policy=policy #- '{families,0,sales_pricing}' WHERE id=$1`, quote)
+	require.NoError(t, err)
+	_, err = integrationDB.Exec(`UPDATE channels SET features_config=features_config #- '{canvas_video,families,0,sales_pricing}' WHERE id=$1`, saleChannel.ID)
+	require.NoError(t, err)
+	request(owner, "POST", "/v1/videos/estimate", body, 400)
+	request(owner, "POST", "/v1/videos", order, 400)
+	assertUserMoney(t, buyer.ID, balance, 0)
+	_, err = integrationDB.Exec(`UPDATE channels SET features_config=jsonb_set(features_config, '{canvas_video,families,0,sales_pricing}', $2::jsonb) WHERE id=$1`, saleChannel.ID, salesPricing)
+	require.NoError(t, err)
+	estimate = request(owner, "POST", "/v1/videos/estimate", body, 200)
+	quote = gjson.Get(estimate, "quote_id").String()
+	order = strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"quote_id":%q}`, quote)
 	request(ordinary, "POST", "/v1/videos", order, 404)
 	request(sibling, "POST", "/v1/videos", order, 404)
 	assertUserMoney(t, buyer.ID, balance, 0)
