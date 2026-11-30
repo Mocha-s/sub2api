@@ -33,10 +33,11 @@ func (r *canvasGroupProvisioningRepository) Ensure(ctx context.Context, userID i
 		return nil, err
 	}
 
-	name := canvasProvisionedGroupName(userID, purpose)
 	var groupID int64
 	var groupName string
-	if err := tx.QueryRowContext(ctx, `SELECT id,name FROM groups WHERE name=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE`, name).Scan(&groupID, &groupName); err == sql.ErrNoRows {
+	if err := tx.QueryRowContext(ctx, `SELECT p.group_id,g.name FROM canvas_group_provisionings p JOIN groups g ON g.id=p.group_id WHERE p.user_id=$1 AND p.purpose=$2 AND g.status='active' AND g.deleted_at IS NULL FOR UPDATE`, userID, purpose).Scan(&groupID, &groupName); err == sql.ErrNoRows {
+		name := canvasProvisionedGroupName(userID, purpose)
+
 		err = tx.QueryRowContext(ctx, `INSERT INTO groups (name,description,platform,rate_multiplier,is_exclusive,status,subscription_type,allow_video_generation) VALUES ($1,$2,'openai',1,true,'active','standard',true) ON CONFLICT DO NOTHING RETURNING id,name`, name, "Canvas user provisioning group").Scan(&groupID, &groupName)
 		if err == sql.ErrNoRows {
 			if err = tx.QueryRowContext(ctx, `SELECT id,name FROM groups WHERE name=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE`, name).Scan(&groupID, &groupName); err != nil {
@@ -48,6 +49,9 @@ func (r *canvasGroupProvisioningRepository) Ensure(ctx context.Context, userID i
 			return nil, err
 		}
 	} else if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO canvas_group_provisionings(user_id,purpose,group_id) VALUES($1,$2,$3) ON CONFLICT(user_id,purpose) DO UPDATE SET group_id=EXCLUDED.group_id,updated_at=NOW()`, userID, purpose, groupID); err != nil {
 		return nil, err
 	}
 
