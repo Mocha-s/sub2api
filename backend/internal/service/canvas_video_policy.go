@@ -222,6 +222,14 @@ func ValidateCanvasVideoQuotePolicy(raw json.RawMessage) error {
 	return err
 }
 
+func finiteNonNegativePrice(v float64) bool {
+	return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func normalizeCanvasSalesTier(value string) string {
+	return normalizeCanvasVideoTier(value)
+}
+
 func CanvasVideoConfiguredStrategies(ch *Channel) ([]CanvasVideoStrategy, error) {
 	cfg, _, err := readCanvasVideoConfig(ch)
 	if cfg == nil {

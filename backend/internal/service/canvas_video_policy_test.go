@@ -445,9 +445,9 @@ func TestCanvasVideoRequestMatchesModelSizeAliases(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			route := generic
 			route.candidate.UpstreamModel = name
-			_, ok := policy.candidate(t.Context(), cat, route, []byte(`{"prompt":"p","seconds":4,"resolution":"720p"}`))
+			_, ok := policy.candidate(t.Context(), cat, cat.config.Families[0], route, []byte(`{"prompt":"p","seconds":4,"resolution":"720p"}`))
 			require.Equal(t, name == "upstream-999x999", ok)
-			_, ok = policy.candidate(t.Context(), cat, route, []byte(`{"prompt":"p","seconds":4,"resolution":"1080p"}`))
+			_, ok = policy.candidate(t.Context(), cat, cat.config.Families[0], route, []byte(`{"prompt":"p","seconds":4,"resolution":"1080p"}`))
 			require.True(t, ok)
 		})
 	}

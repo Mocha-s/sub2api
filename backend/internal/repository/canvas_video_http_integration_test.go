@@ -58,7 +58,7 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 
 	const family, model = "seedance-2.0", "seedance-2.0-reliable"
 	const primary, backup = family + "-source-a", family + "-source-b"
-	const salesPricing = `{"tiers":[{"tier_label":"480p","price_usd":0.4,"reference_price_usd":0.4},{"tier_label":"720p","price_usd":0.4,"reference_price_usd":0.4},{"tier_label":"1080p","price_usd":0.4,"reference_price_usd":0.4}]}`
+	const salesPricing = `{"tiers":[{"tier_label":"480p","price_usd":1,"reference_price_usd":1},{"tier_label":"720p","price_usd":1,"reference_price_usd":1},{"tier_label":"1080p","price_usd":1,"reference_price_usd":1}]}`
 	var submitted, content [2]atomic.Int32
 	sourceChannel := &service.Channel{Name: source.Name, Status: "active", GroupIDs: []int64{source.ID}, BillingModelSource: service.BillingModelSourceRequested}
 	var winner int64
@@ -183,24 +183,34 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	request(ordinary, "POST", "/v1/videos", order, 404)
 	request(sibling, "POST", "/v1/videos", order, 404)
 	assertUserMoney(t, buyer.ID, balance, 0)
+	if balance < 5 {
+		request(owner, "POST", "/v1/videos", order, 400)
+		assertUserMoney(t, buyer.ID, balance, 0)
+		return
+	}
+	if quota < 5 {
+		request(owner, "POST", "/v1/videos", order, 429)
+		assertUserMoney(t, buyer.ID, balance, 0)
+		return
+	}
 	job := request(owner, "POST", "/v1/videos", order, 202)
 	id := gjson.Get(job, "id").String()
 	require.True(t, strings.HasPrefix(id, "task_canvas_"), job)
 	replay := request(owner, "POST", "/v1/videos", order, 202)
 	require.Equal(t, id, gjson.Get(replay, "id").String())
 	request(owner, "POST", "/v1/videos", strings.Replace(order, "harbor", "forest", 1), 409)
-	assertUserMoney(t, buyer.ID, balance-2, 2)
+	assertUserMoney(t, buyer.ID, balance-5, 5)
 	require.Zero(t, submitted[0].Load())
 	require.Zero(t, submitted[1].Load())
 	require.NoError(t, worker.RunOnce(ctx))
 	require.EqualValues(t, 1, submitted[0].Load())
 	require.Zero(t, submitted[1].Load())
-	assertUserMoney(t, buyer.ID, balance-2, 2)
+	assertUserMoney(t, buyer.ID, balance-5, 5)
 	require.NoError(t, worker.RunOnce(ctx))
 	require.NoError(t, worker.RunOnce(ctx))
 	require.EqualValues(t, 1, submitted[0].Load())
 	require.EqualValues(t, 1, submitted[1].Load())
-	assertUserMoney(t, buyer.ID, balance-2, 0)
+	assertUserMoney(t, buyer.ID, balance-5, 0)
 	var billed int
 	var reqID, billedModel string
 	var accountID, keyID, groupID, channelID int64
@@ -211,7 +221,7 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	require.Equal(t, service.VideoTaskChargeRequestID(id), reqID)
 	require.Equal(t, model, billedModel)
 	require.Equal(t, []int64{winner, owner.ID, sale.ID, saleChannel.ID}, []int64{accountID, keyID, groupID, channelID})
-	require.Equal(t, []float64{2, .75, 2}, []float64{charge, sourceCost, quotaUsed})
+	require.Equal(t, []float64{5, .75, 5}, []float64{charge, sourceCost, quotaUsed})
 	path := "/v1/videos/" + id
 	for _, key := range []*service.APIKey{sibling, ordinary} {
 		request(key, "GET", path, "", 404)
