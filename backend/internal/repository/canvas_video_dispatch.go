@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -20,6 +21,35 @@ type canvasAttempt struct {
 	policy  json.RawMessage
 	state   string
 	expired bool
+}
+
+func canvasRouteForFrozenPolicy(ctx context.Context, tx *sql.Tx, q *service.CanvasVideoQuote) (bool, error) {
+	var sub bool
+	var current json.RawMessage
+	const shape = `CASE WHEN jsonb_typeof(%s->'families')='array' THEN jsonb_set(%s,'{families}',COALESCE((SELECT jsonb_agg(item-'sales_pricing' ORDER BY ord) FROM jsonb_array_elements(%s->'families') WITH ORDINALITY AS v(item,ord)),'[]'::jsonb),true) ELSE %s END`
+	frozen := fmt.Sprintf(shape, "$5::jsonb", "$5::jsonb", "$5::jsonb", "$5::jsonb")
+	live := fmt.Sprintf(shape, "c.features_config->'canvas_video'", "c.features_config->'canvas_video'", "c.features_config->'canvas_video'", "c.features_config->'canvas_video'")
+	err := tx.QueryRowContext(ctx, `SELECT sale.subscription_type='subscription',c.features_config->'canvas_video' FROM groups sale
+	JOIN channel_groups cg ON cg.group_id=sale.id JOIN channels c ON c.id=cg.channel_id
+	JOIN groups src ON src.id=c.source_group_id JOIN channel_groups sg ON sg.group_id=src.id JOIN channels sc ON sc.id=sg.channel_id
+	WHERE sale.id=$1 AND c.id=$2 AND src.id=$3 AND sc.id=$4 AND (`+frozen+`=`+live+` OR c.features_config->'canvas_video'=$5::jsonb)
+	AND sale.status='active' AND src.status='active' AND sale.deleted_at IS NULL AND src.deleted_at IS NULL
+	AND sale.is_exclusive AND NOT src.is_exclusive AND sale.allow_video_generation AND src.allow_video_generation
+	AND c.status='active' AND sc.status='active' AND sc.source_group_id IS NULL AND src.platform='openai'
+	AND (SELECT count(*) FROM channel_groups WHERE channel_id=c.id)=1
+	AND (sale.platform=src.platform OR (sale.platform='composite'
+	AND (SELECT count(*) FROM composite_group_targets WHERE composite_group_id=sale.id AND enabled AND deleted_at IS NULL)=1
+	AND EXISTS (SELECT 1 FROM composite_group_targets WHERE composite_group_id=sale.id AND target_group_id=src.id AND enabled AND deleted_at IS NULL)
+	AND NOT EXISTS (SELECT 1 FROM composite_model_routes WHERE group_id=sale.id AND enabled AND deleted_at IS NULL AND (target_platform<>src.platform OR (target_group_id IS NOT NULL AND target_group_id<>src.id) OR (upstream_model<>'' AND upstream_model<>public_model)))))
+	FOR SHARE OF sale,cg,c,src,sg,sc`, q.Scope.SalesGroupID, q.Scope.ChannelID, q.SourceGroupID, q.SourceChannelID, []byte(q.Policy)).Scan(&sub, &current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, service.ErrCanvasVideoUnavailable
+	}
+	if err != nil {
+		return false, err
+	}
+	q.Policy = current
+	return canvasRoute(ctx, tx, q)
 }
 
 func scanCanvasAttempt(row *sql.Row) (*canvasAttempt, error) {
@@ -80,7 +110,7 @@ func (r *canvasVideoRepository) Claim(ctx context.Context, token string, ttl tim
 		switch a.state {
 		case "":
 			q := service.CanvasVideoQuote{Scope: a.Scope, SourceGroupID: a.SourceGroupID, SourceChannelID: a.SourceChannelID, Policy: a.policy}
-			if _, err = canvasRoute(ctx, tx, &q); errors.Is(err, service.ErrCanvasVideoUnavailable) {
+			if _, err = canvasRouteForFrozenPolicy(ctx, tx, &q); errors.Is(err, service.ErrCanvasVideoUnavailable) {
 				return nil, finishCanvasJob(ctx, tx, a, false, nil)
 			} else if err != nil {
 				return nil, err

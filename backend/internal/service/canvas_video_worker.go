@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -111,6 +112,45 @@ func canvasFrozenTask(c *CanvasVideoClaim) *VideoTask {
 	m[VideoAdapterMetadataKey] = c.Candidate.Adapter
 	return &VideoTask{PublicTaskID: c.JobID, ProviderTaskID: c.ProviderID, AccountID: c.Candidate.AccountID, Model: c.Candidate.UpstreamModel, Metadata: m}
 }
+
+// validateFrozenCanvasCandidate only rejects facts that are present in the frozen quote.
+// Historical quotes may not have the newer effective fields, so they keep their stored payload.
+func validateFrozenCanvasCandidate(_ context.Context, claim CanvasVideoClaim, _ *Account) error {
+	candidate := claim.Candidate
+	payload := candidate.Payload
+	if len(payload) == 0 || !json.Valid(payload) || candidate.UpstreamModel == "" {
+		return ErrCanvasVideoUnavailable
+	}
+	request := map[string]any{}
+	decoder := json.NewDecoder(strings.NewReader(string(payload)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&request); err != nil || request == nil {
+		return ErrCanvasVideoUnavailable
+	}
+	modelResolution, modelSeconds, compatible := canvasVideoModelDimensions(candidate)
+	if !compatible {
+		return ErrCanvasVideoUnavailable
+	}
+	requestResolution := resolveVideoTaskResolution(request, candidate.SourceModel)
+	if modelResolution != "" && modelResolution != requestResolution {
+		return ErrCanvasVideoUnavailable
+	}
+	if effective := candidate.Quote.Effective.Resolution; effective != "" && NormalizeVideoResolutionTier(effective) != requestResolution {
+		return ErrCanvasVideoUnavailable
+	}
+	requestSeconds := resolveOptionalVideoTaskSeconds(request)
+	if modelSeconds != 0 && requestSeconds != modelSeconds {
+		return ErrCanvasVideoUnavailable
+	}
+	if effective := candidate.Quote.Effective.Seconds; effective > 0 && requestSeconds != effective {
+		return ErrCanvasVideoUnavailable
+	}
+	if gjson.GetBytes(payload, "seed").Exists() && candidate.Adapter != VideoAdapterMegaAi {
+		return ErrCanvasVideoUnavailable
+	}
+	return nil
+}
+
 func (w *CanvasVideoWorker) frozenAccount(ctx context.Context, c *CanvasVideoClaim, submit bool) (*Account, error) {
 	a, err := w.accounts.GetByID(ctx, c.Candidate.AccountID)
 	if err != nil {
@@ -141,6 +181,11 @@ func (w *CanvasVideoWorker) execute(ctx context.Context, c *CanvasVideoClaim) Ca
 			return CanvasVideoOutcome{State: "failed", ErrorCode: "account_unavailable"}
 		}
 		return retry
+	}
+	if submit {
+		if err := validateFrozenCanvasCandidate(ctx, *c, a); err != nil {
+			return CanvasVideoOutcome{State: "failed", ErrorCode: "candidate_unavailable"}
+		}
 	}
 	ctx = withVideoTaskEndpoint(WithHTTPUpstreamRedirectsDisabled(ctx), VideoTaskEndpointVideoGenerations)
 	if !submit {
