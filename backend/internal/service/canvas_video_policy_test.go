@@ -14,6 +14,31 @@ func canvasTestFamily(family string, models ...string) map[string]any {
 	return map[string]any{"family": family, "source_models": models, "balanced_min_success_rate": 90, "economy_max_usd": 4}
 }
 
+func canvasVideoCandidateFixture(t *testing.T, pricing ChannelModelPricing) (*CanvasVideoPolicyService, *canvasVideoCatalog, canvasVideoRoute) {
+	t.Helper()
+	ctx := context.Background()
+	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	rows, _ := cs.repo.ListAll(ctx)
+	const family = "seedance-2.0-fast"
+	const model = family + "-generic"
+	pricing.Models = []string{model}
+	rows[0].ModelPricing = []ChannelModelPricing{pricing}
+	rows[1].ModelPricing = nil
+	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily(family, model)}}}
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{source.ID: {{
+		ID: 1, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{VideoAdapterMetadataKey: VideoAdapterMegaAi, "api_key": "test-only", "base_url": "https://video.example", "model_mapping": map[string]any{model: "upstream-generic"}},
+	}}}}
+	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
+	saleChannel, err := cs.exclusiveSalesChannel(ctx, sale.ID)
+	require.NoError(t, err)
+	cat, err := policy.catalog(ctx, saleChannel)
+	require.NoError(t, err)
+	routes := policy.routes(cat, cat.config.Families[0])
+	require.Len(t, routes, 1)
+	return policy, cat, routes[0]
+}
+
 func TestCanvasVideoQuotePricesOnlyCompatibleAccounts(t *testing.T) {
 	ctx := context.Background()
 	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
@@ -110,6 +135,142 @@ func TestCanvasVideoPreviewAndQuoteRankCompatibleRoutes(t *testing.T) {
 	sale.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{family + "-economy"}}
 	_, err = policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{}`), false)
 	require.ErrorIs(t, err, ErrCanvasVideoNotFound)
+}
+
+func TestCanvasVideoQuoteFallbackStaysOnRequestedResolution(t *testing.T) {
+	ctx := context.Background()
+	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	rows, _ := cs.repo.ListAll(ctx)
+	const family = "seedance-2.0-fast"
+	const model720 = family + "-720p.source"
+	const model1080 = family + "-1080p.source"
+	price720, price1080 := 0.2, 0.4
+	rows[0].ModelPricing = []ChannelModelPricing{
+		{Platform: PlatformOpenAI, Models: []string{model720}, BillingMode: BillingModeVideo, VideoPricePerSecond: &price720, VideoDefaultSeconds: testPtrInt(4), Intervals: []PricingInterval{
+			{TierLabel: "720p", VideoPricePerSecond: &price720}, {TierLabel: "1080p", VideoPricePerSecond: &price1080},
+		}},
+		{Platform: PlatformOpenAI, Models: []string{model1080}, BillingMode: BillingModeVideo, VideoPricePerSecond: &price1080, VideoDefaultSeconds: testPtrInt(4), Intervals: []PricingInterval{
+			{TierLabel: "720p", VideoPricePerSecond: &price720}, {TierLabel: "1080p", VideoPricePerSecond: &price1080},
+		}},
+	}
+	rows[1].ModelPricing = nil
+	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily(family, model720, model1080)}}}
+	account := func(id int64, requested, upstream string) Account {
+		return Account{ID: id, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Credentials: map[string]any{
+			VideoAdapterMetadataKey: VideoAdapterMegaAi,
+			"api_key":               "test-only",
+			"base_url":              "https://video.example",
+			"model_mapping":         map[string]any{requested: upstream},
+		}}
+	}
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{
+		source.ID: {account(1, model720, "upstream-720"), account(2, model1080, "upstream-1080")},
+	}}
+	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
+
+	plan, err := policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{"prompt":"preview","seconds":4,"resolution":"720p"}`), true)
+	require.NoError(t, err)
+	require.Len(t, plan.Candidates, 1)
+	require.Equal(t, int64(1), plan.Candidates[0].AccountID)
+	require.Equal(t, model720, plan.Candidates[0].SourceModel)
+	require.Equal(t, model720, plan.Candidates[0].MappedModel)
+	require.Equal(t, "upstream-720", plan.Candidates[0].UpstreamModel)
+	require.Equal(t, 0.8, plan.Candidates[0].Quote.GrossCostUSD)
+}
+
+func TestCanvasVideoQuoteKeepsGenericBaseVideoPricing(t *testing.T) {
+	ctx := context.Background()
+	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	rows, _ := cs.repo.ListAll(ctx)
+	const family = "seedance-2.0-fast"
+	const model = family + "-generic"
+	price := 0.2
+	rows[0].ModelPricing = []ChannelModelPricing{{
+		Platform: PlatformOpenAI, Models: []string{model}, BillingMode: BillingModeVideo,
+		VideoPricePerSecond: &price, VideoDefaultSeconds: testPtrInt(4),
+	}}
+	rows[1].ModelPricing = nil
+	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily(family, model)}}}
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{
+		source.ID: {{ID: 1, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Credentials: map[string]any{
+			VideoAdapterMetadataKey: VideoAdapterMegaAi, "api_key": "test-only", "base_url": "https://video.example",
+			"model_mapping": map[string]any{model: "upstream-generic"},
+		}}},
+	}}
+	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
+
+	plan, err := policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{"prompt":"preview","seconds":4,"resolution":"720p"}`), true)
+	require.NoError(t, err)
+	require.Len(t, plan.Candidates, 1)
+	require.Equal(t, model, plan.Candidates[0].SourceModel)
+	require.Equal(t, 0.8, plan.Candidates[0].Quote.GrossCostUSD)
+}
+
+func TestCanvasVideoQuoteResolutionTiersFilterGenericModels(t *testing.T) {
+	ctx := context.Background()
+	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	rows, _ := cs.repo.ListAll(ctx)
+	const family = "seedance-2.0-fast"
+	const tieredModel = family + "-tiered"
+	const missingModel = family + "-missing-720"
+	baseTiered, tier720, tier1080, baseMissing := 0.1, 0.2, 0.4, 0.3
+	rows[0].ModelPricing = []ChannelModelPricing{
+		{Platform: PlatformOpenAI, Models: []string{tieredModel}, BillingMode: BillingModeVideo, VideoPricePerSecond: &baseTiered, VideoDefaultSeconds: testPtrInt(4), Intervals: []PricingInterval{
+			{TierLabel: "720p", VideoPricePerSecond: &tier720},
+			{TierLabel: "1080p", VideoPricePerSecond: &tier1080},
+		}},
+		{Platform: PlatformOpenAI, Models: []string{missingModel}, BillingMode: BillingModeVideo, VideoPricePerSecond: &baseMissing, VideoDefaultSeconds: testPtrInt(4), Intervals: []PricingInterval{
+			{TierLabel: "1080p", VideoPricePerSecond: &tier1080},
+		}},
+	}
+	rows[1].ModelPricing = nil
+	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily(family, tieredModel, missingModel)}}}
+	account := func(id int64, model string) Account {
+		return Account{ID: id, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Credentials: map[string]any{
+			VideoAdapterMetadataKey: VideoAdapterMegaAi, "api_key": "test-only", "base_url": "https://video.example",
+			"model_mapping": map[string]any{model: "upstream-" + model},
+		}}
+	}
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{source.ID: {account(1, tieredModel), account(2, missingModel)}}}
+	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
+
+	plan, err := policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{"prompt":"preview","seconds":4,"resolution":"720p"}`), true)
+	require.NoError(t, err)
+	require.Len(t, plan.Candidates, 1)
+	require.Equal(t, int64(1), plan.Candidates[0].AccountID)
+	require.Equal(t, tier720*4, plan.Candidates[0].Quote.GrossCostUSD)
+}
+
+func TestCanvasVideoCandidatePerRequestResolutionTier(t *testing.T) {
+	base, tier720, tier1080 := 0.3, 0.8, 1.2
+	policy, cat, route := canvasVideoCandidateFixture(t, ChannelModelPricing{
+		Platform: PlatformOpenAI, BillingMode: BillingModePerRequest, PerRequestPrice: &base,
+		Intervals: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &tier720}, {TierLabel: "1080p", PerRequestPrice: &tier1080}},
+	})
+	candidate, ok := policy.candidate(context.Background(), cat, route, []byte(`{"prompt":"p","resolution":"720p"}`))
+	require.True(t, ok)
+	require.Equal(t, tier720, candidate.Quote.UnitPriceUSD)
+
+	missing := route
+	missing.price = &ChannelModelPricing{BillingMode: BillingModePerRequest, PerRequestPrice: &base, Intervals: []PricingInterval{{TierLabel: "1080p", PerRequestPrice: &tier1080}}}
+	_, ok = policy.candidate(context.Background(), cat, missing, []byte(`{"prompt":"p","resolution":"720p"}`))
+	require.False(t, ok)
+}
+
+func TestCanvasVideoCandidateReferencePricingKeepsBothPricePaths(t *testing.T) {
+	base, reference, tier, referenceTier := 0.2, 0.6, 0.3, 0.7
+	policy, cat, route := canvasVideoCandidateFixture(t, ChannelModelPricing{
+		Platform: PlatformOpenAI, BillingMode: BillingModeVideoReference, VideoPricePerSecond: &base,
+		VideoReferencePricePerSecond: &reference, VideoDefaultSeconds: testPtrInt(4),
+		Intervals: []PricingInterval{{TierLabel: "720p", VideoPricePerSecond: &tier, VideoReferencePricePerSecond: &referenceTier}},
+	})
+	candidate, ok := policy.candidate(context.Background(), cat, route, []byte(`{"prompt":"p","seconds":4,"resolution":"720p"}`))
+	require.True(t, ok)
+	require.Equal(t, tier, candidate.Quote.UnitPriceUSD)
+
+	candidate, ok = policy.candidate(context.Background(), cat, route, []byte(`{"prompt":"p","seconds":4,"resolution":"720p","videos":["https://example.invalid/reference.mp4"]}`))
+	require.True(t, ok)
+	require.Equal(t, referenceTier, candidate.Quote.UnitPriceUSD)
 }
 
 func TestCanvasVideoChannelPolicyValidation(t *testing.T) {

@@ -260,7 +260,7 @@ func (s *CanvasVideoPolicyService) routes(cat *canvasVideoCatalog, f canvasVideo
 // Some source SKUs encode a fixed resolution or duration; adapter validation alone accepts both as free fields.
 func canvasVideoModelDimensions(c CanvasVideoCandidate) (resolution string, seconds int, compatible bool) {
 	for _, id := range []string{c.SourceModel, c.MappedModel, c.UpstreamModel} {
-		for _, word := range strings.FieldsFunc(strings.ToLower(id), func(r rune) bool { return r == '-' || r == '_' || r == '/' || r == ':' }) {
+		for _, word := range strings.FieldsFunc(strings.ToLower(id), func(r rune) bool { return r == '-' || r == '_' || r == '/' || r == ':' || r == '.' }) {
 			switch word {
 			case "480p", "720p", "768p", "1080p", "2160p", "4k":
 				tier := NormalizeVideoResolutionTier(word)
@@ -283,10 +283,54 @@ func canvasVideoModelDimensions(c CanvasVideoCandidate) (resolution string, seco
 	return resolution, seconds, true
 }
 
+func canvasVideoPricingSupportsResolution(pricing *ChannelModelPricing, resolution string) bool {
+	if pricing == nil || strings.TrimSpace(resolution) == "" {
+		return false
+	}
+	resolution = NormalizeVideoResolutionTier(resolution)
+	if resolution == "" {
+		return false
+	}
+	videoPriceValid := func(video, reference *float64) bool {
+		if finitePrice(video) {
+			return true
+		}
+		return pricing.BillingMode == BillingModeVideoReference && finitePrice(reference)
+	}
+	switch pricing.BillingMode {
+	case BillingModeVideo, BillingModeVideoReference:
+		if len(pricing.Intervals) == 0 {
+			return videoPriceValid(pricing.VideoPricePerSecond, pricing.VideoReferencePricePerSecond)
+		}
+		for i := range pricing.Intervals {
+			interval := &pricing.Intervals[i]
+			if NormalizeVideoResolutionTier(interval.TierLabel) == resolution && videoPriceValid(interval.VideoPricePerSecond, interval.VideoReferencePricePerSecond) {
+				return true
+			}
+		}
+	case BillingModePerRequest:
+		if len(pricing.Intervals) == 0 {
+			return finitePrice(pricing.PerRequestPrice)
+		}
+		for i := range pricing.Intervals {
+			interval := &pricing.Intervals[i]
+			if NormalizeVideoResolutionTier(interval.TierLabel) == resolution && finitePrice(interval.PerRequestPrice) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *CanvasVideoPolicyService) candidate(ctx context.Context, cat *canvasVideoCatalog, r canvasVideoRoute, body []byte) (CanvasVideoCandidate, bool) {
 	c := r.candidate
 	res, seconds, compatible := canvasVideoModelDimensions(c)
-	if !compatible || (res != "" && res != gjson.GetBytes(body, "resolution").String()) || (seconds != 0 && int64(seconds) != gjson.GetBytes(body, "seconds").Int()) {
+	requestPayload, err := decodeVideoPricingPayload(body)
+	if err != nil {
+		return c, false
+	}
+	requestResolution := resolveVideoTaskResolution(requestPayload, c.SourceModel)
+	if !compatible || (res != "" && res != requestResolution) || (res == "" && !canvasVideoPricingSupportsResolution(r.price, requestResolution)) || (seconds != 0 && int64(seconds) != gjson.GetBytes(body, "seconds").Int()) {
 		return c, false
 	}
 	// Only the Mega adapter actually forwards seed; other adapters may silently drop it.
