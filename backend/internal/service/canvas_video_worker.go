@@ -113,40 +113,39 @@ func canvasFrozenTask(c *CanvasVideoClaim) *VideoTask {
 	return &VideoTask{PublicTaskID: c.JobID, ProviderTaskID: c.ProviderID, AccountID: c.Candidate.AccountID, Model: c.Candidate.UpstreamModel, Metadata: m}
 }
 
-// validateFrozenCanvasCandidate only rejects facts that are present in the frozen quote.
-// Historical quotes may not have the newer effective fields, so they keep their stored payload.
+// validateFrozenCanvasCandidate verifies only immutable facts retained in the claim.
 func validateFrozenCanvasCandidate(_ context.Context, claim CanvasVideoClaim, _ *Account) error {
 	candidate := claim.Candidate
 	payload := candidate.Payload
-	if len(payload) == 0 || !json.Valid(payload) || candidate.UpstreamModel == "" {
-		return ErrCanvasVideoUnavailable
+	if len(payload) == 0 || !json.Valid(payload) || candidate.UpstreamModel == "" || claim.Family == "" || claim.Model == "" || claim.Strategy == "" || claim.QuoteFingerprint == "" || claim.CapabilityFingerprint == "" || claim.CapabilityFingerprint != CanvasVideoCapabilityFingerprint(candidate) {
+		return ErrCanvasVideoCandidateUnavailable
 	}
 	request := map[string]any{}
 	decoder := json.NewDecoder(strings.NewReader(string(payload)))
 	decoder.UseNumber()
 	if err := decoder.Decode(&request); err != nil || request == nil {
-		return ErrCanvasVideoUnavailable
+		return ErrCanvasVideoCandidateUnavailable
 	}
 	modelResolution, modelSeconds, compatible := canvasVideoModelDimensions(candidate)
 	if !compatible {
-		return ErrCanvasVideoUnavailable
+		return ErrCanvasVideoCandidateUnavailable
 	}
 	requestResolution := resolveVideoTaskResolution(request, candidate.SourceModel)
 	if modelResolution != "" && modelResolution != requestResolution {
-		return ErrCanvasVideoUnavailable
+		return ErrCanvasVideoCandidateUnavailable
 	}
 	if effective := candidate.Quote.Effective.Resolution; effective != "" && NormalizeVideoResolutionTier(effective) != requestResolution {
-		return ErrCanvasVideoUnavailable
+		return ErrCanvasVideoCandidateUnavailable
 	}
 	requestSeconds := resolveOptionalVideoTaskSeconds(request)
 	if modelSeconds != 0 && requestSeconds != modelSeconds {
-		return ErrCanvasVideoUnavailable
+		return ErrCanvasVideoCandidateUnavailable
 	}
 	if effective := candidate.Quote.Effective.Seconds; effective > 0 && requestSeconds != effective {
-		return ErrCanvasVideoUnavailable
+		return ErrCanvasVideoCandidateUnavailable
 	}
 	if gjson.GetBytes(payload, "seed").Exists() && candidate.Adapter != VideoAdapterMegaAi {
-		return ErrCanvasVideoUnavailable
+		return ErrCanvasVideoCandidateUnavailable
 	}
 	return nil
 }

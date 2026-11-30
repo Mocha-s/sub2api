@@ -224,9 +224,17 @@ export async function syncPricingModels(platform: string): Promise<SyncPricingMo
   return data
 }
 
+export type CanvasBillingMode = 'video' | 'per_request'
+export interface CanvasSalesTier {
+  tier_label: string
+  price_usd: number
+  reference_price_usd: number
+}
 export interface CanvasVideoFamily {
   family: string
-  source_models: string[]
+  source_models?: string[] // 仅用于读取旧配置
+  billing_mode?: CanvasBillingMode
+  sales_pricing?: { tiers: CanvasSalesTier[] }
   balanced_min_success_rate: number
   economy_max_usd: number
 }

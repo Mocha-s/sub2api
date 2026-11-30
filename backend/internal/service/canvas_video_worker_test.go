@@ -37,6 +37,8 @@ func (r *canvasWorkerRepo) Advance(_ context.Context, claim *CanvasVideoClaim, t
 func canvasWorkerFixture() (*CanvasVideoWorker, *canvasWorkerRepo, *Account) {
 	account := &Account{ID: 91, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, GroupIDs: []int64{17}, Credentials: map[string]any{VideoAdapterMetadataKey: VideoAdapterOpenAIVideosDuration, "api_key": "unit-test-token"}, Type: AccountTypeAPIKey}
 	claim := &CanvasVideoClaim{JobID: "job_public", Action: "submit", Attempt: 2, SourceGroupID: 17, SourceChannelID: 6, Deadline: time.Now().Add(time.Hour), Candidate: CanvasVideoCandidate{AccountID: 91, Platform: account.Platform, SourceModel: "logical", MappedModel: "physical", UpstreamModel: "physical", Adapter: VideoAdapterOpenAIVideosDuration, Payload: json.RawMessage(`{"model":"logical","prompt":"ocean","duration":5}`)}}
+	claim.Family, claim.Model, claim.Strategy, claim.QuoteFingerprint = "seedance-2.0", "seedance-2.0-reliable", "reliable", "frozen-fingerprint"
+	claim.CapabilityFingerprint = CanvasVideoCapabilityFingerprint(claim.Candidate)
 	repo := &canvasWorkerRepo{claim: claim}
 	w := &CanvasVideoWorker{repo: repo, accounts: &fakeVideoTaskAccountStore{accounts: map[int64]*Account{91: account}}, provider: NewAccountVideoTaskProvider(nil, nil)}
 	return w, repo, account
@@ -66,6 +68,7 @@ func TestCanvasVideoWorkerNeverRepostsWhenTaskIDKnown(t *testing.T) {
 	account := w.accounts.(*fakeVideoTaskAccountStore).accounts[91]
 	account.Credentials["base_url"] = server.URL
 	repo.claim.Candidate.EndpointFingerprint = canvasEndpointFingerprint(account, repo.claim.Candidate.Adapter)
+	repo.claim.CapabilityFingerprint = CanvasVideoCapabilityFingerprint(repo.claim.Candidate)
 	require.NoError(t, w.RunOnce(context.Background()))
 	require.Equal(t, "retry_poll", repo.out.State)
 	require.Equal(t, "provider-known", repo.out.ProviderID)
@@ -86,6 +89,7 @@ func TestCanvasVideoWorkerSubmitsFrozenCandidateUnderLease(t *testing.T) {
 	defer server.Close()
 	account.Credentials["base_url"] = server.URL
 	repo.claim.Candidate.EndpointFingerprint = canvasEndpointFingerprint(account, repo.claim.Candidate.Adapter)
+	repo.claim.CapabilityFingerprint = CanvasVideoCapabilityFingerprint(repo.claim.Candidate)
 	require.NoError(t, w.RunOnce(context.Background()))
 	require.Equal(t, "job_public:2", requestID)
 	require.Equal(t, requestID, idempotencyKey)

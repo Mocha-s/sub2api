@@ -57,6 +57,9 @@ func (r *canvasVideoRepository) SaveQuote(ctx context.Context, q *service.Canvas
 	if len(q.Candidates) > 0 {
 		sale = q.Candidates[0].Sale
 	}
+	if sale == nil && price == 0 {
+		return service.ErrCanvasVideoUnavailable
+	}
 	for _, c := range q.Candidates {
 		if (sale == nil) != (c.Sale == nil) {
 			return service.ErrCanvasVideoUnavailable

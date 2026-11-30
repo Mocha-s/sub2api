@@ -227,10 +227,7 @@
                       <span class="input-label">{{ t('admin.channels.form.canvasVideoFamily') }}</span>
                       <input v-model.trim="family.family" type="text" class="input" placeholder="seedance-2.0-fast" maxlength="100" />
                     </label>
-                    <label class="block">
-                      <span class="input-label">{{ t('admin.channels.form.canvasVideoSourceModels') }}</span>
-                      <textarea v-model="family.source_models" rows="3" class="input"></textarea>
-                    </label>
+                    <CanvasSalesMatrix v-model="form.canvas_video_families[index]" />
                     <div class="grid gap-2 sm:grid-cols-2">
                       <label>
                         <span class="input-label">{{ t('admin.channels.form.canvasVideoBalanced') }}</span>
@@ -725,6 +722,8 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
+import CanvasSalesMatrix from '@/components/admin/channel/CanvasSalesMatrix.vue'
+import { canvasFamilyDraft, validCanvasFamily, type CanvasFamilyDraft } from '@/components/admin/channel/canvasSalesPricing'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
 import { useAdminUpstreamModels } from '@/composables/useAdminUpstreamModels'
@@ -833,46 +832,37 @@ const groupsLoading = ref(false)
 const allChannelsForConflict = ref<Channel[]>([])
 
 // Form data
-type CanvasVideoFamilyForm = Omit<CanvasVideoFamily, 'source_models' | 'balanced_min_success_rate' | 'economy_max_usd'> & {
-  source_models: string
-  balanced_min_success_rate: number | ''
-  economy_max_usd: number | ''
-}
-
 const form = reactive({
   name: '',
   description: '',
   status: 'active',
   source_group_id: null as number | null,
   canvas_video_enabled: false,
-  canvas_video_families: [] as CanvasVideoFamilyForm[],
+  canvas_video_families: [] as CanvasFamilyDraft[],
   restrict_models: false,
   billing_model_source: 'channel_mapped' as string,
   platforms: [] as PlatformSection[],
   apply_pricing_to_account_stats: false,
 })
 
+const canvasMode = computed(() => form.source_group_id != null && form.canvas_video_enabled)
+const activePricingSections = computed(() => form.platforms.filter(s => s.enabled).map(s => canvasMode.value ? { ...s, model_pricing: [] } : s))
+
 function addCanvasVideoFamily() {
-  form.canvas_video_families.push({ family: '', source_models: '', balanced_min_success_rate: '', economy_max_usd: '' })
+  form.canvas_video_families.push(canvasFamilyDraft())
 }
 
 const canvasVideoConfig = computed(() => ({
-  families: form.canvas_video_families.map(family => ({
-    family: family.family,
-    source_models: family.source_models.split(/[\n,]+/).map(model => model.trim()).filter(Boolean),
-    balanced_min_success_rate: Number(family.balanced_min_success_rate),
-    economy_max_usd: Number(family.economy_max_usd),
-  })),
+  families: form.canvas_video_families.map(f => ({ ...f, sales_pricing: { tiers: f.sales_pricing.tiers.map(tier => ({ ...tier })) } })),
 }))
 
 function validateCanvasVideoForm() {
-  if (form.source_group_id == null || !form.canvas_video_enabled) return true
-  const { families } = canvasVideoConfig.value
-  if (families.length && families.every(f => f.family && f.source_models.length &&
-    f.balanced_min_success_rate > 0 && f.balanced_min_success_rate <= 100 &&
-    Number.isFinite(f.economy_max_usd) && f.economy_max_usd > 0)) return true
+  if (!canvasMode.value) return true
+  const families = form.canvas_video_families
+  const invalid = families.findIndex((f, i) => !validCanvasFamily(f) || families.slice(0, i).some(other => other.family === f.family))
+  if (families.length > 0 && families.length <= 32 && invalid < 0) return true
   activeTab.value = 'basic'
-  appStore.showError(t('admin.channels.form.canvasVideoInvalid'))
+  appStore.showError(t('admin.channels.form.canvasVideoInvalid', { family: families[invalid]?.family || `#${Math.max(1, invalid + 1)}` }))
   return false
 }
 
@@ -1282,6 +1272,8 @@ function formToAPI(): { group_ids: number[], model_pricing: ChannelModelPricing[
       model_mapping[section.platform] = { ...section.model_mapping }
     }
 
+    // Canvas strategy channels own their sales matrix; legacy model pricing stays for non-Canvas paths.
+    if (canvasMode.value) continue
     // Model pricing with platform tag
     for (const entry of section.model_pricing) {
       if (entry.models.length === 0) continue
@@ -1558,12 +1550,7 @@ async function openEditDialog(channel: Channel) {
   form.source_group_id = channel.source_group_id ?? null
   form.canvas_video_enabled = 'canvas_video' in (channel.features_config ?? {})
   const cfg = channel.features_config?.canvas_video as { families?: CanvasVideoFamily[] } | undefined
-  form.canvas_video_families = Array.isArray(cfg?.families) ? cfg.families.map(f => ({
-    family: f?.family ?? '',
-    source_models: Array.isArray(f?.source_models) ? f.source_models.join('\n') : '',
-    balanced_min_success_rate: f?.balanced_min_success_rate ?? '',
-    economy_max_usd: f?.economy_max_usd ?? '',
-  })) : []
+  form.canvas_video_families = Array.isArray(cfg?.families) ? cfg.families.map(canvasFamilyDraft) : []
   form.name = channel.name
   form.description = channel.description || ''
   form.status = channel.status
@@ -1686,7 +1673,7 @@ async function handleSubmit() {
   }
 
   // Check for pricing entries with empty models (would be silently skipped)
-  for (const section of form.platforms.filter(s => s.enabled)) {
+  for (const section of activePricingSections.value) {
     if (section.group_ids.length === 0) {
       const platformLabel = t('admin.groups.platforms.' + section.platform, catalogPlatformLabel(section.platform))
       appStore.showError(t('admin.channels.noGroupsSelected', { platform: platformLabel }))
@@ -1704,7 +1691,7 @@ async function handleSubmit() {
   }
 
   // Check model pattern conflicts per platform (duplicate / wildcard overlap)
-  for (const section of form.platforms.filter(s => s.enabled)) {
+  for (const section of activePricingSections.value) {
     // Collect all pricing models for this platform
     const allModels: string[] = []
     for (const entry of section.model_pricing) {
@@ -1735,7 +1722,7 @@ async function handleSubmit() {
   }
 
   // 校验 per_request/image 模式必须有价格 (只校验启用的平台)
-  for (const section of form.platforms.filter(s => s.enabled)) {
+  for (const section of activePricingSections.value) {
     for (const entry of section.model_pricing) {
       if (entry.models.length === 0) continue
       if ((entry.billing_mode === 'per_request' || entry.billing_mode === 'image') &&
@@ -1748,7 +1735,7 @@ async function handleSubmit() {
   }
 
   // 思考等级倍率同时适用于渠道计价和独立的账号统计计价规则。
-  for (const section of form.platforms.filter(s => s.enabled)) {
+  for (const section of activePricingSections.value) {
     const entries = [
       ...section.model_pricing,
       ...section.account_stats_pricing_rules.flatMap(rule => rule.pricing),
@@ -1765,7 +1752,7 @@ async function handleSubmit() {
   }
 
   // Video pricing has duration and resolution-specific constraints that the API also enforces.
-  for (const section of form.platforms.filter(s => s.enabled)) {
+  for (const section of activePricingSections.value) {
     const entries = [
       ...section.model_pricing,
       ...section.account_stats_pricing_rules.flatMap(rule => rule.pricing),
@@ -1784,7 +1771,7 @@ async function handleSubmit() {
   }
 
   // 校验区间合法性（范围、重叠等）
-  for (const section of form.platforms.filter(s => s.enabled)) {
+  for (const section of activePricingSections.value) {
     for (const entry of section.model_pricing) {
       if (!isValidPositiveMultiplier(entry.fast_multiplier) ||
           !isValidPositiveMultiplier(entry.flex_multiplier)) {
@@ -1807,7 +1794,7 @@ async function handleSubmit() {
   }
 
   // 校验时间段定价，并切换到对应平台便于修正
-  for (const section of form.platforms.filter(s => s.enabled)) {
+  for (const section of activePricingSections.value) {
     for (const entry of section.model_pricing) {
       const timePricingError = validateTimePricing(entry.time_pricing, t)
       if (timePricingError) {

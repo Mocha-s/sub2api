@@ -92,7 +92,9 @@ seedance-2.5-fast
 - `sales_pricing.tiers[].price_usd`：无参考视频时的 Canvas 固定销售价。
 - `sales_pricing.tiers[].reference_price_usd`：有参考视频时的 Canvas 固定销售价。
 - `video` 模式的价格单位为 USD/秒；`per_request` 模式的价格单位为 USD/次。
+- 显式数值 `0` 是免费生成：估价返回 `actual_cost_usd: 0`，仍需授权、报价和幂等键。成功后用户金额为 0，来源成本照常独立记录。空白、`null`、缺价、负价均不得隐式变成免费；不把非零极小价格舍入成免费。
 - 不配置请求分辨率对应档位时，该系列对该请求不可用；Canvas 新逻辑不把另一分辨率价格静默当作当前价格。
+- 数据库只允许为免费订单新增一条 Canvas 报价金额约束迁移：支持非负售价，不改非 Canvas 表、普通计费规则和历史迁移。
 
 允许的 canonical 分辨率档位：
 

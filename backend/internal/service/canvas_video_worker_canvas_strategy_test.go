@@ -25,6 +25,7 @@ func TestCanvasVideoWorkerSkipsFrozenExplicitResolutionMismatch(t *testing.T) {
 	repo.claim.Candidate.Payload = json.RawMessage(`{"model":"logical-1080p","prompt":"ocean","duration":5,"resolution":"720p"}`)
 	repo.claim.Candidate.Quote.Effective = VideoTaskEffectiveParams{Seconds: 5, Resolution: "720p", VideoCount: 1}
 	repo.claim.Candidate.EndpointFingerprint = canvasEndpointFingerprint(account, repo.claim.Candidate.Adapter)
+	repo.claim.CapabilityFingerprint = CanvasVideoCapabilityFingerprint(repo.claim.Candidate)
 
 	require.NoError(t, w.RunOnce(context.Background()))
 	require.Equal(t, "failed", repo.out.State)
@@ -49,6 +50,7 @@ func TestCanvasVideoWorkerKeepsFrozenResolutionForGenericCandidate(t *testing.T)
 	repo.claim.Candidate.Payload = json.RawMessage(`{"model":"logical","prompt":"ocean","duration":5,"resolution":"720p"}`)
 	repo.claim.Candidate.Quote.Effective = VideoTaskEffectiveParams{Seconds: 5, Resolution: "720p", VideoCount: 1}
 	repo.claim.Candidate.EndpointFingerprint = canvasEndpointFingerprint(account, repo.claim.Candidate.Adapter)
+	repo.claim.CapabilityFingerprint = CanvasVideoCapabilityFingerprint(repo.claim.Candidate)
 
 	require.NoError(t, w.RunOnce(context.Background()))
 	require.Equal(t, "720p", gotResolution)
