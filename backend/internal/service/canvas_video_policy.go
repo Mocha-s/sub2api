@@ -618,6 +618,9 @@ func (s *CanvasVideoPolicyService) candidate(ctx context.Context, cat *canvasVid
 	if !ok {
 		return c, false
 	}
+	if q.BillingSeconds > 0 {
+		salesSeconds = q.BillingSeconds
+	}
 	unitPrice, orderPrice, err := resolveCanvasSalesPrice(family, resolution, reference, salesSeconds)
 	if err != nil {
 		return c, false
@@ -767,11 +770,8 @@ func (s *CanvasVideoPolicyService) rank(ctx context.Context, cat *canvasVideoCat
 		if !ok {
 			continue
 		}
-		if mode == "economy" {
-			orderPrice, err := c.Sale.OrderPrice()
-			if err != nil || orderPrice > f.EconomyMaxUSD {
-				continue
-			}
+		if mode == "economy" && c.Quote.ActualCostUSD > f.EconomyMaxUSD {
+			continue
 		}
 		r.candidate = c
 		eligible = append(eligible, r)

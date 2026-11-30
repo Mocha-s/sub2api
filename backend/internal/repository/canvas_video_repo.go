@@ -180,6 +180,13 @@ func canvasQuote(ctx context.Context, db dbExec, scope service.CanvasVideoScope,
 	}
 	q.Policy = policy
 	err = json.Unmarshal(candidates, &q.Candidates)
+	if err == nil && len(q.Candidates) > 0 && q.Candidates[0].Sale != nil && q.Candidates[0].Sale.UnitPriceUSD != nil {
+		q.SalesUnitPriceUSD = *q.Candidates[0].Sale.UnitPriceUSD
+		q.SalesBillingMode = q.Candidates[0].Sale.BillingMode
+		q.SalesTierLabel = q.Candidates[0].Sale.Resolution
+		q.SalesReference = q.Candidates[0].Sale.ReferenceVideo
+		q.SalesPriceUSD = q.Price
+	}
 	return q, live, err
 }
 
