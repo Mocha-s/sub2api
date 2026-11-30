@@ -12,7 +12,7 @@ import (
 )
 
 const canvasAttemptSelect = `SELECT j.id,j.attempt,j.deadline,q.user_id,q.api_key_id,q.sales_group_id,q.channel_id,q.source_group_id,q.source_channel_id,
- q.candidates->(j.attempt-1),jsonb_array_length(q.candidates),q.policy,COALESCE(a.provider_id,''),COALESCE(a.metadata,'{}'::jsonb),COALESCE(a.status,''),j.deadline<=clock_timestamp()
+ q.family,q.model,q.strategy,q.fingerprint,q.candidates->(j.attempt-1),jsonb_array_length(q.candidates),q.policy,COALESCE(a.provider_id,''),COALESCE(a.metadata,'{}'::jsonb),COALESCE(a.status,''),j.deadline<=clock_timestamp()
  FROM canvas_video_jobs j JOIN canvas_video_quotes q ON q.id=j.quote_id LEFT JOIN canvas_video_attempts a ON a.job_id=j.id AND a.attempt=j.attempt WHERE `
 
 type canvasAttempt struct {
@@ -26,7 +26,7 @@ type canvasAttempt struct {
 func canvasRouteForFrozenPolicy(ctx context.Context, tx *sql.Tx, q *service.CanvasVideoQuote) (bool, error) {
 	var sub bool
 	var current json.RawMessage
-	const shape = `CASE WHEN jsonb_typeof(%s->'families')='array' THEN jsonb_set(%s,'{families}',COALESCE((SELECT jsonb_agg(item-'sales_pricing' ORDER BY ord) FROM jsonb_array_elements(%s->'families') WITH ORDINALITY AS v(item,ord)),'[]'::jsonb),true) ELSE %s END`
+	const shape = `CASE WHEN jsonb_typeof(%s->'families')='array' THEN jsonb_set(%s,'{families}',COALESCE((SELECT jsonb_agg(CASE WHEN jsonb_typeof(item->'sales_pricing'->'tiers')='array' THEN jsonb_set(item,'{sales_pricing,tiers}',(SELECT jsonb_agg(tier-'price_usd'-'reference_price_usd' ORDER BY tord) FROM jsonb_array_elements(item->'sales_pricing'->'tiers') WITH ORDINALITY AS tv(tier,tord)),true) ELSE item END ORDER BY ord) FROM jsonb_array_elements(%s->'families') WITH ORDINALITY AS v(item,ord)),'[]'::jsonb),true) ELSE %s END`
 	frozen := fmt.Sprintf(shape, "$5::jsonb", "$5::jsonb", "$5::jsonb", "$5::jsonb")
 	live := fmt.Sprintf(shape, "c.features_config->'canvas_video'", "c.features_config->'canvas_video'", "c.features_config->'canvas_video'", "c.features_config->'canvas_video'")
 	err := tx.QueryRowContext(ctx, `SELECT sale.subscription_type='subscription',c.features_config->'canvas_video' FROM groups sale
@@ -49,19 +49,40 @@ func canvasRouteForFrozenPolicy(ctx context.Context, tx *sql.Tx, q *service.Canv
 		return false, err
 	}
 	q.Policy = current
+	if len(q.Candidates) > 0 {
+		c := q.Candidates[0]
+		var sourcePricingOK bool
+		unit := c.Quote.UnitPriceUSD
+		mode := string(c.Quote.BillingMode)
+		resolution := c.Quote.Effective.Resolution
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM channel_model_pricing p
+			LEFT JOIN channel_pricing_intervals i ON i.pricing_id=p.id
+			WHERE p.channel_id=$1 AND p.platform='openai' AND p.models @> jsonb_build_array($2::text)
+			AND p.billing_mode=$3 AND (
+				($3='per_request' AND COALESCE(i.per_request_price,p.per_request_price)=$4)
+				OR ($3='video' AND COALESCE(i.video_price_per_second,p.video_price_per_second)= $4)
+				OR ($3='video_reference' AND COALESCE(i.video_reference_price_per_second,p.video_reference_price_per_second)= $4)
+			) AND (i.id IS NULL OR lower(i.tier_label)=lower($5))
+		)`, q.SourceChannelID, c.Quote.BillingModel, mode, unit, resolution).Scan(&sourcePricingOK)
+		if err != nil || !sourcePricingOK {
+			return false, service.ErrCanvasVideoUnavailable
+		}
+	}
 	return canvasRoute(ctx, tx, q)
 }
 
 func scanCanvasAttempt(row *sql.Row) (*canvasAttempt, error) {
 	var a canvasAttempt
 	var candidate, metadata, policy []byte
-	err := row.Scan(&a.JobID, &a.Attempt, &a.Deadline, &a.Scope.UserID, &a.Scope.APIKeyID, &a.Scope.SalesGroupID, &a.Scope.ChannelID, &a.SourceGroupID, &a.SourceChannelID, &candidate, &a.total, &policy, &a.ProviderID, &metadata, &a.state, &a.expired)
+	err := row.Scan(&a.JobID, &a.Attempt, &a.Deadline, &a.Scope.UserID, &a.Scope.APIKeyID, &a.Scope.SalesGroupID, &a.Scope.ChannelID, &a.SourceGroupID, &a.SourceChannelID, &a.Family, &a.Model, &a.Strategy, &a.QuoteFingerprint, &candidate, &a.total, &policy, &a.ProviderID, &metadata, &a.state, &a.expired)
 	if err != nil {
 		return nil, err
 	}
 	if err = json.Unmarshal(candidate, &a.Candidate); err != nil {
 		return nil, err
 	}
+	a.CapabilityFingerprint = service.CanvasVideoCapabilityFingerprint(a.Candidate)
 	if err = json.Unmarshal(metadata, &a.Metadata); err != nil {
 		return nil, err
 	}
@@ -109,7 +130,8 @@ func (r *canvasVideoRepository) Claim(ctx context.Context, token string, ttl tim
 		}
 		switch a.state {
 		case "":
-			q := service.CanvasVideoQuote{Scope: a.Scope, SourceGroupID: a.SourceGroupID, SourceChannelID: a.SourceChannelID, Policy: a.policy}
+			q := service.CanvasVideoQuote{Scope: a.Scope, SourceGroupID: a.SourceGroupID, SourceChannelID: a.SourceChannelID, Family: a.Family, Model: a.Model, Strategy: a.Strategy, Fingerprint: a.QuoteFingerprint, Policy: a.policy}
+			q.Candidates = []service.CanvasVideoCandidate{a.Candidate}
 			if _, err = canvasRouteForFrozenPolicy(ctx, tx, &q); errors.Is(err, service.ErrCanvasVideoUnavailable) {
 				return nil, finishCanvasJob(ctx, tx, a, false, nil)
 			} else if err != nil {
