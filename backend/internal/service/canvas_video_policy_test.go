@@ -7,10 +7,23 @@ import (
 	"testing"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
+func canvasTestSalesPricing() map[string]any {
+	return map[string]any{"tiers": []any{
+		map[string]any{"tier_label": "480p", "price_usd": 1, "reference_price_usd": 0},
+		map[string]any{"tier_label": "720p", "price_usd": 1, "reference_price_usd": 0},
+		map[string]any{"tier_label": "1080p", "price_usd": 1, "reference_price_usd": 0},
+	}}
+}
+
 func canvasTestFamily(family string, models ...string) map[string]any {
+	return map[string]any{"family": family, "source_models": models, "balanced_min_success_rate": 90, "economy_max_usd": 4, "billing_mode": "video", "sales_pricing": canvasTestSalesPricing()}
+}
+
+func canvasLegacyTestFamily(family string, models ...string) map[string]any {
 	return map[string]any{"family": family, "source_models": models, "balanced_min_success_rate": 90, "economy_max_usd": 4}
 }
 
@@ -273,16 +286,89 @@ func TestCanvasVideoCandidateReferencePricingKeepsBothPricePaths(t *testing.T) {
 	require.Equal(t, referenceTier, candidate.Quote.UnitPriceUSD)
 }
 
+func TestCanvasVideoPolicyDiscoversSourceModelsWithoutRoster(t *testing.T) {
+	ctx := context.Background()
+	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	rows, err := cs.repo.ListAll(ctx)
+	require.NoError(t, err)
+	const family = "seedance-2.0-fast"
+	const primary = "seedance-2.0-fast-sec-a"
+	const discovered = "seedance-2.0-fast-sec-b"
+	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily(family)}}}
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{source.ID: {{
+		ID: 7, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{VideoAdapterMetadataKey: VideoAdapterMegaAi, "api_key": "test-only", "base_url": "https://video.example", "model_mapping": map[string]any{
+			primary: "upstream-primary", discovered: "upstream-discovered", family + "-reliable": "strategy-must-not-leak",
+		}},
+	}}}}
+	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
+
+	strategies, err := policy.List(ctx, sale.ID)
+	require.NoError(t, err)
+	require.Len(t, strategies, 3)
+	preview, err := policy.Preview(ctx, rows[1].Clone(), 5, "720p")
+	require.NoError(t, err)
+	require.Len(t, preview[0].Candidates, 2)
+
+	plan, err := policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{"prompt":"p","seconds":5,"resolution":"720p"}`), true)
+	require.NoError(t, err)
+	require.Len(t, plan.Candidates, 2)
+	require.Equal(t, []string{primary, discovered}, []string{plan.Candidates[0].SourceModel, plan.Candidates[1].SourceModel})
+}
+
+func TestCanvasVideoPolicyRequiresSalesPricingForLegacyConfig(t *testing.T) {
+	_, _, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	_, err := cs.Update(context.Background(), 2, &UpdateChannelInput{FeaturesConfig: map[string]any{"canvas_video": map[string]any{"families": []any{canvasLegacyTestFamily("seedance-2.0-fast", "seedance-2.0-fast-sec-a")}}}})
+	require.Error(t, err)
+	require.Equal(t, "CANVAS_VIDEO_SALES_PRICING_REQUIRED", infraerrors.Reason(err))
+}
+
+func TestCanvasVideoSalesPricingValidation(t *testing.T) {
+	_, _, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]any)
+	}{
+		{"invalid billing mode", func(f map[string]any) { f["billing_mode"] = "source" }},
+		{"missing required tier", func(f map[string]any) {
+			f["sales_pricing"] = map[string]any{"tiers": []any{map[string]any{"tier_label": "480p", "price_usd": 1, "reference_price_usd": 0}}}
+		}},
+		{"duplicate canonical tier", func(f map[string]any) {
+			f["sales_pricing"] = map[string]any{"tiers": []any{
+				map[string]any{"tier_label": "480", "price_usd": 1, "reference_price_usd": 0},
+				map[string]any{"tier_label": "480p", "price_usd": 1, "reference_price_usd": 0},
+				map[string]any{"tier_label": "720p", "price_usd": 1, "reference_price_usd": 0},
+				map[string]any{"tier_label": "1080p", "price_usd": 1, "reference_price_usd": 0},
+			}}
+		}},
+		{"missing reference price", func(f map[string]any) {
+			tiers := f["sales_pricing"].(map[string]any)["tiers"].([]any)
+			delete(tiers[0].(map[string]any), "reference_price_usd")
+		}},
+		{"negative price", func(f map[string]any) {
+			tiers := f["sales_pricing"].(map[string]any)["tiers"].([]any)
+			tiers[0].(map[string]any)["price_usd"] = -1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			family := canvasTestFamily("seedance-2.0-fast", "seedance-2.0-fast-sec-a")
+			tc.edit(family)
+			_, err := cs.Update(context.Background(), 2, &UpdateChannelInput{FeaturesConfig: map[string]any{"canvas_video": map[string]any{"families": []any{family}}}})
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestCanvasVideoChannelPolicyValidation(t *testing.T) {
 	_, _, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
-	fast := canvasTestFamily("seedance-2.0-fast", "ep-opaque", "agmg-seedance2.0-fast-sec")
+	fast := canvasLegacyTestFamily("seedance-2.0-fast", "ep-opaque", "agmg-seedance2.0-fast-sec")
 	for _, tc := range []struct {
 		name      string
 		channelID int64
 		families  []any
 		valid     bool
 	}{
-		{"explicit source-only policy", 2, []any{fast}, true},
+		{"explicit source-only policy", 2, []any{canvasTestFamily("seedance-2.0-fast", "ep-opaque", "agmg-seedance2.0-fast-sec")}, true},
 		{"ordinary channel", 1, []any{fast}, false},
 		{"missing families", 2, nil, false},
 		{"standard cannot fill fast", 2, []any{canvasTestFamily("seedance-2.0-fast", "seedance-2.0-720p")}, false},

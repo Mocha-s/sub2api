@@ -28,10 +28,22 @@ type CanvasVideoStrategy struct {
 }
 
 type canvasVideoFamily struct {
-	Family                 string   `json:"family"`
-	SourceModels           []string `json:"source_models"`
-	BalancedMinSuccessRate float64  `json:"balanced_min_success_rate"`
-	EconomyMaxUSD          float64  `json:"economy_max_usd"`
+	Family                 string                  `json:"family"`
+	SourceModels           []string                `json:"source_models,omitempty"` // legacy read-only compatibility
+	BalancedMinSuccessRate float64                 `json:"balanced_min_success_rate"`
+	EconomyMaxUSD          float64                 `json:"economy_max_usd"`
+	BillingMode            BillingMode             `json:"billing_mode"`
+	SalesPricing           canvasVideoSalesPricing `json:"sales_pricing"`
+}
+
+type canvasVideoSalesPricing struct {
+	Tiers []canvasVideoSalesTier `json:"tiers"`
+}
+
+type canvasVideoSalesTier struct {
+	TierLabel         string  `json:"tier_label"`
+	PriceUSD          float64 `json:"price_usd"`
+	ReferencePriceUSD float64 `json:"reference_price_usd"`
 }
 
 type canvasVideoConfig struct {
@@ -95,8 +107,14 @@ func readCanvasVideoConfig(ch *Channel) (*canvasVideoConfig, json.RawMessage, er
 	if err := decoder.Decode(&cfg); err != nil || len(cfg.Families) == 0 || len(cfg.Families) > 32 {
 		return bad("Configure 1–32 canvas video families")
 	}
+	var rawConfig struct {
+		Families []map[string]json.RawMessage `json:"families"`
+	}
+	if err := json.Unmarshal(raw, &rawConfig); err != nil || len(rawConfig.Families) != len(cfg.Families) {
+		return bad("Invalid canvas video configuration")
+	}
 	families, models := map[string]bool{}, map[string]bool{}
-	for _, f := range cfg.Families {
+	for i, f := range cfg.Families {
 		if !ValidCanvasVideoFamily(f.Family) || families[f.Family] {
 			return bad("Use a unique canonical Seedance family ID")
 		}
@@ -104,8 +122,48 @@ func readCanvasVideoConfig(ch *Channel) (*canvasVideoConfig, json.RawMessage, er
 		if f.BalancedMinSuccessRate <= 0 || f.BalancedMinSuccessRate > 100 || !finitePrice(&f.EconomyMaxUSD) {
 			return bad("Balanced success threshold must be (0,100] and economy maximum order price must be positive")
 		}
-		if len(f.SourceModels) == 0 || len(f.SourceModels) > 64 {
-			return bad("Configure 1–64 exact source models per family")
+		if _, present := rawConfig.Families[i]["billing_mode"]; !present {
+			return nil, nil, infraerrors.BadRequest("CANVAS_VIDEO_SALES_PRICING_REQUIRED", fmt.Sprintf("Billing mode and sales pricing are required for family %s", f.Family))
+		}
+		if len(f.SalesPricing.Tiers) == 0 {
+			if _, present := rawConfig.Families[i]["sales_pricing"]; !present {
+				return nil, nil, infraerrors.BadRequest("CANVAS_VIDEO_SALES_PRICING_REQUIRED", fmt.Sprintf("Sales pricing is required for family %s", f.Family))
+			}
+			return bad(fmt.Sprintf("Sales pricing tiers are required for family %s", f.Family))
+		}
+		if f.BillingMode != BillingModeVideo && f.BillingMode != BillingModePerRequest {
+			return bad("Canvas billing_mode must be video or per_request")
+		}
+		rawPricing := map[string]json.RawMessage{}
+		if err := json.Unmarshal(rawConfig.Families[i]["sales_pricing"], &rawPricing); err != nil {
+			return bad(fmt.Sprintf("Invalid sales pricing for family %s", f.Family))
+		}
+		var rawTiers []map[string]json.RawMessage
+		if err := json.Unmarshal(rawPricing["tiers"], &rawTiers); err != nil || len(rawTiers) != len(f.SalesPricing.Tiers) {
+			return bad(fmt.Sprintf("Sales pricing tiers are required for family %s", f.Family))
+		}
+		tiers := map[string]bool{}
+		for i := range f.SalesPricing.Tiers {
+			tier := &f.SalesPricing.Tiers[i]
+			label := normalizeCanvasSalesTier(tier.TierLabel)
+			if label == "" || tiers[label] {
+				return bad(fmt.Sprintf("Invalid or duplicate sales pricing tier %q for family %s", tier.TierLabel, f.Family))
+			}
+			tiers[label] = true
+			if _, present := rawTiers[i]["price_usd"]; !present {
+				return bad(fmt.Sprintf("Missing sales price at family %s tier %s", f.Family, label))
+			}
+			if _, present := rawTiers[i]["reference_price_usd"]; !present {
+				return bad(fmt.Sprintf("Missing reference price at family %s tier %s", f.Family, label))
+			}
+			if !finiteNonNegativePrice(tier.PriceUSD) || !finiteNonNegativePrice(tier.ReferencePriceUSD) {
+				return bad(fmt.Sprintf("Invalid sales pricing amount at family %s tier %s", f.Family, label))
+			}
+		}
+		for _, required := range []string{"480p", "720p", "1080p"} {
+			if !tiers[required] {
+				return bad(fmt.Sprintf("Missing sales pricing tier %s for family %s", required, f.Family))
+			}
 		}
 		for _, m := range f.SourceModels {
 			key := strings.ToLower(m)
@@ -116,6 +174,62 @@ func readCanvasVideoConfig(ch *Channel) (*canvasVideoConfig, json.RawMessage, er
 		}
 	}
 	return &cfg, raw, nil
+}
+
+func finiteNonNegativePrice(v float64) bool {
+	return v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v)
+}
+
+func normalizeCanvasSalesTier(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "480", "480p", "854x480", "480x854":
+		return "480p"
+	case "720", "720p", "1280x720", "720x1280":
+		return "720p"
+	case "1080", "1080p", "1920x1080", "1080x1920":
+		return "1080p"
+	case "768p", "1366x768", "768x1366":
+		return "768p"
+	case "4k", "2160p", "3840x2160", "2160x3840":
+		return "4k"
+	default:
+		return ""
+	}
+}
+
+func canvasFamilySourceModels(cat *canvasVideoCatalog, f canvasVideoFamily) []string {
+	if cat == nil || cat.lookup.channel == nil || cat.groups == nil || cat.groups.SourceGroup == nil {
+		return nil
+	}
+	source := cat.groups.SourceGroup
+	candidates := map[string]struct{}{}
+	for _, m := range cat.lookup.channel.SupportedModels() {
+		if m.Platform == source.Platform && !strings.Contains(m.Name, "*") {
+			candidates[m.Name] = struct{}{}
+		}
+	}
+	for i := range cat.accounts {
+		if cat.accounts[i].Platform != source.Platform {
+			continue
+		}
+		for model := range cat.accounts[i].GetModelMapping() {
+			if !strings.Contains(model, "*") {
+				candidates[model] = struct{}{}
+			}
+		}
+	}
+	for _, model := range f.SourceModels {
+		candidates[model] = struct{}{}
+	}
+	out := make([]string, 0, len(candidates))
+	for model := range candidates {
+		if model == "" || IsCanvasVideoStrategyID(model) || !canvasFamilyMatches(f.Family, model) || !source.ModelAllowlist.Allows(model) {
+			continue
+		}
+		out = append(out, model)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func CanvasVideoConfiguredStrategies(ch *Channel) ([]CanvasVideoStrategy, error) {
@@ -221,7 +335,7 @@ func (s *CanvasVideoPolicyService) routes(cat *canvasVideoCatalog, f canvasVideo
 		return out
 	}
 	source := cat.groups.SourceGroup
-	for _, model := range f.SourceModels {
+	for _, model := range canvasFamilySourceModels(cat, f) {
 		if !source.ModelAllowlist.Allows(model) {
 			continue
 		}
@@ -538,7 +652,7 @@ func (s *CanvasVideoPolicyService) rank(ctx context.Context, cat *canvasVideoCat
 			return a.successRate > b.successRate
 		}
 		if a.candidate.SourceModel != b.candidate.SourceModel {
-			return slices.Index(f.SourceModels, a.candidate.SourceModel) < slices.Index(f.SourceModels, b.candidate.SourceModel)
+			return a.candidate.SourceModel < b.candidate.SourceModel
 		}
 		if a.account.Priority != b.account.Priority {
 			return a.account.Priority < b.account.Priority
