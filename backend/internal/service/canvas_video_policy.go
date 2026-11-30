@@ -646,10 +646,14 @@ func (s *CanvasVideoPolicyService) List(ctx context.Context, salesGroupID int64)
 }
 
 type canvasVideoPreviewRoute struct {
-	SourceModel string   `json:"source_model"`
-	AccountID   int64    `json:"account_id"`
-	PriceUSD    float64  `json:"price_usd"`
-	SuccessRate *float64 `json:"success_rate"`
+	SourceModel          string   `json:"source_model"`
+	AccountID            int64    `json:"account_id"`
+	SourcePriceUSD       float64  `json:"source_price_usd"`
+	SalesUnitPriceUSD    float64  `json:"sales_unit_price_usd"`
+	SalesOrderPriceUSD   float64  `json:"sales_order_price_usd"`
+	SuccessRate          *float64 `json:"success_rate"`
+	RequestResolution    string   `json:"request_resolution"`
+	BaselinePreview      bool     `json:"baseline_preview"`
 }
 
 type CanvasVideoPreviewStrategy struct {
@@ -687,7 +691,7 @@ func (s *CanvasVideoPolicyService) Preview(ctx context.Context, sale *Channel, s
 				if err != nil {
 					continue
 				}
-				c := canvasVideoPreviewRoute{SourceModel: r.candidate.SourceModel, AccountID: r.account.ID, PriceUSD: price}
+				c := canvasVideoPreviewRoute{SourceModel: r.candidate.SourceModel, AccountID: r.account.ID, SourcePriceUSD: r.candidate.Quote.ActualCostUSD, SalesUnitPriceUSD: *r.candidate.Sale.UnitPriceUSD, SalesOrderPriceUSD: price, RequestResolution: resolution, BaselinePreview: true}
 				if r.successRate >= 0 {
 					c.SuccessRate = &r.successRate
 				}
