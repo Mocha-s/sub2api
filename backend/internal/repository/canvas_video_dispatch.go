@@ -49,7 +49,7 @@ func canvasRouteForFrozenPolicy(ctx context.Context, tx *sql.Tx, q *service.Canv
 		return false, err
 	}
 	q.Policy = current
-	if len(q.Candidates) > 0 {
+	if len(q.Candidates) > 0 && q.Candidates[0].Sale != nil {
 		c := q.Candidates[0]
 		var sourcePricingOK bool
 		unit := c.Quote.UnitPriceUSD
