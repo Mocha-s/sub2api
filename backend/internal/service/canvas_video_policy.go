@@ -85,7 +85,11 @@ func canvasRouteFamily(variants map[string]bool, fallback string, models ...stri
 		tokens := strings.FieldsFunc(model[loc[1]:], func(r rune) bool {
 			return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 		})
-		tokens = slices.DeleteFunc(tokens, func(token string) bool { return !variants[token] })
+		for _, token := range tokens {
+			if !variants[token] {
+				return "" // Unknown variant suffix, no match
+			}
+		}
 		slices.Sort(tokens)
 		key := strings.Join(append([]string{model[loc[2]:loc[3]]}, slices.Compact(tokens)...), "-")
 		if family != "" && family != key {
