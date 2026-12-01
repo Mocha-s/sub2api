@@ -436,6 +436,34 @@ func TestCanvasVideoPolicyAssignsEachSourceToOneFamily(t *testing.T) {
 	}
 }
 
+func TestCanvasVideoPolicyKeepsVariantsDistinct(t *testing.T) {
+	ctx := t.Context()
+	source, _, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
+	rows, err := cs.repo.ListAll(ctx)
+	require.NoError(t, err)
+	const base = "seedance-2.0"
+	const fast = base + "-fast"
+	const mini = base + "-mini"
+	price := .2
+	rows[0].ModelPricing = []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{base, fast, mini}, BillingMode: BillingModeVideo, VideoPricePerSecond: &price, VideoDefaultSeconds: testPtrInt(5)}}
+	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{
+		canvasTestFamily(base), canvasTestFamily(fast), canvasTestFamily(mini),
+	}}}
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{source.ID: {
+		canvasTestAccount(1, map[string]any{base: "provider-base", fast: "provider-fast", mini: "provider-mini"}),
+	}}}
+	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
+	preview, err := policy.Preview(ctx, rows[1].Clone(), 5, "720p")
+	require.NoError(t, err)
+	want := map[string]string{base: base, fast: fast, mini: mini}
+	for _, row := range preview {
+		if row.Mode == "reliable" {
+			require.Len(t, row.Candidates, 1)
+			require.Equal(t, want[row.Family], row.Candidates[0].SourceModel, row.Family)
+		}
+	}
+}
+
 func TestCanvasVideoRequestMatchesModelSizeAliases(t *testing.T) {
 	price := .2
 	policy, cat, generic := canvasVideoCandidateFixture(t, ChannelModelPricing{

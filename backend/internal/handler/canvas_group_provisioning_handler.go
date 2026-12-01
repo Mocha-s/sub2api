@@ -3,19 +3,10 @@ package handler
 import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
-type CanvasGroupProvisioningHandler struct {
-	service *service.CanvasGroupProvisioningService
-}
-
-func NewCanvasGroupProvisioningHandler(svc *service.CanvasGroupProvisioningService) *CanvasGroupProvisioningHandler {
-	return &CanvasGroupProvisioningHandler{service: svc}
-}
-
-func (h *CanvasGroupProvisioningHandler) Ensure(c *gin.Context) {
+func (h *APIKeyHandler) EnsureCanvasGroup(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
@@ -28,7 +19,7 @@ func (h *CanvasGroupProvisioningHandler) Ensure(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
-	result, err := h.service.Ensure(c.Request.Context(), subject.UserID, req.Purpose)
+	result, err := h.apiKeyService.ResolveCanvasGroup(c.Request.Context(), subject.UserID, req.Purpose)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

@@ -4,148 +4,99 @@ package service
 
 import (
 	"context"
-	"errors"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
-type canvasGroupProvisioningRepositoryFake struct {
-	calls  []canvasGroupProvisioningCall
-	result *CanvasGroupProvisioningResult
-	err    error
+// canvasGroupRepo reuses visibilityGroupRepo stub but needs GetByIDLite.
+type canvasGroupRepo struct {
+	GroupRepository
+	group *Group
+	err   error
 }
 
-type canvasGroupProvisioningCall struct {
-	userID  int64
-	purpose string
+func (r *canvasGroupRepo) GetByIDLite(_ context.Context, _ int64) (*Group, error) {
+	return r.group, r.err
 }
 
-func (f *canvasGroupProvisioningRepositoryFake) Ensure(_ context.Context, userID int64, purpose string) (*CanvasGroupProvisioningResult, error) {
-	f.calls = append(f.calls, canvasGroupProvisioningCall{userID: userID, purpose: purpose})
-	return f.result, f.err
-}
+func (r *canvasGroupRepo) ListActive(context.Context) ([]Group, error) { return nil, nil }
 
-func TestCanvasGroupProvisioningServiceEnsure(t *testing.T) {
-	tests := []struct {
-		name       string
-		userID     int64
-		purpose    string
-		repoResult *CanvasGroupProvisioningResult
-		repoErr    error
-		wantErr    error
-	}{
-		{
-			name:       "login",
-			userID:     7,
-			purpose:    CanvasGroupPurposeLogin,
-			repoResult: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeLogin, GroupID: 101, Status: "active"},
-		},
-		{
-			name:       "fallback",
-			userID:     7,
-			purpose:    CanvasGroupPurposeFallback,
-			repoResult: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeFallback, GroupID: 102, Status: "active"},
-		},
-		{
-			name:    "rejects unknown purpose",
-			userID:  7,
-			purpose: "admin",
-			wantErr: ErrCanvasGroupProvisioningPurpose,
-		},
-		{
-			name:    "rejects zero user",
-			userID:  0,
-			purpose: CanvasGroupPurposeLogin,
-			wantErr: ErrCanvasGroupProvisioningUser,
-		},
-		{
-			name:    "rejects negative user",
-			userID:  -1,
-			purpose: CanvasGroupPurposeLogin,
-			wantErr: ErrCanvasGroupProvisioningUser,
-		},
-		{
-			name:    "propagates repository error",
-			userID:  7,
-			purpose: CanvasGroupPurposeLogin,
-			repoErr: ErrUserNotFound,
-			wantErr: ErrUserNotFound,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			repo := &canvasGroupProvisioningRepositoryFake{result: tt.repoResult, err: tt.repoErr}
-			svc := NewCanvasGroupProvisioningService(repo)
-
-			got, err := svc.Ensure(context.Background(), tt.userID, tt.purpose)
-			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
-				require.Nil(t, got)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, tt.repoResult, got)
-			}
-
-			if tt.wantErr == ErrCanvasGroupProvisioningPurpose || tt.wantErr == ErrCanvasGroupProvisioningUser {
-				require.Empty(t, repo.calls)
-			} else {
-				require.Equal(t, []canvasGroupProvisioningCall{{userID: tt.userID, purpose: tt.purpose}}, repo.calls)
-			}
-		})
+func newCanvasSvc(loginID, fallbackID int64, user *User, userErr error, group *Group, groupErr error) *APIKeyService {
+	return &APIKeyService{
+		cfg:         &config.Config{Canvas: config.CanvasConfig{LoginGroupID: loginID, FallbackGroupID: fallbackID}},
+		userRepo:    &visibilityUserRepo{user: user, err: userErr},
+		groupRepo:   &canvasGroupRepo{group: group, err: groupErr},
+		userSubRepo: &visibilitySubRepo{},
 	}
 }
 
-func TestCanvasGroupProvisioningServiceEnsureRejectsInvalidRepositoryResult(t *testing.T) {
-	tests := []struct {
-		name   string
-		result *CanvasGroupProvisioningResult
-	}{
-		{name: "nil result", result: nil},
-		{name: "wrong user", result: &CanvasGroupProvisioningResult{UserID: 8, Purpose: CanvasGroupPurposeLogin, GroupID: 101, Status: "active"}},
-		{name: "wrong purpose", result: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeFallback, GroupID: 101, Status: "active"}},
-		{name: "non-positive group", result: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeLogin, GroupID: 0}},
-	}
+func activeUser(id int64) *User  { return &User{ID: id, Status: "active"} }
+func activeGroup(id int64) *Group { return &Group{ID: id, Name: "g", Status: "active"} }
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			repo := &canvasGroupProvisioningRepositoryFake{result: tt.result}
-			svc := NewCanvasGroupProvisioningService(repo)
-
-			got, err := svc.Ensure(context.Background(), 7, CanvasGroupPurposeLogin)
-			require.ErrorIs(t, err, ErrCanvasGroupProvisioningResult)
-			require.Nil(t, got)
-			require.Equal(t, []canvasGroupProvisioningCall{{userID: 7, purpose: CanvasGroupPurposeLogin}}, repo.calls)
-		})
-	}
-}
-
-func TestCanvasGroupProvisioningServiceEnsurePreservesInputsAcrossCalls(t *testing.T) {
-	repo := &canvasGroupProvisioningRepositoryFake{
-		result: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeLogin, GroupID: 101, Status: "active"},
-	}
-	svc := NewCanvasGroupProvisioningService(repo)
-
-	first, err := svc.Ensure(context.Background(), 7, CanvasGroupPurposeLogin)
-	require.NoError(t, err)
-	require.Equal(t, int64(101), first.GroupID)
-
-	repo.result = &CanvasGroupProvisioningResult{UserID: 8, Purpose: CanvasGroupPurposeFallback, GroupID: 102, Status: "active"}
-	second, err := svc.Ensure(context.Background(), 8, CanvasGroupPurposeFallback)
-	require.NoError(t, err)
-	require.Equal(t, int64(102), second.GroupID)
-	require.Equal(t, []canvasGroupProvisioningCall{
-		{userID: 7, purpose: CanvasGroupPurposeLogin},
-		{userID: 8, purpose: CanvasGroupPurposeFallback},
-	}, repo.calls)
-}
-
-func TestCanvasGroupProvisioningServiceEnsurePropagatesRepositoryErrorUnchanged(t *testing.T) {
-	repoErr := errors.New("repository unavailable")
-	svc := NewCanvasGroupProvisioningService(&canvasGroupProvisioningRepositoryFake{err: repoErr})
-
-	got, err := svc.Ensure(context.Background(), 7, CanvasGroupPurposeLogin)
-	require.ErrorIs(t, err, repoErr)
-	require.Nil(t, got)
+func TestResolveCanvasGroup(t *testing.T) {
+	t.Run("returns configured login group", func(t *testing.T) {
+		svc := newCanvasSvc(10, 20, activeUser(7), nil, activeGroup(10), nil)
+		got, err := svc.ResolveCanvasGroup(context.Background(), 7, CanvasGroupPurposeLogin)
+		require.NoError(t, err)
+		require.Equal(t, int64(10), got.GroupID)
+		require.Equal(t, CanvasGroupPurposeLogin, got.Purpose)
+	})
+	t.Run("returns configured fallback group", func(t *testing.T) {
+		svc := newCanvasSvc(10, 20, activeUser(7), nil, activeGroup(20), nil)
+		got, err := svc.ResolveCanvasGroup(context.Background(), 7, CanvasGroupPurposeFallback)
+		require.NoError(t, err)
+		require.Equal(t, int64(20), got.GroupID)
+	})
+	t.Run("rejects zero user ID", func(t *testing.T) {
+		svc := newCanvasSvc(10, 20, nil, nil, nil, nil)
+		_, err := svc.ResolveCanvasGroup(context.Background(), 0, CanvasGroupPurposeLogin)
+		require.ErrorIs(t, err, ErrCanvasGroupProvisioningUser)
+	})
+	t.Run("rejects negative user ID", func(t *testing.T) {
+		svc := newCanvasSvc(10, 20, nil, nil, nil, nil)
+		_, err := svc.ResolveCanvasGroup(context.Background(), -1, CanvasGroupPurposeLogin)
+		require.ErrorIs(t, err, ErrCanvasGroupProvisioningUser)
+	})
+	t.Run("rejects unknown purpose", func(t *testing.T) {
+		svc := newCanvasSvc(10, 20, activeUser(7), nil, activeGroup(10), nil)
+		_, err := svc.ResolveCanvasGroup(context.Background(), 7, "admin")
+		require.ErrorIs(t, err, ErrCanvasGroupProvisioningPurpose)
+	})
+	t.Run("login group not configured", func(t *testing.T) {
+		svc := newCanvasSvc(0, 20, activeUser(7), nil, nil, nil)
+		_, err := svc.ResolveCanvasGroup(context.Background(), 7, CanvasGroupPurposeLogin)
+		require.ErrorIs(t, err, ErrCanvasGroupNotConfigured)
+	})
+	t.Run("fallback group not configured", func(t *testing.T) {
+		svc := newCanvasSvc(10, 0, activeUser(7), nil, nil, nil)
+		_, err := svc.ResolveCanvasGroup(context.Background(), 7, CanvasGroupPurposeFallback)
+		require.ErrorIs(t, err, ErrCanvasGroupNotConfigured)
+	})
+	t.Run("inactive user rejected", func(t *testing.T) {
+		svc := newCanvasSvc(10, 20, &User{ID: 7, Status: "banned"}, nil, activeGroup(10), nil)
+		_, err := svc.ResolveCanvasGroup(context.Background(), 7, CanvasGroupPurposeLogin)
+		require.ErrorIs(t, err, ErrUserNotActive)
+	})
+	t.Run("group not found propagated", func(t *testing.T) {
+		svc := newCanvasSvc(10, 20, activeUser(7), nil, nil, ErrGroupNotFound)
+		_, err := svc.ResolveCanvasGroup(context.Background(), 7, CanvasGroupPurposeLogin)
+		require.ErrorIs(t, err, ErrGroupNotFound)
+	})
+	t.Run("inactive group rejected", func(t *testing.T) {
+		g := activeGroup(10)
+		g.Status = "disabled"
+		svc := newCanvasSvc(10, 20, activeUser(7), nil, g, nil)
+		_, err := svc.ResolveCanvasGroup(context.Background(), 7, CanvasGroupPurposeLogin)
+		require.ErrorIs(t, err, ErrGroupNotAllowed)
+	})
+	t.Run("exclusive group without user allowed rejected", func(t *testing.T) {
+		g := activeGroup(10)
+		g.IsExclusive = true
+		// user has no AllowedGroups → CanBindGroup returns false
+		svc := newCanvasSvc(10, 20, &User{ID: 7, Status: "active"}, nil, g, nil)
+		_, err := svc.ResolveCanvasGroup(context.Background(), 7, CanvasGroupPurposeLogin)
+		require.ErrorIs(t, err, ErrGroupNotAllowed)
+	})
 }

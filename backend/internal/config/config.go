@@ -91,6 +91,7 @@ type Config struct {
 	Gateway                 GatewayConfig                 `mapstructure:"gateway"`
 	APIKeyAuth              APIKeyAuthCacheConfig         `mapstructure:"api_key_auth_cache"`
 	APIKeyCreate            APIKeyCreateConfig            `mapstructure:"api_key_create"`
+	Canvas                  CanvasConfig                  `mapstructure:"canvas"`
 	SubscriptionCache       SubscriptionCacheConfig       `mapstructure:"subscription_cache"`
 	SubscriptionMaintenance SubscriptionMaintenanceConfig `mapstructure:"subscription_maintenance"`
 	Dashboard               DashboardCacheConfig          `mapstructure:"dashboard_cache"`
@@ -1741,6 +1742,12 @@ type APIKeyAuthCacheConfig struct {
 	InvalidAbuse       InvalidAuthAbuseConfig `mapstructure:"invalid_abuse"`
 }
 
+// CanvasConfig 指向管理员已配置的分组，0 表示该用途不可用。
+type CanvasConfig struct {
+	LoginGroupID    int64 `mapstructure:"login_group_id"`
+	FallbackGroupID int64 `mapstructure:"fallback_group_id"`
+}
+
 // APIKeyCreateConfig 用户创建 API Key 的防滥用限制（0 表示不限制）
 type APIKeyCreateConfig struct {
 	// MaxActivePerUser 单个用户同时存在（未删除）的 API Key 上限
@@ -2401,6 +2408,8 @@ func setDefaults() {
 	viper.SetDefault("api_key_auth_cache.invalid_abuse.window_seconds", 60)
 	viper.SetDefault("api_key_auth_cache.invalid_abuse.block_seconds", 60)
 	viper.SetDefault("api_key_auth_cache.invalid_abuse.capacity", 16384)
+	viper.SetDefault("canvas.login_group_id", 0)
+	viper.SetDefault("canvas.fallback_group_id", 0)
 	viper.SetDefault("api_key_create.max_active_per_user", 200)
 	viper.SetDefault("api_key_create.max_per_user_per_hour", 60)
 
@@ -2785,6 +2794,9 @@ func (c *Config) Validate() error {
 		if c.Server.H2C.MaxUploadBufferPerStream <= 0 {
 			return fmt.Errorf("server.h2c.max_upload_buffer_per_stream must be positive")
 		}
+	}
+	if c.Canvas.LoginGroupID < 0 || c.Canvas.FallbackGroupID < 0 {
+		return fmt.Errorf("canvas.login_group_id and canvas.fallback_group_id must be non-negative")
 	}
 	if c.APIKeyCreate.MaxActivePerUser < 0 {
 		return fmt.Errorf("api_key_create.max_active_per_user must be non-negative")

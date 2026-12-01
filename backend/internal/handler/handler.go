@@ -71,7 +71,6 @@ type Handlers struct {
 	AsyncImage              *AsyncImageHandler
 	BatchImage              *BatchImageHandler
 	TaskLog                 *TaskLogHandler
-	CanvasGroupProvisioning *CanvasGroupProvisioningHandler
 }
 
 // BuildInfo contains build-time information
