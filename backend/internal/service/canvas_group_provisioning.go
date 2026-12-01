@@ -12,18 +12,9 @@ const (
 )
 
 var (
-	ErrCanvasGroupProvisioningPurpose = infraerrors.BadRequest(
-		"CANVAS_GROUP_PROVISIONING_PURPOSE_INVALID",
-		"canvas group provisioning purpose is invalid",
-	)
-	ErrCanvasGroupProvisioningUser = infraerrors.BadRequest(
-		"CANVAS_GROUP_PROVISIONING_USER_INVALID",
-		"canvas group provisioning user ID must be positive",
-	)
-	ErrCanvasGroupProvisioningResult = infraerrors.InternalServer(
-		"CANVAS_GROUP_PROVISIONING_RESULT_INVALID",
-		"canvas group provisioning repository returned an invalid result",
-	)
+	ErrCanvasGroupProvisioningPurpose = infraerrors.BadRequest("CANVAS_GROUP_PROVISIONING_PURPOSE_INVALID", "canvas group provisioning purpose is invalid")
+	ErrCanvasGroupProvisioningUser    = infraerrors.BadRequest("CANVAS_GROUP_PROVISIONING_USER_INVALID", "canvas group provisioning user ID must be positive")
+	ErrCanvasGroupNotConfigured       = infraerrors.ServiceUnavailable("CANVAS_GROUP_NOT_CONFIGURED", "no Canvas group configured for this purpose")
 )
 
 type CanvasGroupProvisioningResult struct {
@@ -34,32 +25,36 @@ type CanvasGroupProvisioningResult struct {
 	Status  string `json:"status"`
 }
 
-type CanvasGroupProvisioningRepository interface {
-	Ensure(ctx context.Context, userID int64, purpose string) (*CanvasGroupProvisioningResult, error)
-}
-
-type CanvasGroupProvisioningService struct {
-	repo CanvasGroupProvisioningRepository
-}
-
-func NewCanvasGroupProvisioningService(repo CanvasGroupProvisioningRepository) *CanvasGroupProvisioningService {
-	return &CanvasGroupProvisioningService{repo: repo}
-}
-
-func (s *CanvasGroupProvisioningService) Ensure(ctx context.Context, userID int64, purpose string) (*CanvasGroupProvisioningResult, error) {
+// ResolveCanvasGroup 与创建 Key 共用绑定权限校验，目标组由服务端配置决定。
+func (s *APIKeyService) ResolveCanvasGroup(ctx context.Context, userID int64, purpose string) (*CanvasGroupProvisioningResult, error) {
 	if userID <= 0 {
 		return nil, ErrCanvasGroupProvisioningUser
 	}
-	if purpose != CanvasGroupPurposeLogin && purpose != CanvasGroupPurposeFallback {
+	var groupID int64
+	switch purpose {
+	case CanvasGroupPurposeLogin:
+		groupID = s.cfg.Canvas.LoginGroupID
+	case CanvasGroupPurposeFallback:
+		groupID = s.cfg.Canvas.FallbackGroupID
+	default:
 		return nil, ErrCanvasGroupProvisioningPurpose
 	}
-
-	result, err := s.repo.Ensure(ctx, userID, purpose)
+	if groupID <= 0 {
+		return nil, ErrCanvasGroupNotConfigured
+	}
+	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if result == nil || result.UserID != userID || result.Purpose != purpose || result.GroupID <= 0 || result.Status != "active" {
-		return nil, ErrCanvasGroupProvisioningResult
+	if !user.IsActive() {
+		return nil, ErrUserNotActive
 	}
-	return result, nil
+	group, err := s.groupRepo.GetByIDLite(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if !group.IsActive() || !s.canUserBindGroup(ctx, user, group) {
+		return nil, ErrGroupNotAllowed
+	}
+	return &CanvasGroupProvisioningResult{UserID: userID, Purpose: purpose, GroupID: group.ID, Name: group.Name, Status: group.Status}, nil
 }

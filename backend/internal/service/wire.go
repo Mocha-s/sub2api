@@ -918,7 +918,7 @@ var ProviderSet = wire.NewSet(
 	ProvideBatchImageWorkerRuntime,
 	NewVideoTaskSettlementService,
 	NewVideoTaskService,
-	NewCanvasVideoPolicyService, NewCanvasVideoService, NewCanvasGroupProvisioningService, ProvideCanvasVideoWorker,
+	NewCanvasVideoPolicyService, NewCanvasVideoService, ProvideCanvasVideoWorker,
 	ProvideVideoTaskPoller,
 	ProvideVideoTaskSettlementReconciler,
 	ProvideMediaUsageRefundWorker,
