@@ -31,6 +31,7 @@ type CanvasGroupProvisioningResult struct {
 	Purpose string `json:"purpose"`
 	GroupID int64  `json:"group_id"`
 	Name    string `json:"name"`
+	Status  string `json:"status"`
 }
 
 type CanvasGroupProvisioningRepository interface {
@@ -57,7 +58,7 @@ func (s *CanvasGroupProvisioningService) Ensure(ctx context.Context, userID int6
 	if err != nil {
 		return nil, err
 	}
-	if result == nil || result.UserID != userID || result.Purpose != purpose || result.GroupID <= 0 {
+	if result == nil || result.UserID != userID || result.Purpose != purpose || result.GroupID <= 0 || result.Status != "active" {
 		return nil, ErrCanvasGroupProvisioningResult
 	}
 	return result, nil

@@ -18,7 +18,7 @@ type canvasProvisioningRepoStub struct{ calls []int64 }
 
 func (s *canvasProvisioningRepoStub) Ensure(_ context.Context, userID int64, purpose string) (*service.CanvasGroupProvisioningResult, error) {
 	s.calls = append(s.calls, userID)
-	return &service.CanvasGroupProvisioningResult{UserID: userID, Purpose: purpose, GroupID: 4, Name: "canvas-user-4-login"}, nil
+	return &service.CanvasGroupProvisioningResult{UserID: userID, Purpose: purpose, GroupID: 4, Name: "canvas-user-4-login", Status: "active"}, nil
 }
 
 func TestCanvasGroupProvisioningHandlerUsesJWTUser(t *testing.T) {

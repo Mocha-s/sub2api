@@ -61,7 +61,7 @@ func (r *canvasGroupProvisioningRepository) Ensure(ctx context.Context, userID i
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &service.CanvasGroupProvisioningResult{UserID: userID, Purpose: purpose, GroupID: groupID, Name: groupName}, nil
+	return &service.CanvasGroupProvisioningResult{UserID: userID, Purpose: purpose, GroupID: groupID, Name: groupName, Status: "active"}, nil
 }
 
 func canvasProvisionedGroupName(userID int64, purpose string) string {

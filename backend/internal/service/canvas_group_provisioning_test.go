@@ -39,13 +39,13 @@ func TestCanvasGroupProvisioningServiceEnsure(t *testing.T) {
 			name:       "login",
 			userID:     7,
 			purpose:    CanvasGroupPurposeLogin,
-			repoResult: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeLogin, GroupID: 101},
+			repoResult: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeLogin, GroupID: 101, Status: "active"},
 		},
 		{
 			name:       "fallback",
 			userID:     7,
 			purpose:    CanvasGroupPurposeFallback,
-			repoResult: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeFallback, GroupID: 102},
+			repoResult: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeFallback, GroupID: 102, Status: "active"},
 		},
 		{
 			name:    "rejects unknown purpose",
@@ -103,8 +103,8 @@ func TestCanvasGroupProvisioningServiceEnsureRejectsInvalidRepositoryResult(t *t
 		result *CanvasGroupProvisioningResult
 	}{
 		{name: "nil result", result: nil},
-		{name: "wrong user", result: &CanvasGroupProvisioningResult{UserID: 8, Purpose: CanvasGroupPurposeLogin, GroupID: 101}},
-		{name: "wrong purpose", result: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeFallback, GroupID: 101}},
+		{name: "wrong user", result: &CanvasGroupProvisioningResult{UserID: 8, Purpose: CanvasGroupPurposeLogin, GroupID: 101, Status: "active"}},
+		{name: "wrong purpose", result: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeFallback, GroupID: 101, Status: "active"}},
 		{name: "non-positive group", result: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeLogin, GroupID: 0}},
 	}
 
@@ -123,7 +123,7 @@ func TestCanvasGroupProvisioningServiceEnsureRejectsInvalidRepositoryResult(t *t
 
 func TestCanvasGroupProvisioningServiceEnsurePreservesInputsAcrossCalls(t *testing.T) {
 	repo := &canvasGroupProvisioningRepositoryFake{
-		result: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeLogin, GroupID: 101},
+		result: &CanvasGroupProvisioningResult{UserID: 7, Purpose: CanvasGroupPurposeLogin, GroupID: 101, Status: "active"},
 	}
 	svc := NewCanvasGroupProvisioningService(repo)
 
@@ -131,7 +131,7 @@ func TestCanvasGroupProvisioningServiceEnsurePreservesInputsAcrossCalls(t *testi
 	require.NoError(t, err)
 	require.Equal(t, int64(101), first.GroupID)
 
-	repo.result = &CanvasGroupProvisioningResult{UserID: 8, Purpose: CanvasGroupPurposeFallback, GroupID: 102}
+	repo.result = &CanvasGroupProvisioningResult{UserID: 8, Purpose: CanvasGroupPurposeFallback, GroupID: 102, Status: "active"}
 	second, err := svc.Ensure(context.Background(), 8, CanvasGroupPurposeFallback)
 	require.NoError(t, err)
 	require.Equal(t, int64(102), second.GroupID)
