@@ -244,7 +244,7 @@ export type ExclusiveMediaPreview = Array<{ model: string; billing_mode: string;
     id: string
     family: string
     mode: 'reliable' | 'balanced' | 'economy'
-    candidates: Array<{ source_model: string; account_id: number; price_usd: number; success_rate: number | null }>
+    candidates: Array<{ source_model: string; account_id: number; source_price_usd: number; sales_unit_price_usd: number; sales_order_price_usd: number; success_rate: number | null; request_resolution: string; baseline_preview: boolean }>
   }>
 }
 

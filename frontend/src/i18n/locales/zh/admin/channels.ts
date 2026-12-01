@@ -148,6 +148,8 @@ export default {
         canvasReferencePrice: '参考视频',
         canvasSaleHint: '固定销售价：普通视频与参考视频分别配置；来源线路只用于策略选线。',
         canvasFree: '免费',
+        canvasSourceCost: '来源成本',
+        canvasSalesPrice: '固定销售价',
         canvasVideoAddFamily: '添加模型系列',
         canvasVideoPreview: '预览候选线路及排序',
         canvasPreviewSeconds: '预览时长（秒）',

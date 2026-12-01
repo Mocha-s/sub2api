@@ -148,6 +148,8 @@ export default {
         canvasReferencePrice: 'Reference video',
         canvasSaleHint: 'Fixed sales price: configure standard and reference-video prices separately; source prices only select routes.',
         canvasFree: 'Free',
+        canvasSourceCost: 'Source cost',
+        canvasSalesPrice: 'Fixed sales price',
         canvasVideoAddFamily: 'Add model family',
         canvasVideoPreview: 'Preview ranked routes',
         canvasPreviewSeconds: 'Preview duration (seconds)',

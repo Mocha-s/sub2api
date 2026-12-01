@@ -260,7 +260,7 @@
                       <p v-if="!strategy.candidates.length" class="input-hint">{{ t('admin.channels.form.canvasPreviewNoCandidates') }}</p>
                       <ol v-else class="list-decimal pl-6">
                         <li v-for="candidate in strategy.candidates" :key="`${candidate.source_model}/${candidate.account_id}`">
-                          {{ candidate.source_model }} · #{{ candidate.account_id }} · {{ candidate.price_usd }} USD · {{ candidate.success_rate == null ? t('admin.channels.form.canvasPreviewUnknownRate') : `${candidate.success_rate}%` }}
+                          {{ candidate.source_model }} · #{{ candidate.account_id }} · {{ t('admin.channels.form.canvasSourceCost') }} {{ candidate.source_price_usd }} USD · {{ t('admin.channels.form.canvasSalesPrice') }} {{ candidate.sales_order_price_usd }} USD · {{ candidate.success_rate == null ? t('admin.channels.form.canvasPreviewUnknownRate') : `${candidate.success_rate}%` }}
                         </li>
                       </ol>
                     </li>
@@ -876,19 +876,18 @@ function validateCanvasVideoForm() {
 const mediaPreview = ref<Awaited<ReturnType<typeof adminAPI.channels.previewExclusiveMedia>> | null>(null)
 const previewSeconds = ref(5)
 const previewResolution = ref('720p')
-const previewRevision = ref(0)
 const mediaDraft = computed(() => form.source_group_id == null ? null : {
   ...formToAPI(), name: form.name.trim() || 'preview', source_group_id: form.source_group_id,
   ...(form.canvas_video_enabled ? { preview_seconds: previewSeconds.value, preview_resolution: previewResolution.value } : {}),
 })
-watch(mediaDraft, () => { mediaPreview.value = null; previewRevision.value++ }, { deep: true })
+watch(mediaDraft, () => { mediaPreview.value = null }, { deep: true })
 async function previewMedia() {
   const draft = mediaDraft.value
   if (!draft || !validateCanvasVideoForm()) return
   mediaPreview.value = null
   try {
     const result = await adminAPI.channels.previewExclusiveMedia(draft)
-    mediaPreview.value = result
+    if (draft === mediaDraft.value) mediaPreview.value = result
   } catch (err: unknown) {
     appStore.showError(extractApiErrorMessage(err, t('admin.channels.form.mediaPreviewFailed')))
   }
