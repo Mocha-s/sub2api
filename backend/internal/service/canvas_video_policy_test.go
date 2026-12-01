@@ -390,11 +390,12 @@ func TestCanvasVideoPolicyAssignsOpaqueModelWhenFamilyIsUnambiguous(t *testing.T
 	source, sale, cs := exclusiveMediaChannelFixture(PlatformOpenAI)
 	rows, err := cs.repo.ListAll(ctx)
 	require.NoError(t, err)
-	const family, model = "seedance-2.5", "provider-specific-video"
+	const family, model = "seedance-2.5", "seedance-2.5-standard"
 	price := .2
 	rows[0].ModelPricing = []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{model}, BillingMode: BillingModeVideo, VideoPricePerSecond: &price, VideoDefaultSeconds: testPtrInt(5)}}
 	rows[1].FeaturesConfig = map[string]any{"canvas_video": map[string]any{"families": []any{canvasTestFamily(family)}}}
-	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{source.ID: {canvasTestAccount(7, map[string]any{model: "provider-specific-upstream"})}}}
+	// 账户侧使用不透明 EP 别名（无版本号）：单家族配置下应归入 seedance-2.5
+	cs.mediaAccounts = codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{source.ID: {canvasTestAccount(7, map[string]any{model: "ep-opaque-id"})}}}
 	policy := NewCanvasVideoPolicyService(cs, &VideoTaskService{provider: NewAccountVideoTaskProvider(nil, nil)}, nil)
 
 	plan, err := policy.Quote(ctx, 0, sale.ID, family+"-reliable", []byte(`{"prompt":"p","seconds":5,"resolution":"720p"}`), true)

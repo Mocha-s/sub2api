@@ -73,6 +73,7 @@ func canvasFamilyKey(family string) (string, []string) {
 // Opaque aliases are neutral, but at least one ID must identify Seedance and explicit IDs must agree.
 func canvasRouteFamily(variants map[string]bool, fallback string, models ...string) string {
 	family := ""
+	anySeedance := false
 	for _, model := range models {
 		model = strings.ToLower(model)
 		loc := canvasSourceVersion.FindStringSubmatchIndex(model)
@@ -82,6 +83,7 @@ func canvasRouteFamily(variants map[string]bool, fallback string, models ...stri
 		if canvasSourceVersion.MatchString(model[loc[1]:]) {
 			return ""
 		}
+		anySeedance = true
 		tokens := strings.FieldsFunc(model[loc[1]:], func(r rune) bool {
 			return (r < 'a' || r > 'z') && (r < '0' || r > '9')
 		})
@@ -96,7 +98,11 @@ func canvasRouteFamily(variants map[string]bool, fallback string, models ...stri
 	if family != "" {
 		return family
 	}
-	return fallback
+	// 仅当至少一个 ID 识别为 Seedance 版本时才使用 fallback（单家族不透明路由）。
+	if anySeedance {
+		return fallback
+	}
+	return ""
 }
 
 func readCanvasVideoConfig(ch *Channel) (*canvasVideoConfig, json.RawMessage, error) {
