@@ -160,7 +160,7 @@ func TestCanvasVideoPreviewAndQuoteRankCompatibleRoutes(t *testing.T) {
 		require.Len(t, preview[i].Candidates, len(test.ids))
 		for j := range test.ids {
 			require.Equal(t, plan.Candidates[j].AccountID, preview[i].Candidates[j].AccountID)
-			require.Equal(t, plan.PriceUSD, preview[i].Candidates[j].PriceUSD)
+			require.Equal(t, plan.PriceUSD, preview[i].Candidates[j].SalesOrderPriceUSD)
 		}
 	}
 	require.Nil(t, preview[0].Candidates[3].SuccessRate)
