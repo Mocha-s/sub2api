@@ -6,6 +6,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCanvasFreeQuoteProductionChecksumIsCompatible(t *testing.T) {
+	require.True(t, isMigrationChecksumCompatible("254_canvas_video_free_quote.sql", "d389d1f2fe945ed04b86bd606ad284c444e178f49930335f17c2cb871573fc69", "b31bed8c1cfefc83aa116395eb6b617c1f62ddb062898d1f4ad308b4a5a16a15"))
+	require.False(t, isMigrationChecksumCompatible("254_canvas_video_free_quote.sql", "unknown", "b31bed8c1cfefc83aa116395eb6b617c1f62ddb062898d1f4ad308b4a5a16a15"))
+}
+
 func TestIsMigrationChecksumCompatible(t *testing.T) {
 	t.Run("054历史checksum可兼容", func(t *testing.T) {
 		ok := isMigrationChecksumCompatible(
