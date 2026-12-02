@@ -279,7 +279,7 @@ func TestJimengOpenAIVideosAdapterPreservesSeedance2VideoFields(t *testing.T) {
 	_, err := adapter.Create(withVideoTaskEndpoint(context.Background(), VideoTaskEndpointVideoGenerations), nil, body, "application/json", "seedance2.0-413-mini")
 
 	require.NoError(t, err)
-	require.JSONEq(t, `{"model":"seedance2.0-413-mini","prompt":"classroom","duration":11,"aspect_ratio":"3:4","resolution":"480p","generate_audio":true}`, string(provider.createBody))
+	require.JSONEq(t, `{"model":"seedance2.0-413-mini","prompt":"classroom","duration":11,"aspect_ratio":"3:4","resolution":"480p","generation_mode":"reference"}`, string(provider.createBody))
 }
 
 func TestJimengLegacyVideoRequestUsesOnlyLegacyModels(t *testing.T) {

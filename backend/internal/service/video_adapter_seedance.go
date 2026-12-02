@@ -281,7 +281,7 @@ func seedanceCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 			}
 		}
 	}
-	for _, key := range []string{"resolution", "generate_audio", "return_last_frame", "web_search", "content", "images", "videos", "audios"} {
+	for _, key := range []string{"resolution", "return_last_frame", "web_search", "content", "images", "videos", "audios"} {
 		if raw := payload[key]; len(raw) > 0 {
 			value, err := seedanceRawValue(raw)
 			if err != nil {

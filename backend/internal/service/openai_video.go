@@ -809,6 +809,17 @@ func normalizeJimengOpenAIVideoGenerationsBodyWithShape(body []byte, upstreamMod
 	}
 
 	if modernShape {
+		// Seedance models don't support generate_audio; strip it without other normalization
+		requestedModel := strings.ToLower(strings.TrimSpace(payload.Model))
+		upstreamLower := strings.ToLower(strings.TrimSpace(upstreamModel))
+		if strings.HasPrefix(requestedModel, "seedance") || strings.HasPrefix(requestedModel, "sd17-seedance") ||
+			strings.HasPrefix(upstreamLower, "seedance") || strings.HasPrefix(upstreamLower, "sd17-seedance") {
+			adapted, err := stripSeedanceUnsupportedFields(body)
+			if err != nil {
+				return nil, false, fmt.Errorf("invalid jimeng OpenAI video create JSON: %w", err)
+			}
+			return adapted, false, nil
+		}
 		adapted, err := openAIDurationCreateBody(body, upstreamModel)
 		if err != nil {
 			return nil, false, fmt.Errorf("invalid jimeng OpenAI video create JSON: %w", err)
@@ -821,6 +832,16 @@ func normalizeJimengOpenAIVideoGenerationsBodyWithShape(body []byte, upstreamMod
 		return nil, true, fmt.Errorf("invalid jimeng OpenAI video create JSON: %w", err)
 	}
 	return adapted, true, nil
+}
+
+func stripSeedanceUnsupportedFields(body []byte) ([]byte, error) {
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	// Remove only generate_audio which Seedance doesn't support; preserve all other fields
+	delete(payload, "generate_audio")
+	return json.Marshal(payload)
 }
 
 func hasJimengModernVideoFields(body []byte) bool {

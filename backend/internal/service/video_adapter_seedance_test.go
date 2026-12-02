@@ -23,7 +23,7 @@ func TestSeedanceAPIV1AdapterCreateConvertsRequestAndParsesAcceptedResponse(t *t
 		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
-		require.JSONEq(t, `{"model":"seedance-2.0","prompt":"city","duration":10,"ratio":"16:9","resolution":"720p","generate_audio":true}`, string(body))
+		require.JSONEq(t, `{"model":"seedance-2.0","prompt":"city","duration":10,"ratio":"16:9","resolution":"720p"}`, string(body))
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = io.WriteString(w, `{"code":0,"message":"accepted","data":{"id":123,"request_id":"idem-1","status":"queued","model":"seedance-2.0","duration":10,"ratio":"16:9","resolution":"720p","progress":0}}`)
 	}))
