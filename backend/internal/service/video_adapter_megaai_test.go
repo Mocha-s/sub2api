@@ -54,18 +54,27 @@ func TestMegaAiAllConfiguredModelsDispatchCanonicalRequests(t *testing.T) {
 					require.JSONEq(t, `"1080p"`, string(body["resolution"]))
 					require.JSONEq(t, `"16:9"`, string(body["ratio"]))
 					require.JSONEq(t, `["reference.mp4"]`, string(body["referenceVideos"]))
+					require.JSONEq(t, `["reference.mp3"]`, string(body["referenceAudios"]))
+					require.NotContains(t, body, "generate_audio")
 					require.NotContains(t, body, "size")
 					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"upstream-task","status":"queued"}`))}, nil
 				})}
 				account := &Account{ID: 736, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": base, "api_key": "test-key", "video_adapter": "megaai", "model_mapping": map[string]any{model: model}}}
 				adapter := &megaAiVideoAdapter{provider: &openAICompatibleVideoProvider{client: client}}
-				result, err := adapter.Create(context.Background(), account, []byte(`{"model":"client-alias","prompt":"waves","seconds":"15.0","size":"1920x1080","referenceVideos":["reference.mp4"]}`), "application/json", account.GetMappedModel(model))
+				result, err := adapter.Create(context.Background(), account, []byte(`{"model":"client-alias","prompt":"waves","seconds":"15.0","size":"1920x1080","generate_audio":true,"referenceVideos":["reference.mp4"],"referenceAudios":["reference.mp3"]}`), "application/json", account.GetMappedModel(model))
 				require.NoError(t, err)
 				require.Equal(t, 1, calls)
 				require.Equal(t, "upstream-task", result.ProviderTaskID)
 			})
 		}
 	}
+}
+
+func TestMegaAiCreateBodyOmitsAudioToggleButPreservesAudioReferences(t *testing.T) {
+	body, err := megaAiCreateBody([]byte(`{"model":"client-model","prompt":"waves","seconds":15,"generate_audio":true,"referenceAudios":["https://cdn.example/audio.mp3"],"images":["https://cdn.example/image.jpg"]}`), "new-model-added-by-mapping")
+
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"new-model-added-by-mapping","prompt":"waves","duration":15,"referenceAudios":["https://cdn.example/audio.mp3"],"images":["https://cdn.example/image.jpg"]}`, string(body))
 }
 
 func TestMegaAiDurationAndSizeNormalization(t *testing.T) {

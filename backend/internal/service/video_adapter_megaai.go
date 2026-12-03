@@ -215,7 +215,7 @@ func megaAiCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 		}
 	}
 	for _, key := range []string{"resolution", "seed", "referenceImages", "referenceVideos", "referenceAudios",
-		"generate_audio", "content", "images", "videos", "audios"} {
+		"content", "images", "videos", "audios"} {
 		if raw := payload[key]; len(raw) > 0 {
 			v, err := seedanceRawValue(raw)
 			if err != nil {
