@@ -185,6 +185,19 @@ func TestUsageLog_AccountCostDoesNotMultiplyVideoSettlementsTwice(t *testing.T) 
 	require.InDelta(t, 16.5, daily, 1e-9)
 }
 
+// 退款由独立结算事务记录；普通用量写入不得直接留下退款金额。
+func seedUsageRefundProjection(t *testing.T, tx sqlExecutor, usage *service.UsageLog) {
+	t.Helper()
+	res, err := tx.ExecContext(t.Context(), `UPDATE usage_logs
+		SET refunded_cost=$2, refunded_total_cost=$3, refunded_account_cost=$4,
+		    refund_status='refunded', refunded_at=$5, refund_reason='fixture'
+		WHERE id=$1 AND refund_status='none' AND refunded_at IS NULL AND refund_reason IS NULL
+		  AND refunded_cost=0 AND refunded_total_cost=0 AND refunded_account_cost=0`,
+		usage.ID, usage.RefundedCost, usage.RefundedTotalCost, usage.RefundedAccountCost, usage.RefundedAt)
+	require.NoError(t, err)
+	require.NoError(t, requireOneRow(res, "seed refund projection"))
+}
+
 func TestUsageLog_GetStatsWithFilters_UsesNetRefundedCosts(t *testing.T) {
 	ctx := context.Background()
 	tx := testEntTx(t)
@@ -200,8 +213,10 @@ func TestUsageLog_GetStatsWithFilters_UsesNetRefundedCosts(t *testing.T) {
 		{UserID: user.ID, APIKeyID: apiKey.ID, AccountID: account.ID, Model: "video-a", TotalCost: 10, ActualCost: 10, AccountStatsCost: &accountGrossA, RefundedTotalCost: 4, RefundedCost: 4, RefundedAccountCost: 4, RefundedAt: &refundedAt, CreatedAt: now},
 		{UserID: user.ID, APIKeyID: apiKey.ID, AccountID: account.ID, Model: "video-b", TotalCost: 8, ActualCost: 8, AccountStatsCost: &accountGrossB, RefundedTotalCost: 8, RefundedCost: 8, RefundedAccountCost: 8, RefundedAt: &refundedAt, CreatedAt: now},
 	} {
-		_, err := repo.Create(ctx, usage)
+		inserted, err := repo.Create(ctx, usage)
 		require.NoError(t, err)
+		require.True(t, inserted)
+		seedUsageRefundProjection(t, tx, usage)
 	}
 
 	start, end := now.Add(-time.Hour), now.Add(time.Hour)
@@ -211,9 +226,13 @@ func TestUsageLog_GetStatsWithFilters_UsesNetRefundedCosts(t *testing.T) {
 	require.InDelta(t, 6, stats.TotalActualCost, 1e-9)
 	require.NotNil(t, stats.TotalAccountCost)
 	require.InDelta(t, 6, *stats.TotalAccountCost, 1e-9)
-	for _, endpoint := range stats.Endpoints {
-		require.NotEqual(t, "video-b", endpoint.Endpoint)
-	}
+	require.Equal(t, []usagestats.EndpointStat{{Endpoint: "unknown", Requests: 2, Cost: 6, ActualCost: 6}}, stats.Endpoints)
+
+	trend, err := repo.GetUsageTrendWithUsageFilters(ctx, start, end, "hour", usagestats.UsageLogFilters{UserID: user.ID})
+	require.NoError(t, err)
+	require.Len(t, trend, 1)
+	require.InDelta(t, 6, trend[0].Cost, 1e-9)
+	require.InDelta(t, 6, trend[0].ActualCost, 1e-9)
 }
 
 func TestUsageLog_RefundedCosts_PreaggregationReadersAndSuccessRanking(t *testing.T) {
@@ -238,16 +257,25 @@ func TestUsageLog_RefundedCosts_PreaggregationReadersAndSuccessRanking(t *testin
 	hourStart := dayStart.Add(3 * time.Hour)
 	accountGrossA, accountGrossB := 10.0, 8.0
 	refundedAt := hourStart.Add(15 * time.Minute)
-	for _, usage := range []*service.UsageLog{
+	usages := []*service.UsageLog{
 		{UserID: partialUser.ID, APIKeyID: partialKey.ID, AccountID: account.ID, Model: "refund-partial", InputTokens: 1, TotalCost: 10, ActualCost: 10, AccountStatsCost: &accountGrossA, RefundedTotalCost: 4, RefundedCost: 4, RefundedAccountCost: 4, RefundedAt: &refundedAt, CreatedAt: hourStart.Add(5 * time.Minute)},
 		{UserID: fullUser.ID, APIKeyID: fullKey.ID, AccountID: account.ID, Model: "refund-full", InputTokens: 1, TotalCost: 8, ActualCost: 8, AccountStatsCost: &accountGrossB, RefundedTotalCost: 8, RefundedCost: 8, RefundedAccountCost: 8, RefundedAt: &refundedAt, CreatedAt: hourStart.Add(10 * time.Minute)},
-	} {
-		_, err := repo.Create(ctx, usage)
+	}
+	for _, usage := range usages {
+		inserted, err := repo.Create(ctx, usage)
 		require.NoError(t, err)
+		require.True(t, inserted)
 	}
 
 	aggRepo := newDashboardAggregationRepositoryWithSQL(tx)
 	require.NoError(t, aggRepo.AggregateRange(ctx, hourStart, hourStart.Add(time.Hour)))
+	for _, usage := range usages {
+		seedUsageRefundProjection(t, tx, usage)
+	}
+	// 迟到的退款要更新已有汇总，重复计算不得再加一次。
+	for range 2 {
+		require.NoError(t, aggRepo.AggregateRange(ctx, hourStart, hourStart.Add(time.Hour)))
+	}
 	assertPersisted := func(table, bucketColumn string, bucket any) {
 		var grossTotal, refundTotal, grossActual, refundActual, grossAccount, refundAccount float64
 		err := scanSingleRow(ctx, tx, `SELECT total_cost,refunded_total_cost,actual_cost,refunded_cost,account_cost,refunded_account_cost FROM `+table+` WHERE `+bucketColumn+`=$1`, []any{bucket},
@@ -304,6 +332,7 @@ func TestUsageLog_RefundedCosts_PreaggregationReadersAndSuccessRanking(t *testin
 	require.NoError(t, err)
 	require.Len(t, ranking.Ranking, 2)
 	require.Equal(t, int64(2), ranking.TotalRequests)
+	require.InDelta(t, 9, ranking.TotalActualCost, 1e-9)
 	for _, item := range ranking.Ranking {
 		require.NotEqual(t, fullUser.ID, item.UserID)
 	}
