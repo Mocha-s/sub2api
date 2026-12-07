@@ -9,6 +9,13 @@ type SanitizeOptions = {
   allowDataUrl?: boolean
 }
 
+export function internalRedirectPath(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\r\n\t]/.test(value)) return undefined
+  const url = new URL(value, window.location.origin)
+  if (url.origin !== window.location.origin || url.pathname.startsWith('//')) return undefined
+  return url.pathname + url.search + url.hash
+}
+
 export function sanitizeUrl(value: string, options: SanitizeOptions = {}): string {
   const trimmed = value.trim()
   if (!trimmed) {

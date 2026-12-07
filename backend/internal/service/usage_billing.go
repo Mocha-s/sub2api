@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
 
 var ErrUsageBillingRequestIDRequired = errors.New("usage billing request_id is required")
 var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerprint conflict")
+var ErrTeamUsageBillingUnavailable = errors.New("team usage requires a valid payment identity and transactional billing")
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
@@ -23,6 +25,11 @@ type UsageBillingCommand struct {
 	RequestPayloadHash string
 
 	UserID              int64
+	TeamID              *int64
+	TeamAdmissionID     string
+	TeamUsageTotalCost  float64
+	TeamUsageAt         time.Time
+	TeamUsageLog        *UsageLog
 	AccountID           int64
 	SubscriptionID      *int64
 	AccountType         string
@@ -46,24 +53,28 @@ type UsageBillingCommand struct {
 }
 
 type MediaRefundEffectSnapshot struct {
-	RequestID           string
-	APIKeyID            int64
-	UserID              int64
-	AccountID           int64
-	GroupID             *int64
-	SubscriptionID      *int64
-	Platform            string
-	BillingType         int8
-	TotalCost           float64
-	ActualCost          float64
-	BalanceCost         float64
-	SubscriptionCost    float64
-	APIKeyQuotaCost     float64
-	APIKeyRateLimitCost float64
-	AccountQuotaCost    float64
-	PlatformQuotaCost   float64
-	AccountStatsCost    float64
-	WindowSnapshot      map[string]string
+	TeamID               *int64
+	PayerUserID          *int64
+	TeamMemberID         *int64
+	TeamMemberQuotaEpoch *int64
+	RequestID            string
+	APIKeyID             int64
+	UserID               int64
+	AccountID            int64
+	GroupID              *int64
+	SubscriptionID       *int64
+	Platform             string
+	BillingType          int8
+	TotalCost            float64
+	ActualCost           float64
+	BalanceCost          float64
+	SubscriptionCost     float64
+	APIKeyQuotaCost      float64
+	APIKeyRateLimitCost  float64
+	AccountQuotaCost     float64
+	PlatformQuotaCost    float64
+	AccountStatsCost     float64
+	WindowSnapshot       map[string]string
 }
 
 func (c *UsageBillingCommand) Normalize() {
@@ -151,6 +162,9 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 		c.APIKeyRateLimitCost,
 		c.AccountQuotaCost,
 	)
+	if c.TeamID != nil {
+		raw += fmt.Sprintf("|team:%d|total:%.8f", *c.TeamID, c.TeamUsageTotalCost)
+	}
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
 	}
@@ -185,6 +199,7 @@ type AccountQuotaState struct {
 }
 
 type UsageBillingApplyResult struct {
+	PayerUserID          *int64 // personal payer for a late team charge
 	Applied              bool
 	APIKeyQuotaExhausted bool
 	NewBalance           *float64           // post-deduction balance (nil = no balance deduction)

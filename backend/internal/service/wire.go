@@ -71,8 +71,8 @@ func ProvideVideoTaskSettlementReconciler(repo VideoTaskSettlementRepository, se
 	return reconciler
 }
 
-func ProvideMediaUsageRefundWorker(repo MediaUsageRefundRepository) *MediaUsageRefundWorker {
-	worker := NewMediaUsageRefundWorker(repo)
+func ProvideMediaUsageRefundWorker(repo MediaUsageRefundRepository, billing *BillingCacheService) *MediaUsageRefundWorker {
+	worker := NewMediaUsageRefundWorker(repo, billing)
 	worker.Start()
 	return worker
 }
@@ -862,8 +862,13 @@ func ProvideBillingCacheService(
 	rateRepo UserGroupRateRepository,
 	cfg *config.Config,
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
+	usageRepo UsageBillingRepository,
 ) *BillingCacheService {
-	return NewBillingCacheService(cache, userRepo, subRepo, apiKeyRepo, rpmCache, rateRepo, cfg, userPlatformQuotaRepo)
+	svc := NewBillingCacheService(cache, userRepo, subRepo, apiKeyRepo, rpmCache, rateRepo, cfg, userPlatformQuotaRepo)
+	if admission, ok := usageRepo.(TeamBillingAdmissionRepository); ok {
+		svc.SetTeamBillingAdmission(admission)
+	}
+	return svc
 }
 
 // ProvideAPIKeyService wires APIKeyService and connects rate-limit cache invalidation.
@@ -877,10 +882,19 @@ func ProvideAPIKeyService(
 	cfg *config.Config,
 	billingCacheService *BillingCacheService,
 	concurrencyService *ConcurrencyService,
+	teams TeamRepository,
+	settings *SettingService,
 ) *APIKeyService {
 	svc := NewAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg)
 	svc.SetRateLimitCacheInvalidator(billingCacheService)
 	svc.SetConcurrencyService(concurrencyService)
+	svc.SetTeamAuthDependencies(teams, settings)
+	return svc
+}
+
+func ProvideTeamService(repo TeamRepository, billing *BillingCacheService, auth APIKeyAuthCacheInvalidator, settings *SettingService, concurrency ConcurrencyCache) *TeamService {
+	svc := NewTeamService(repo, billing, auth, settings)
+	svc.SetConcurrencyCache(concurrency)
 	return svc
 }
 
@@ -891,6 +905,8 @@ var ProviderSet = wire.NewSet(
 	NewPasskeyService,
 	NewUserService,
 	ProvideAPIKeyService,
+	ProvideTeamService,
+	NewTeamAPIKeyService,
 	ProvideAPIKeyAuthCacheInvalidator,
 	ProvideAuthCacheInvalidationWorker,
 	NewGroupService,

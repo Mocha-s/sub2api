@@ -54,7 +54,7 @@ func (h *VideoTaskHandler) ReplayCanvasVideo(c *gin.Context, key *service.APIKey
 	if !service.IsCanvasVideoStrategyID(gjson.GetBytes(body, "model").String()) {
 		return false
 	}
-	scope := service.CanvasVideoScope{UserID: key.UserID, APIKeyID: key.ID, SalesGroupID: key.Group.ID, ChannelID: channelID}
+	scope := service.CanvasVideoScope{UserID: key.UserID, APIKeyID: key.ID, TeamID: key.TeamID, TeamKeyHash: key.TeamKeyHash, SalesGroupID: key.Group.ID, ChannelID: channelID}
 	j, err := h.canvas.Replay(c.Request.Context(), scope, body, c.GetHeader("Idempotency-Key"))
 	if j == nil && err == nil {
 		return false
@@ -81,7 +81,7 @@ func (h *VideoTaskHandler) CanvasVideo(c *gin.Context, key *service.APIKey, ch *
 		videoTaskErrorResponse(c, 503, "server_error", "Video service unavailable")
 		return
 	}
-	scope := service.CanvasVideoScope{UserID: key.UserID, APIKeyID: key.ID, SalesGroupID: key.Group.ID, ChannelID: ch.ID}
+	scope := service.CanvasVideoScope{UserID: key.UserID, APIKeyID: key.ID, TeamID: key.TeamID, TeamKeyHash: key.TeamKeyHash, SalesGroupID: key.Group.ID, ChannelID: ch.ID}
 	if c.Request.Method == http.MethodGet && (path == "models" || path == "models/:model") {
 		models, err := h.canvas.List(ctx, scope)
 		if err != nil {

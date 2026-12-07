@@ -251,6 +251,10 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if parent == nil {
 		return base
 	}
+	base = service.WithInflightReservation(base, service.InflightReservationFromContext(parent))
+	if group, ok := service.CompositeBillingGroupFromContext(parent); ok {
+		base = service.WithCompositeBillingGroup(base, group)
+	}
 	if offer := service.ExclusiveMediaFromContext(parent); offer != nil {
 		base = service.WithExclusiveMediaOffer(base, offer)
 	}
@@ -2136,6 +2140,29 @@ type openAIWSTurnAPIKeyLookup interface {
 	GetByKey(ctx context.Context, key string) (*service.APIKey, error)
 }
 
+// A team connection may only keep using the original bearer, actor and sales group.
+func refreshTeamWSCredential(ctx context.Context, lookup openAIWSTurnAPIKeyLookup, conn *service.APIKey, clientIP string) (*service.APIKey, error) {
+	if conn == nil || conn.TeamID == nil || conn.GroupID == nil || conn.Group == nil || lookup == nil || conn.Key == "" {
+		return nil, service.ErrTeamForbidden
+	}
+	key, err := lookup.GetByKey(ctx, conn.Key)
+	if err != nil {
+		return nil, err
+	}
+	if key == nil || key.ID != conn.ID || key.UserID != conn.UserID || key.User == nil || !key.User.IsActive() ||
+		key.TeamID == nil || *key.TeamID != *conn.TeamID || key.TeamKeyHash == "" || key.TeamKeyHash != conn.TeamKeyHash ||
+		key.GroupID == nil || *key.GroupID != *conn.GroupID || !service.TeamGatewayGroupAllowed(key.Group) || key.Group.Platform != conn.Group.Platform ||
+		!key.IsActive() || key.IsExpired() || key.IsQuotaExhausted() {
+		return nil, service.ErrTeamForbidden
+	}
+	if len(key.IPWhitelist) > 0 || len(key.IPBlacklist) > 0 {
+		if allowed, _ := ip.CheckIPRestrictionWithCompiledRules(clientIP, key.CompiledIPWhitelist, key.CompiledIPBlacklist); !allowed {
+			return nil, service.ErrTeamForbidden
+		}
+	}
+	return key, nil
+}
+
 // openAIWSTurnBillingAPIKeys 按 turn 号保存每个 turn 计费用的 API Key 快照。
 //
 // API Key 认证快照只在建连时取一次。若连接内所有 turn 共用它，分组定价（倍率、
@@ -2540,6 +2567,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// Keep the client model in the frame for admission, response identity and usage.
 	// Apply the resolved upstream model through MapRequestModel on every turn.
 	wsRouteModel := reqModel
+	connectionKey := apiKey
 	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 		decision, resolveErr := h.compositeResolver.Resolve(c.Request.Context(), apiKey.Group.ID, reqModel, service.CompositeRouteEndpointResponses)
 		if resolveErr != nil {
@@ -2712,14 +2740,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 	// 余额模式在途预留（会话级）：按首帧估算一次，会话期间续期；每轮计费任务接管引用，
 	// 会话结束且所有轮次扣减落地后释放。
-	inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, firstMessage))
-	if inflightErr != nil {
-		reqLog.Info("openai.websocket_inflight_reservation_rejected", zap.Error(inflightErr))
-		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
-		return
+	if apiKey.TeamID == nil {
+		inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, firstMessage))
+		if inflightErr != nil {
+			reqLog.Info("openai.websocket_inflight_reservation_rejected", zap.Error(inflightErr))
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+			return
+		}
+		defer inflightDone()
+		ctx = inflightCtx
 	}
-	defer inflightDone()
-	ctx = inflightCtx
 
 	// A WebSocket may outlive a key's remaining spending window. Recheck
 	// after acquiring turn slots, including the first account-selection wait.
@@ -2995,6 +3025,51 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// 后续 turn 的计费分组同样在 BeforeTurn 经认证缓存重取，使分组调价对
 		// 已打开的连接生效。
 		var turnBillingAPIKeys openAIWSTurnBillingAPIKeys
+		var teamTurns sync.Map // turn number -> context with its own admission
+		teamACLIP := ip.GetSecurityClientIP(c, h.cfg.TrustForwardedIPForAPIKeyACL())
+		admitTeamTurn := func(turn int, payload []byte, model string) error {
+			turnCtx := ctx
+			if h.apiKeyService == nil {
+				return service.ErrBillingServiceUnavailable
+			}
+			key, err := refreshTeamWSCredential(ctx, h.apiKeyService, connectionKey, teamACLIP)
+			if err != nil {
+				return err
+			}
+			models := append([]string{model}, requestmodel.FromBodyCandidates("", "application/json", payload)...)
+			if blockedModelAllowlistCandidate(key.Group, models) != "" {
+				return service.ErrTeamForbidden
+			}
+			if key.Group.Platform == service.PlatformComposite {
+				decision, err := h.compositeResolver.Resolve(ctx, *key.GroupID, model, service.CompositeRouteEndpointResponses)
+				if err != nil {
+					return err
+				}
+				if !decision.Matched || model != reqModel || decision.TargetPlatform != requestPlatform || decision.UpstreamModel != wsRouteModel {
+					return service.ErrTeamForbidden
+				}
+				turnCtx = service.WithCompositeBillingGroup(ctx, key.Group)
+				if scoped, ok := service.EffectiveCompositeAPIKey(key, decision); ok {
+					key = scoped
+				}
+				if *key.GroupID != *apiKey.GroupID || !service.TeamGatewayGroupAllowed(key.Group) || blockedModelAllowlistCandidate(key.Group, models) != "" {
+					return service.ErrTeamForbidden
+				}
+			}
+			turnCtx = withOpenAIWSTurnBillingGroup(turnCtx, key)
+			if turn > 1 {
+				if err := h.billingCacheService.CheckBillingEligibility(turnCtx, key.User, key, key.Group, nil, service.QuotaPlatform(turnCtx, key)); err != nil {
+					return err
+				}
+			}
+			turnCtx, _, err = reserveInflightBalanceCtx(turnCtx, h.billingCacheService, h.gatewayService, key, nil, tokenInflightEstimate(model, payload))
+			if err != nil {
+				return err
+			}
+			turnBillingAPIKeys.set(turn, key)
+			teamTurns.Store(turn, turnCtx)
+			return nil
+		}
 		// Passthrough ingress does not invoke BeforeTurn for the first frame.
 		if err := checkSimpleModeTurnBilling(); err != nil {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
@@ -3037,7 +3112,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 帧内重复 model 键/大小写变体/嵌套 session.model 额外逐一校验，
 				// 防止候选集非空时掩盖被轮换掉的禁用模型。
 				candidates := append([]string{model}, requestmodel.FromBodyCandidates("", "application/json", payload)...)
-				if blocked := blockedModelAllowlistCandidate(apiKey.Group, candidates); blocked != "" {
+				if apiKey.TeamID != nil {
+					if err := admitTeamTurn(turn, payload, model); err != nil {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "team billing authorization failed", err)
+					}
+				}
+				if blocked := blockedModelAllowlistCandidate(turnBillingAPIKeys.forTurn(turn, apiKey).Group, candidates); blocked != "" {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked), nil)
@@ -3055,7 +3135,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				setOpsRequestContext(c, model, true)
 				routeModel := model
-				if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+				if connectionKey.Group != nil && connectionKey.Group.Platform == service.PlatformComposite {
 					// The account, target platform and route context are connection-scoped.
 					// A different public model needs a new connection and fresh resolution.
 					if model != reqModel {
@@ -3082,7 +3162,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
 				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
 				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
-				turnBillingCtx := turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
+				var turnBillingCtx context.Context
+				if apiKey.TeamID != nil {
+					stored, ok := teamTurns.Load(turn)
+					if !ok {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "missing team billing authorization", nil)
+					}
+					turnBillingCtx = stored.(context.Context)
+				} else {
+					turnBillingCtx = turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
+				}
 				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
 					reqLog.Info("openai.websocket_turn_profit_vetoed",
@@ -3123,6 +3212,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return checkSimpleModeTurnBilling()
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
+				usageCtx := ctx
+				if stored, ok := teamTurns.LoadAndDelete(turn); ok {
+					usageCtx = stored.(context.Context)
+					defer service.InflightReservationFromContext(usageCtx).HandlerDone()
+				}
 				turnStart := getTurnStart(turn)
 				cyberBlockBody := takeCyberTurnBody(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
@@ -3153,7 +3247,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				turnUsageFields := turnMapping.ToUsageFields(turnRequestedModel, turnUpstreamModel)
 				cyberMarked := service.GetOpsCyberPolicy(c) != nil
-				h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, turnRequestedModel, turnErr != nil, cyberBlockBody, turnUsageFields, requestPayloadHash)
+				h.recordCyberPolicyIfMarked(c, turnBillingAPIKeys.forTurn(turn, apiKey), account, subscription, turnRequestedModel, turnErr != nil, cyberBlockBody, turnUsageFields, requestPayloadHash, usageCtx)
 				cyberBlockedThisConn, cyberBlockPendingAfterFailover = advanceOpenAIWSCyberBlockState(
 					cyberBlockedThisConn,
 					cyberBlockPendingAfterFailover,
@@ -3201,7 +3295,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
+				h.submitOpenAIUsageRecordTask(usageCtx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
 						APIKey:             turnBillingAPIKey,
@@ -3251,7 +3345,24 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		for {
-			err := h.gatewayService.ProxyResponsesWebSocketFromClient(ctx, c, wsConn, account, token, wsFirstMessage, hooks)
+			if apiKey.TeamID != nil {
+				model := strings.TrimSpace(gjson.GetBytes(wsFirstMessage, "model").String())
+				if model == "" {
+					model = reqModel
+				}
+				if err := admitTeamTurn(1, wsFirstMessage, model); err != nil {
+					closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "team billing authorization failed")
+					return
+				}
+			}
+			err := func() error {
+				defer teamTurns.Range(func(k, v any) bool {
+					teamTurns.Delete(k)
+					service.InflightReservationFromContext(v.(context.Context)).HandlerDone()
+					return true
+				})
+				return h.gatewayService.ProxyResponsesWebSocketFromClient(ctx, c, wsConn, account, token, wsFirstMessage, hooks)
+			}()
 			if err == nil {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))
 				return
@@ -3473,6 +3584,10 @@ func getContextInt64(c *gin.Context, key string) (int64, bool) {
 
 func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
 	if task == nil {
+		return
+	}
+	if service.InflightReservationFromContext(parent).IsTeamRequest() {
+		h.submitMandatoryUsageRecordTask(parent, task)
 		return
 	}
 	task, abandon := wrapUsageRecordTaskContext(parent, task)
@@ -4369,7 +4484,7 @@ func (h *OpenAIGatewayHandler) enqueueCyberSessionBlockedOpsEntry(c *gin.Context
 // 并在 forward 返回错误时写一条 tokens=0 用量行。标记由 gateway 服务层在透传 cyber 后设置；
 // 当前请求已发给用户，本方法只做事后记录，不影响响应。forwardErrored 为 true 时才写用量行，
 // 避免与正常 RecordUsage(forward 成功路径)重复。每请求至多记录一次。
-func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, channelFields service.ChannelUsageFields, requestPayloadHash string) {
+func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey *service.APIKey, account *service.Account, subscription *service.UserSubscription, model string, forwardErrored bool, cyberBlockBody []byte, channelFields service.ChannelUsageFields, requestPayloadHash string, turnCtx ...context.Context) {
 	mark := service.GetOpsCyberPolicy(c)
 	if mark == nil {
 		return
@@ -4421,6 +4536,9 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 	if c.Request != nil {
 		requestCtx = c.Request.Context()
 	}
+	if len(turnCtx) != 0 {
+		requestCtx = turnCtx[0]
+	}
 	platform := resolveOpsPlatform(requestCtx, apiKey, guessPlatformFromPath(requestPath))
 	var clientRequestID, userAgent, clientIPStr string
 	if c.Request != nil {
@@ -4461,6 +4579,30 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 			cancel()
 		}
 	}
+
+	if forwardErrored && gwSvc != nil {
+		h.submitMandatoryUsageRecordTask(requestCtx, func(ctx context.Context) {
+			gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
+				APIKey:             apiKey,
+				Account:            account,
+				Subscription:       subscription,
+				RequestID:          requestID,
+				Model:              model,
+				Stream:             stream,
+				InputTokens:        mark.UpstreamInTok,
+				OutputTokens:       mark.UpstreamOutTok,
+				InboundEndpoint:    inboundEndpoint,
+				UpstreamEndpoint:   upstreamEndpoint,
+				UserAgent:          userAgent,
+				IPAddress:          clientIPStr,
+				SessionID:          sessionID,
+				RequestPayloadHash: requestPayloadHash,
+				APIKeyService:      apiKeySvc,
+				NativeCompactionV2: nativeCompactionV2,
+				ChannelUsageFields: channelFields,
+			})
+		})
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -4481,27 +4623,6 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 				UpstreamStatus:  mark.UpstreamStatus,
 				UpstreamInTok:   mark.UpstreamInTok,
 				UpstreamOutTok:  mark.UpstreamOutTok,
-			})
-		}
-		if forwardErrored && gwSvc != nil {
-			gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
-				APIKey:             apiKey,
-				Account:            account,
-				Subscription:       subscription,
-				RequestID:          requestID,
-				Model:              model,
-				Stream:             stream,
-				InputTokens:        mark.UpstreamInTok,
-				OutputTokens:       mark.UpstreamOutTok,
-				InboundEndpoint:    inboundEndpoint,
-				UpstreamEndpoint:   upstreamEndpoint,
-				UserAgent:          userAgent,
-				IPAddress:          clientIPStr,
-				SessionID:          sessionID,
-				RequestPayloadHash: requestPayloadHash,
-				APIKeyService:      apiKeySvc,
-				NativeCompactionV2: nativeCompactionV2,
-				ChannelUsageFields: channelFields,
 			})
 		}
 		if opsSvc != nil {

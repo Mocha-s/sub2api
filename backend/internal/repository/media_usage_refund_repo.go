@@ -14,25 +14,26 @@ import (
 )
 
 type mediaRefundSnapshotRow struct {
-	id                 int64
-	requestID          string
-	apiKeyID           int64
-	userID             int64
-	accountID          int64
-	groupID            sql.NullInt64
-	subscriptionID     sql.NullInt64
-	platform           string
-	billingType        int8
-	totalCost          float64
-	actualCost         float64
-	balanceCost        float64
-	subscriptionCost   float64
-	apiKeyQuotaCost    float64
-	apiKeyRateCost     float64
-	accountQuotaCost   float64
-	platformQuotaCost  float64
-	accountStatsCost   float64
-	windowSnapshotJSON []byte
+	id                                                      int64
+	requestID                                               string
+	apiKeyID                                                int64
+	userID                                                  int64
+	accountID                                               int64
+	groupID                                                 sql.NullInt64
+	teamID, payerUserID, teamMemberID, teamMemberQuotaEpoch sql.NullInt64
+	subscriptionID                                          sql.NullInt64
+	platform                                                string
+	billingType                                             int8
+	totalCost                                               float64
+	actualCost                                              float64
+	balanceCost                                             float64
+	subscriptionCost                                        float64
+	apiKeyQuotaCost                                         float64
+	apiKeyRateCost                                          float64
+	accountQuotaCost                                        float64
+	platformQuotaCost                                       float64
+	accountStatsCost                                        float64
+	windowSnapshotJSON                                      []byte
 }
 
 type mediaRefundUsageRow struct {
@@ -40,6 +41,7 @@ type mediaRefundUsageRow struct {
 	refundedCost  float64
 	refundedTotal float64
 	refundStatus  string
+	teamID        sql.NullInt64
 }
 
 func (r *usageBillingRepository) RefundMediaUsage(ctx context.Context, cmd *service.MediaUsageRefundCommand) (*service.MediaUsageRefundResult, error) {
@@ -120,7 +122,7 @@ func (r *usageBillingRepository) refundMediaUsageOnce(ctx context.Context, cmd *
 		return mediaRefundResult(snapshot, false, refundActual, refundTotal), nil
 	}
 
-	if err := reverseMediaSnapshot(ctx, tx, snapshot, ratio); err != nil {
+	if err := reverseMediaSnapshot(ctx, tx, snapshot, cmd.Scope, ratio); err != nil {
 		return nil, err
 	}
 	refundActual = service.QuantizeUsageBillingAmount(snapshot.actualCost * ratio)
@@ -153,12 +155,15 @@ func (r *usageBillingRepository) ensureMediaRefundEvent(ctx context.Context, cmd
 	}
 	defer func() { _ = tx.Rollback() }()
 	snapshot := &mediaRefundSnapshotRow{}
-	if err := tx.QueryRowContext(ctx, `SELECT id,request_id,api_key_id,user_id,account_id,group_id,subscription_id,platform,billing_type,total_cost,actual_cost,balance_cost,subscription_cost,api_key_quota_cost,api_key_rate_limit_cost,account_quota_cost,platform_quota_cost,account_stats_cost,window_snapshot FROM media_usage_refund_snapshots WHERE request_id=$1 AND api_key_id=$2 FOR UPDATE`, cmd.RequestID, cmd.APIKeyID).Scan(&snapshot.id, &snapshot.requestID, &snapshot.apiKeyID, &snapshot.userID, &snapshot.accountID, &snapshot.groupID, &snapshot.subscriptionID, &snapshot.platform, &snapshot.billingType, &snapshot.totalCost, &snapshot.actualCost, &snapshot.balanceCost, &snapshot.subscriptionCost, &snapshot.apiKeyQuotaCost, &snapshot.apiKeyRateCost, &snapshot.accountQuotaCost, &snapshot.platformQuotaCost, &snapshot.accountStatsCost, &snapshot.windowSnapshotJSON); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id,request_id,api_key_id,user_id,account_id,group_id,subscription_id,platform,billing_type,total_cost,actual_cost,balance_cost,subscription_cost,api_key_quota_cost,api_key_rate_limit_cost,account_quota_cost,platform_quota_cost,account_stats_cost,window_snapshot,team_id,payer_user_id,team_member_id,team_member_quota_epoch FROM media_usage_refund_snapshots WHERE request_id=$1 AND api_key_id=$2 FOR UPDATE`, cmd.RequestID, cmd.APIKeyID).Scan(&snapshot.id, &snapshot.requestID, &snapshot.apiKeyID, &snapshot.userID, &snapshot.accountID, &snapshot.groupID, &snapshot.subscriptionID, &snapshot.platform, &snapshot.billingType, &snapshot.totalCost, &snapshot.actualCost, &snapshot.balanceCost, &snapshot.subscriptionCost, &snapshot.apiKeyQuotaCost, &snapshot.apiKeyRateCost, &snapshot.accountQuotaCost, &snapshot.platformQuotaCost, &snapshot.accountStatsCost, &snapshot.windowSnapshotJSON, &snapshot.teamID, &snapshot.payerUserID, &snapshot.teamMemberID, &snapshot.teamMemberQuotaEpoch); err != nil {
 		return nil, err
 	}
 	usage, err := findMediaRefundUsage(ctx, tx, cmd.RequestID, cmd.APIKeyID)
 	if err != nil {
 		return nil, err
+	}
+	if usage.teamID != snapshot.teamID {
+		return nil, errors.New("media refund team identity does not match usage")
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE usage_logs SET refund_status=CASE WHEN refund_status='refunded' THEN refund_status ELSE 'pending' END WHERE id=$1`, usage.id); err != nil {
 		return nil, err
@@ -197,7 +202,7 @@ func (r *usageBillingRepository) ClaimPendingMediaRefunds(ctx context.Context, l
 
 func findMediaRefundUsage(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64) (*mediaRefundUsageRow, error) {
 	usage := &mediaRefundUsageRow{}
-	err := tx.QueryRowContext(ctx, `SELECT id,COALESCE(refunded_cost,0),COALESCE(refunded_total_cost,0),COALESCE(refund_status,'none') FROM usage_logs WHERE request_id=$1 AND api_key_id=$2 ORDER BY id DESC LIMIT 1 FOR UPDATE`, requestID, apiKeyID).Scan(&usage.id, &usage.refundedCost, &usage.refundedTotal, &usage.refundStatus)
+	err := tx.QueryRowContext(ctx, `SELECT id,COALESCE(refunded_cost,0),COALESCE(refunded_total_cost,0),COALESCE(refund_status,'none'),team_id FROM usage_logs WHERE request_id=$1 AND api_key_id=$2 ORDER BY id DESC LIMIT 1 FOR UPDATE`, requestID, apiKeyID).Scan(&usage.id, &usage.refundedCost, &usage.refundedTotal, &usage.refundStatus, &usage.teamID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("media usage log not found: request_id=%s api_key_id=%d", requestID, apiKeyID)
 	}
@@ -205,7 +210,7 @@ func findMediaRefundUsage(ctx context.Context, tx *sql.Tx, requestID string, api
 }
 
 func mediaRefundResult(s *mediaRefundSnapshotRow, applied bool, actual, total float64) *service.MediaUsageRefundResult {
-	return &service.MediaUsageRefundResult{Applied: applied, UserID: s.userID, APIKeyID: s.apiKeyID, GroupID: mediaNullableInt64(s.groupID), SubscriptionID: mediaNullableInt64(s.subscriptionID), Platform: s.platform, RefundedCost: actual, RefundedTotalCost: total}
+	return &service.MediaUsageRefundResult{Applied: applied, UserID: s.userID, TeamID: mediaNullableInt64(s.teamID), PayerUserID: mediaNullableInt64(s.payerUserID), APIKeyID: s.apiKeyID, GroupID: mediaNullableInt64(s.groupID), SubscriptionID: mediaNullableInt64(s.subscriptionID), Platform: s.platform, RefundedCost: actual, RefundedTotalCost: total}
 }
 
 func mediaNullableInt64(v sql.NullInt64) *int64 {
@@ -216,13 +221,29 @@ func mediaNullableInt64(v sql.NullInt64) *int64 {
 	return &x
 }
 
-func reverseMediaSnapshot(ctx context.Context, tx *sql.Tx, s *mediaRefundSnapshotRow, ratio float64) error {
+func reverseMediaSnapshot(ctx context.Context, tx *sql.Tx, s *mediaRefundSnapshotRow, scope string, ratio float64) error {
 	amount := func(v float64) float64 { return service.QuantizeUsageBillingAmount(v * ratio) }
 	var windows map[string]string
 	if err := json.Unmarshal(s.windowSnapshotJSON, &windows); err != nil {
 		return err
 	}
-	if s.billingType == service.BillingTypeSubscription && s.subscriptionID.Valid {
+	if s.teamID.Valid {
+		if s.billingType != service.BillingTypeBalance || s.subscriptionID.Valid || s.subscriptionCost != 0 || s.platformQuotaCost != 0 {
+			return service.ErrVideoTaskSettlementIntegrity
+		}
+		if err := refundTeamMedia(ctx, tx, s.teamID.Int64, s.userID, s.payerUserID, s.teamMemberID, s.teamMemberQuotaEpoch, windows, amount(s.balanceCost), "usage:refund:"+service.HashUsageRequestPayload([]byte(fmt.Sprintf("%d:%s", s.id, scope)))); err != nil {
+			return err
+		}
+		if day := windows["team_usage_date"]; day != "" {
+			res, err := tx.ExecContext(ctx, `UPDATE team_usage_daily SET total_cost=GREATEST(total_cost-$4,0),actual_cost=GREATEST(actual_cost-$5,0),updated_at=NOW() WHERE team_id=$1 AND user_id=$2 AND bucket_date=$3::date`, s.teamID.Int64, s.userID, day, amount(s.totalCost), amount(s.actualCost))
+			if err != nil {
+				return err
+			}
+			if err := requireOneRow(res, "refund team usage summary"); err != nil {
+				return err
+			}
+		}
+	} else if s.billingType == service.BillingTypeSubscription && s.subscriptionID.Valid {
 		res, err := tx.ExecContext(ctx, `UPDATE user_subscriptions SET
 			daily_usage_usd=CASE WHEN $2<>'' AND daily_window_start IS NOT DISTINCT FROM $2::timestamptz THEN GREATEST(daily_usage_usd-$1,0) ELSE daily_usage_usd END,
 			weekly_usage_usd=CASE WHEN $3<>'' AND weekly_window_start IS NOT DISTINCT FROM $3::timestamptz THEN GREATEST(weekly_usage_usd-$1,0) ELSE weekly_usage_usd END,
@@ -244,7 +265,7 @@ func reverseMediaSnapshot(ctx context.Context, tx *sql.Tx, s *mediaRefundSnapsho
 		}
 	}
 	if s.apiKeyQuotaCost > 0 {
-		res, err := tx.ExecContext(ctx, `UPDATE api_keys SET quota_used=GREATEST(quota_used-$1,0),status=CASE WHEN status=$3 AND quota>0 AND GREATEST(quota_used-$1,0)<quota AND (expires_at IS NULL OR expires_at>NOW()) THEN $4 ELSE status END,updated_at=NOW() WHERE id=$2 AND deleted_at IS NULL`, amount(s.apiKeyQuotaCost), s.apiKeyID, service.StatusAPIKeyQuotaExhausted, service.StatusAPIKeyActive)
+		res, err := tx.ExecContext(ctx, `UPDATE api_keys SET quota_used=GREATEST(quota_used-$1,0),status=CASE WHEN deleted_at IS NULL AND status=$3 AND quota>0 AND GREATEST(quota_used-$1,0)<quota AND (expires_at IS NULL OR expires_at>NOW()) THEN $4 ELSE status END,updated_at=NOW() WHERE id=$2 AND (deleted_at IS NULL OR $5)`, amount(s.apiKeyQuotaCost), s.apiKeyID, service.StatusAPIKeyQuotaExhausted, service.StatusAPIKeyActive, s.teamID.Valid)
 		if err != nil {
 			return err
 		}
@@ -253,7 +274,7 @@ func reverseMediaSnapshot(ctx context.Context, tx *sql.Tx, s *mediaRefundSnapsho
 		}
 	}
 	if s.apiKeyRateCost > 0 {
-		res, err := tx.ExecContext(ctx, `UPDATE api_keys SET usage_5h=CASE WHEN $2<>'' AND window_5h_start IS NOT DISTINCT FROM $2::timestamptz THEN GREATEST(usage_5h-$1,0) ELSE usage_5h END,usage_1d=CASE WHEN $3<>'' AND window_1d_start IS NOT DISTINCT FROM $3::timestamptz THEN GREATEST(usage_1d-$1,0) ELSE usage_1d END,usage_7d=CASE WHEN $4<>'' AND window_7d_start IS NOT DISTINCT FROM $4::timestamptz THEN GREATEST(usage_7d-$1,0) ELSE usage_7d END,updated_at=NOW() WHERE id=$5 AND deleted_at IS NULL`, amount(s.apiKeyRateCost), windows["api_key_5h"], windows["api_key_1d"], windows["api_key_7d"], s.apiKeyID)
+		res, err := tx.ExecContext(ctx, `UPDATE api_keys SET usage_5h=CASE WHEN $2<>'' AND window_5h_start IS NOT DISTINCT FROM $2::timestamptz THEN GREATEST(usage_5h-$1,0) ELSE usage_5h END,usage_1d=CASE WHEN $3<>'' AND window_1d_start IS NOT DISTINCT FROM $3::timestamptz THEN GREATEST(usage_1d-$1,0) ELSE usage_1d END,usage_7d=CASE WHEN $4<>'' AND window_7d_start IS NOT DISTINCT FROM $4::timestamptz THEN GREATEST(usage_7d-$1,0) ELSE usage_7d END,updated_at=NOW() WHERE id=$5 AND (deleted_at IS NULL OR $6)`, amount(s.apiKeyRateCost), windows["api_key_5h"], windows["api_key_1d"], windows["api_key_7d"], s.apiKeyID, s.teamID.Valid)
 		if err != nil {
 			return err
 		}

@@ -277,7 +277,9 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			},
 			APIKey: apiKey, User: apiKey.User, Subscription: subscription, PricingAt: pricingAt, ChannelUsageFields: usageFields,
 		})
-		inflightRelease()
+		if apiKey.TeamID == nil {
+			inflightRelease()
+		} // Team fixed charges resize the original lease.
 		chargeDone, err := h.reserveGeminiCachedContentCharge(c, apiKey, subscription, amount)
 		if err != nil {
 			reqLog.Info("gemini.cached_content.storage_charge_rejected", zap.Float64("amount", amount), zap.Error(err))

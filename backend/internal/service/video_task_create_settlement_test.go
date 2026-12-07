@@ -48,6 +48,18 @@ func TestVideoTaskCreateImmediateProviderFailurePersistsThenReleasesWithoutCaptu
 	require.Equal(t, VideoTaskStatusFailed, stored.Status)
 }
 
+func TestVideoTaskCreateRefusesUnpricedTeamBeforeUpstream(t *testing.T) {
+	svc, repo, provider, settlement := pricedVideoTaskServiceFixture(&videoTaskServiceTestEvents{})
+	svc.pricingResolver = nil
+	key := videoTaskTestAPIKey()
+	key.TeamID = &key.UserID
+	_, err := svc.Create(context.Background(), VideoTaskCreateParams{APIKey: key, User: &User{ID: key.UserID}, Body: []byte(`{"model":"seedance","prompt":"test","seconds":5}`)})
+	require.ErrorIs(t, err, ErrVideoTaskTeamSettlementRequired)
+	require.Empty(t, repo.tasks)
+	require.Zero(t, provider.createCalls)
+	require.Zero(t, settlement.captureCalls)
+}
+
 func TestVideoTaskInsufficientBalanceRecordsAdmissionFailure(t *testing.T) {
 	svc, repo, provider, settlement := pricedVideoTaskServiceFixture(&videoTaskServiceTestEvents{})
 	settlement.reserveErr = ErrVideoTaskInsufficientBalance

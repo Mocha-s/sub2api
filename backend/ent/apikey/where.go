@@ -75,6 +75,21 @@ func UserID(v int64) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldUserID, v))
 }
 
+// TeamID applies equality check predicate on the "team_id" field. It's identical to TeamIDEQ.
+func TeamID(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldTeamID, v))
+}
+
+// TeamKeyHash applies equality check predicate on the "team_key_hash" field. It's identical to TeamKeyHashEQ.
+func TeamKeyHash(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldTeamKeyHash, v))
+}
+
+// TeamKeyPrefix applies equality check predicate on the "team_key_prefix" field. It's identical to TeamKeyPrefixEQ.
+func TeamKeyPrefix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldTeamKeyPrefix, v))
+}
+
 // Key applies equality check predicate on the "key" field. It's identical to KeyEQ.
 func Key(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldKey, v))
@@ -308,6 +323,206 @@ func UserIDIn(vs ...int64) predicate.APIKey {
 // UserIDNotIn applies the NotIn predicate on the "user_id" field.
 func UserIDNotIn(vs ...int64) predicate.APIKey {
 	return predicate.APIKey(sql.FieldNotIn(FieldUserID, vs...))
+}
+
+// TeamIDEQ applies the EQ predicate on the "team_id" field.
+func TeamIDEQ(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldTeamID, v))
+}
+
+// TeamIDNEQ applies the NEQ predicate on the "team_id" field.
+func TeamIDNEQ(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldTeamID, v))
+}
+
+// TeamIDIn applies the In predicate on the "team_id" field.
+func TeamIDIn(vs ...int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldTeamID, vs...))
+}
+
+// TeamIDNotIn applies the NotIn predicate on the "team_id" field.
+func TeamIDNotIn(vs ...int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldTeamID, vs...))
+}
+
+// TeamIDGT applies the GT predicate on the "team_id" field.
+func TeamIDGT(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldTeamID, v))
+}
+
+// TeamIDGTE applies the GTE predicate on the "team_id" field.
+func TeamIDGTE(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldTeamID, v))
+}
+
+// TeamIDLT applies the LT predicate on the "team_id" field.
+func TeamIDLT(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldTeamID, v))
+}
+
+// TeamIDLTE applies the LTE predicate on the "team_id" field.
+func TeamIDLTE(v int64) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldTeamID, v))
+}
+
+// TeamIDIsNil applies the IsNil predicate on the "team_id" field.
+func TeamIDIsNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldIsNull(FieldTeamID))
+}
+
+// TeamIDNotNil applies the NotNil predicate on the "team_id" field.
+func TeamIDNotNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotNull(FieldTeamID))
+}
+
+// TeamKeyHashEQ applies the EQ predicate on the "team_key_hash" field.
+func TeamKeyHashEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashNEQ applies the NEQ predicate on the "team_key_hash" field.
+func TeamKeyHashNEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashIn applies the In predicate on the "team_key_hash" field.
+func TeamKeyHashIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldTeamKeyHash, vs...))
+}
+
+// TeamKeyHashNotIn applies the NotIn predicate on the "team_key_hash" field.
+func TeamKeyHashNotIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldTeamKeyHash, vs...))
+}
+
+// TeamKeyHashGT applies the GT predicate on the "team_key_hash" field.
+func TeamKeyHashGT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashGTE applies the GTE predicate on the "team_key_hash" field.
+func TeamKeyHashGTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashLT applies the LT predicate on the "team_key_hash" field.
+func TeamKeyHashLT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashLTE applies the LTE predicate on the "team_key_hash" field.
+func TeamKeyHashLTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashContains applies the Contains predicate on the "team_key_hash" field.
+func TeamKeyHashContains(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContains(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashHasPrefix applies the HasPrefix predicate on the "team_key_hash" field.
+func TeamKeyHashHasPrefix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasPrefix(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashHasSuffix applies the HasSuffix predicate on the "team_key_hash" field.
+func TeamKeyHashHasSuffix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasSuffix(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashIsNil applies the IsNil predicate on the "team_key_hash" field.
+func TeamKeyHashIsNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldIsNull(FieldTeamKeyHash))
+}
+
+// TeamKeyHashNotNil applies the NotNil predicate on the "team_key_hash" field.
+func TeamKeyHashNotNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotNull(FieldTeamKeyHash))
+}
+
+// TeamKeyHashEqualFold applies the EqualFold predicate on the "team_key_hash" field.
+func TeamKeyHashEqualFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEqualFold(FieldTeamKeyHash, v))
+}
+
+// TeamKeyHashContainsFold applies the ContainsFold predicate on the "team_key_hash" field.
+func TeamKeyHashContainsFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContainsFold(FieldTeamKeyHash, v))
+}
+
+// TeamKeyPrefixEQ applies the EQ predicate on the "team_key_prefix" field.
+func TeamKeyPrefixEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixNEQ applies the NEQ predicate on the "team_key_prefix" field.
+func TeamKeyPrefixNEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixIn applies the In predicate on the "team_key_prefix" field.
+func TeamKeyPrefixIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldTeamKeyPrefix, vs...))
+}
+
+// TeamKeyPrefixNotIn applies the NotIn predicate on the "team_key_prefix" field.
+func TeamKeyPrefixNotIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldTeamKeyPrefix, vs...))
+}
+
+// TeamKeyPrefixGT applies the GT predicate on the "team_key_prefix" field.
+func TeamKeyPrefixGT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixGTE applies the GTE predicate on the "team_key_prefix" field.
+func TeamKeyPrefixGTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixLT applies the LT predicate on the "team_key_prefix" field.
+func TeamKeyPrefixLT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixLTE applies the LTE predicate on the "team_key_prefix" field.
+func TeamKeyPrefixLTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixContains applies the Contains predicate on the "team_key_prefix" field.
+func TeamKeyPrefixContains(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContains(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixHasPrefix applies the HasPrefix predicate on the "team_key_prefix" field.
+func TeamKeyPrefixHasPrefix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasPrefix(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixHasSuffix applies the HasSuffix predicate on the "team_key_prefix" field.
+func TeamKeyPrefixHasSuffix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasSuffix(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixIsNil applies the IsNil predicate on the "team_key_prefix" field.
+func TeamKeyPrefixIsNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldIsNull(FieldTeamKeyPrefix))
+}
+
+// TeamKeyPrefixNotNil applies the NotNil predicate on the "team_key_prefix" field.
+func TeamKeyPrefixNotNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotNull(FieldTeamKeyPrefix))
+}
+
+// TeamKeyPrefixEqualFold applies the EqualFold predicate on the "team_key_prefix" field.
+func TeamKeyPrefixEqualFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEqualFold(FieldTeamKeyPrefix, v))
+}
+
+// TeamKeyPrefixContainsFold applies the ContainsFold predicate on the "team_key_prefix" field.
+func TeamKeyPrefixContainsFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContainsFold(FieldTeamKeyPrefix, v))
 }
 
 // KeyEQ applies the EQ predicate on the "key" field.

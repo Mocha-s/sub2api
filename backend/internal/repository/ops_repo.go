@@ -449,7 +449,7 @@ SELECT
   e.time_to_first_token_ms,
   COALESCE(e.api_key_prefix, ''),
   COALESCE(ak.name, ''),
-  ak.deleted_at
+  ak.deleted_at, ak.team_id IS NOT NULL
 FROM ops_error_logs e
 LEFT JOIN users u ON e.user_id = u.id
 LEFT JOIN accounts a ON e.account_id = a.id
@@ -524,6 +524,7 @@ LIMIT 1`
 		&out.APIKeyPrefix,
 		&detailAPIKeyName,
 		&detailAPIKeyDeletedAt,
+		&out.TeamScoped,
 	)
 	if err != nil {
 		return nil, err
@@ -898,6 +899,9 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 
 	phaseFilter := ""
 	if filter != nil {
+		if filter.PersonalOnly {
+			clauses = append(clauses, "NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id=e.api_key_id AND k.team_id IS NOT NULL)")
+		}
 		phaseFilter = strings.TrimSpace(strings.ToLower(filter.Phase))
 	}
 	// ops_error_logs stores client-visible error requests (status>=400),

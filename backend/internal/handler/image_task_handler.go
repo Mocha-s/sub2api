@@ -109,7 +109,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	if pricingAt.IsZero() {
 		pricingAt = time.Now().UTC()
 	}
-	owner := service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID, PricingAt: pricingAt}
+	owner := service.ImageTaskOwner{TeamID: apiKey.TeamID, UserID: apiKey.UserID, APIKeyID: apiKey.ID, PricingAt: pricingAt}
 	if apiKey.GroupID != nil {
 		owner.GroupID = *apiKey.GroupID
 	}
@@ -128,7 +128,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	taskCtx.Set(asyncImageExecutionKey, true)
 	if h.openAI != nil && h.openAI.imageLogs != nil {
 		info := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
-		entry := &service.ImageTaskLogEntry{TaskID: task.ID, UserID: apiKey.UserID, APIKeyID: apiKey.ID,
+		entry := &service.ImageTaskLogEntry{TaskID: task.ID, TeamID: apiKey.TeamID, UserID: apiKey.UserID, APIKeyID: apiKey.ID,
 			RequestMode: "async", Platform: platform, Model: info.Model, Prompt: info.Prompt, ItemCount: info.N,
 			RequestID:  service.ResolveUsageBillingRequestID(taskCtx.Request.Context(), ""),
 			DeadlineAt: time.Now().Add(h.tasks.ExecutionTimeout())}
@@ -203,7 +203,7 @@ func (h *AsyncImageHandler) Get(c *gin.Context) {
 		imageTaskError(c, service.ErrImageTaskForbidden)
 		return
 	}
-	task, err := h.tasks.Get(c.Request.Context(), service.ImageTaskOwner{UserID: apiKey.UserID, APIKeyID: apiKey.ID}, c.Param("task_id"))
+	task, err := h.tasks.Get(c.Request.Context(), service.ImageTaskOwner{TeamID: apiKey.TeamID, UserID: apiKey.UserID, APIKeyID: apiKey.ID}, c.Param("task_id"))
 	if err != nil {
 		imageTaskError(c, err)
 		return
@@ -262,7 +262,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 			status := recorder.Code
 			// Preserve existing async task failures (including mandatory object-storage offload failure).
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			task, err := h.tasks.Get(ctx, service.ImageTaskOwner{UserID: entry.UserID, APIKeyID: entry.APIKeyID}, taskID)
+			task, err := h.tasks.Get(ctx, service.ImageTaskOwner{TeamID: entry.TeamID, UserID: entry.UserID, APIKeyID: entry.APIKeyID}, taskID)
 			cancel()
 			if err == nil && task.Status == service.ImageTaskStatusFailed {
 				status = task.HTTPStatus

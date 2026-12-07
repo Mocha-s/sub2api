@@ -68,6 +68,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
+	if apiKey.TeamID != nil && (endpoint.IsSeedance() || isGrokVideoCreateEndpoint(endpoint) || endpoint.IsVideoLookupRequest()) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Team wallets do not support passthrough video billing")
+		return
+	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "User context not found")

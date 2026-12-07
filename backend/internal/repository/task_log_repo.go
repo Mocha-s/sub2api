@@ -37,7 +37,7 @@ const taskLogUnionSQL = `(
 		(t.status='completed') AS has_result, COALESCE(NULLIF(BTRIM(t.result_url),''),t.result_metadata->>'result_url','') AS result_url,
 		COALESCE(s.state,'') AS settlement_state,
 		COALESCE(s.actual_cost_usd,0)::float8 AS actual_cost_usd, COALESCE(s.refunded_cost_usd,0)::float8 AS refunded_cost_usd,
-		t.user_id AS user_id, t.user_deleted_at AS user_deleted_at, ''::text AS request_mode,NULL::boolean AS cost_known
+		t.user_id AS user_id, t.user_deleted_at AS user_deleted_at, ''::text AS request_mode,NULL::boolean AS cost_known,(SELECT k.team_id FROM api_keys k WHERE k.id=t.api_key_id) AS team_id
 	FROM video_tasks t LEFT JOIN video_task_settlements s ON s.video_task_id=t.id
  WHERE t.retention_scrubbed_at IS NULL AND
  CASE WHEN t.status IN ('completed','failed','cancelled','expired') THEN COALESCE(t.completed_at,t.updated_at)
@@ -54,7 +54,7 @@ const taskLogUnionSQL = `(
 		(j.status='completed' AND j.api_key_id IS NOT NULL), '',
 		'',
 		0::float8, 0::float8,
-		j.user_id, j.user_deleted_at, '',NULL::boolean
+		j.user_id, j.user_deleted_at, '',NULL::boolean,j.team_id
 	FROM batch_image_jobs j
  WHERE j.retention_scrubbed_at IS NULL AND (j.status NOT IN ('completed','failed','cancelled','output_deleted')
  OR COALESCE(j.finished_at,j.updated_at) > NOW()-INTERVAL '72 hours')
@@ -68,7 +68,7 @@ const taskLogUnionSQL = `(
   i.prompt,
   CASE WHEN i.status='processing' AND i.deadline_at<=NOW() THEN 'execution_expired' ELSE i.error_code END,
   CASE WHEN i.status='processing' AND i.deadline_at<=NOW() THEN 'Image execution deadline elapsed; execution may have been interrupted.' ELSE i.error_message END,
-  (i.success_count>0),'','',0::float8,0::float8,i.user_id,NULL::timestamptz,i.request_mode,(b.cost_usd IS NOT NULL)
+  (i.success_count>0),'','',0::float8,0::float8,i.user_id,NULL::timestamptz,i.request_mode,(b.cost_usd IS NOT NULL),i.team_id
  FROM image_task_logs i
  LEFT JOIN LATERAL (
   SELECT u.actual_cost-COALESCE(u.refunded_cost,0) AS cost_usd
@@ -89,7 +89,7 @@ func taskLogWhere(f service.TaskLogFilter) (string, []any) {
 		add("x.user_id = $%d", f.UserID)
 	}
 	if f.ExcludeUserDeleted {
-		conds = append(conds, "x.user_deleted_at IS NULL")
+		conds = append(conds, "x.user_deleted_at IS NULL", "x.team_id IS NULL")
 	}
 	if f.Type != "" {
 		add("x.type = $%d", f.Type)

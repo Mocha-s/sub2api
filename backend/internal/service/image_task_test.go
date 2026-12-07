@@ -68,6 +68,20 @@ func TestImageTaskServiceLifecycleAndOwnership(t *testing.T) {
 	require.NotNil(t, completed.CompletedAt)
 }
 
+func TestTeamImageTaskRetainsWalletScope(t *testing.T) {
+	store := &imageTaskMemoryStore{}
+	svc := NewImageTaskServiceWithOptions(store, time.Hour, time.Minute)
+	teamID := int64(13)
+	owner := ImageTaskOwner{UserID: 7, APIKeyID: 9, TeamID: &teamID}
+	created, err := svc.Create(context.Background(), owner)
+	require.NoError(t, err)
+	_, err = svc.Get(context.Background(), owner, created.ID)
+	require.NoError(t, err)
+	owner.TeamID = nil
+	_, err = svc.Get(context.Background(), owner, created.ID)
+	require.ErrorIs(t, err, ErrImageTaskNotFound)
+}
+
 func TestImageTaskServicePersistsAndRestoresPricingAt(t *testing.T) {
 	store := &imageTaskMemoryStore{}
 	svc := NewImageTaskServiceWithOptions(store, time.Hour, time.Minute)

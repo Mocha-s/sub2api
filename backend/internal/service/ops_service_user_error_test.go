@@ -131,6 +131,10 @@ func TestGetUserErrorRequestDetail_OwnershipEnforced(t *testing.T) {
 	if got2.UpstreamStatusCode == nil || *got2.UpstreamStatusCode != 503 {
 		t.Errorf("want UpstreamStatusCode=503, got %v", got2.UpstreamStatusCode)
 	}
+	detail.TeamScoped = true
+	if result, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 42); result != nil || !infraerrors.IsNotFound(err) {
+		t.Fatalf("团队请求出现在个人错误详情: %v", err)
+	}
 	if got2.Message != "upstream failed" {
 		t.Errorf("want Message=%q, got %q", "upstream failed", got2.Message)
 	}

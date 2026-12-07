@@ -33,6 +33,7 @@ func (UsageLog) Fields() []ent.Field {
 	return []ent.Field{
 		// 关联字段
 		field.Int64("user_id"),
+		field.Int64("team_id").Optional().Nillable(),
 		field.Int64("api_key_id"),
 		field.Int64("account_id"),
 		field.String("request_id").

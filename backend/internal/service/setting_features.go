@@ -248,6 +248,18 @@ func (s *SettingService) IsSessionBindingEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
+// IsTeamsEnabled 只在设置显式启用时开放团队。
+func (s *SettingService) IsTeamsEnabled(ctx context.Context) (bool, error) {
+	if s == nil || s.settingRepo == nil {
+		return false, nil
+	}
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyTeamsEnabled)
+	if errors.Is(err, ErrSettingNotFound) {
+		return false, nil
+	}
+	return value == "true" && err == nil, err
+}
+
 // IsStepUpEnabled 检查敏感操作 step-up 2FA 门控是否启用（默认关闭）。
 // 开启时账号/代理导出、备份创建/下载、S3 配置修改、提升管理员等操作
 // 要求当前会话在有效期内完成过 TOTP step-up 验证。

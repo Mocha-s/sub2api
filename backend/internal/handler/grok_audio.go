@@ -31,6 +31,10 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Realtime API is not supported for this platform")
 		return
 	}
+	if apiKey.TeamID != nil {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Team wallets do not support realtime voice calls")
+		return
+	}
 	if !h.ensureResponsesDependencies(c, nil) {
 		return
 	}

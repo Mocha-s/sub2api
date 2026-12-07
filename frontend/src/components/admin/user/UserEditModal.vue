@@ -66,6 +66,18 @@
         />
         <p class="input-hint">{{ t('admin.users.form.rpmLimitHint') }}</p>
       </div>
+      <section class="space-y-2 text-sm">
+        <h3 class="font-medium">{{ t('admin.teams.userTeams.title') }}</h3>
+        <p v-if="teamsLoading" role="status">{{ t('common.loading') }}</p>
+        <p v-else-if="teamsError" role="alert">{{ t('admin.teams.userTeams.loadFailed') }}</p>
+        <p v-else-if="!memberships.length" class="text-gray-500">{{ t('admin.teams.userTeams.empty') }}</p>
+        <ul v-else class="space-y-2">
+          <li v-for="membership in memberships" :key="membership.team_id">
+            <strong>{{ membership.team_name }}</strong> · {{ t(`teams.roles.${membership.role}`) }} · {{ t(`teams.memberStatus.${membership.status}`) }}
+            <p class="text-gray-500">{{ t('admin.teams.userTeams.quotaHint', { used: formatTeamUsd(membership.quota_used), limit: membership.quota_limit ? formatTeamUsd(membership.quota_limit) : t('teams.common.unlimited') }) }}</p>
+          </li>
+        </ul>
+      </section>
       <UserAttributeForm v-model="form.customAttributes" :user-id="user?.id" />
     </form>
     <template #footer>
@@ -88,6 +100,9 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { adminAPI } from '@/api/admin'
+import { adminTeamsAPI } from '@/api/admin/teams'
+import type { UserTeamMembershipItem } from '@/types/teams'
+import { formatTeamUsd } from '@/utils/teamFormat'
 import type { AdminUser, UserAttributeValuesMap } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -101,6 +116,25 @@ const emit = defineEmits(['close', 'success'])
 const { t } = useI18n(); const appStore = useAppStore(); const { copyToClipboard } = useClipboard()
 
 const submitting = ref(false); const passwordCopied = ref(false)
+const memberships = ref<UserTeamMembershipItem[]>([])
+const teamsLoading = ref(false)
+const teamsError = ref(false)
+watch(() => props.show && props.user?.id, async (id, _, onCleanup) => {
+  let stale = false
+  onCleanup(() => { stale = true })
+  memberships.value = []
+  teamsError.value = false
+  teamsLoading.value = !!id
+  if (!id) return
+  try {
+    const result = await adminTeamsAPI.listUserTeams(id)
+    if (!stale) memberships.value = result
+  } catch {
+    if (!stale) teamsError.value = true
+  } finally {
+    if (!stale) teamsLoading.value = false
+  }
+}, { immediate: true })
 const roleOptions = computed(() => [
   { value: 'user', label: t('admin.users.roles.user') },
   { value: 'admin', label: t('admin.users.roles.admin') }

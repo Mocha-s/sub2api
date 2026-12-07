@@ -100,7 +100,7 @@ func TestUserRepositoryCreateWithEmailAliasGuard(t *testing.T) {
 }
 
 func TestUserRepositoryCountUsersByEmailDomain(t *testing.T) {
-	repo, _ := newUserEntRepo(t)
+	repo, client := newUserEntRepo(t)
 	ctx := context.Background()
 
 	active := &service.User{
@@ -120,7 +120,8 @@ func TestUserRepositoryCountUsersByEmailDomain(t *testing.T) {
 		Status:       service.StatusActive,
 	}
 	require.NoError(t, repo.Create(ctx, deleted))
-	require.NoError(t, repo.Delete(ctx, deleted.ID))
+	// 此用例只需一条软删除记录；团队资金校验在 PostgreSQL 删除事务测试中覆盖。
+	require.NoError(t, client.User.DeleteOneID(deleted.ID).Exec(ctx))
 
 	count, err := repo.CountUsersByEmailDomain(ctx, "custom.example")
 	require.NoError(t, err)

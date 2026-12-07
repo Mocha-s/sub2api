@@ -26,6 +26,7 @@ const appStore = vi.hoisted(() => ({
     payment_enabled?: boolean
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
+    teams_enabled?: boolean
     custom_menu_items?: []
   },
   fetchPublicSettings: vi.fn(),
@@ -118,6 +119,15 @@ describe('feature route guard', () => {
     appStore.publicSettingsLoaded = false
     appStore.cachedPublicSettings = null
     appStore.fetchPublicSettings.mockReset()
+  })
+
+  it.each([undefined, false, true])('opens the team workspace only when explicitly enabled (%s)', async (enabled) => {
+    appStore.cachedPublicSettings = { teams_enabled: enabled }
+    appStore.publicSettingsLoaded = true
+    const { navigation, next } = runGuard({ requiresTeams: true }, '/teams/42')
+    await navigation
+    if (enabled === true) expect(next).toHaveBeenCalledWith()
+    else expect(next).toHaveBeenCalledWith('/dashboard')
   })
 
   it('waits for the first public-settings request before deciding payment access', async () => {

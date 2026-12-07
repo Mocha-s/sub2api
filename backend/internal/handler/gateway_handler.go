@@ -1667,7 +1667,7 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 	var modelStats any
 	if h.usageService != nil {
 		if stats, err := h.usageService.GetAPIKeyModelStats(ctx, apiKey.ID, startTime, endTime); err == nil && len(stats) > 0 {
-			modelStats = stats
+			modelStats = userModelStatsFromUsageStats(stats)
 		}
 	}
 
@@ -1844,6 +1844,30 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
 func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, usageData gin.H, dailyUsage any, modelStats any) {
+	if apiKey.TeamID != nil {
+		if apiKey.Team == nil || apiKey.TeamMember == nil || apiKey.Team.ID != *apiKey.TeamID || apiKey.TeamMember.UserID != subject.UserID {
+			h.errorResponse(c, http.StatusForbidden, "permission_error", "Team membership unavailable")
+			return
+		}
+		member := apiKey.TeamMember
+		resp := gin.H{"mode": "unrestricted", "isValid": apiKey.IsActive(), "planName": apiKey.Team.Name, "unit": "USD", "team_id": *apiKey.TeamID}
+		if member.Role == service.TeamRoleOwner || member.Role == service.TeamRoleAdmin {
+			resp["balance"], resp["remaining"] = apiKey.Team.Balance, apiKey.Team.Balance
+		} else if member.QuotaLimit != nil && *member.QuotaLimit > 0 && member.QuotaUsed != nil {
+			resp["remaining"] = max(0.0, *member.QuotaLimit-*member.QuotaUsed)
+		}
+		if usageData != nil {
+			resp["usage"] = usageData
+		}
+		if dailyUsage != nil {
+			resp["daily_usage"] = dailyUsage
+		}
+		if modelStats != nil {
+			resp["model_stats"] = modelStats
+		}
+		c.JSON(http.StatusOK, resp)
+		return
+	}
 	// 订阅模式
 	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
 		resp := gin.H{
@@ -2549,6 +2573,9 @@ func billingErrorDetails(err error) (status int, code, message string, retryAfte
 		}
 		return http.StatusServiceUnavailable, "billing_service_error", msg, 0
 	}
+	if errors.Is(err, service.ErrTeamBudgetExceeded) || errors.Is(err, service.ErrTeamMemberQuotaExceeded) {
+		return http.StatusTooManyRequests, "rate_limit_exceeded", pkgerrors.Message(err), 0
+	}
 	if errors.Is(err, service.ErrAPIKeyRateLimit5hExceeded) {
 		msg := pkgerrors.Message(err)
 		return http.StatusTooManyRequests, "rate_limit_exceeded", msg, 0
@@ -2613,6 +2640,10 @@ func (h *GatewayHandler) maybeLogCompatibilityFallbackMetrics(reqLog *zap.Logger
 
 func (h *GatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
 	if task == nil {
+		return
+	}
+	if service.InflightReservationFromContext(parent).IsTeamRequest() {
+		h.submitMandatoryUsageRecordTask(parent, task)
 		return
 	}
 	task, abandon := wrapUsageRecordTaskContext(parent, task)

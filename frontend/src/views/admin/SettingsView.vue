@@ -7161,6 +7161,16 @@
 
 	        <!-- Tab: Features (功能开关) -->
         <div v-show="activeTab === 'features'" class="space-y-6">
+          <div class="card flex items-center justify-between gap-4 p-6">
+            <div>
+              <h2 class="text-lg font-semibold">{{ t('admin.teams.title') }}</h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.teams.featureHint') }}</p>
+              <router-link class="text-sm text-primary-600 hover:underline dark:text-primary-400" to="/admin/teams">
+                {{ t('admin.teams.title') }}
+              </router-link>
+            </div>
+            <Toggle :model-value="form.teams_enabled === true" :aria-label="t('admin.teams.title')" @update:model-value="form.teams_enabled = $event" />
+          </div>
 
         <div class="card">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
@@ -10058,6 +10068,7 @@ const form = reactive<SettingsForm>({
   // Available Channels feature switch
   available_channels_enabled: false,
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
+  teams_enabled: false,
   subscription_enabled: true,
   // Model Plaza feature switches + description
   model_plaza_enabled: false,
@@ -11793,6 +11804,7 @@ async function saveSettings() {
       // Available Channels feature switch
       available_channels_enabled: form.available_channels_enabled,
       // Subscription feature switch
+      teams_enabled: form.teams_enabled === true,
       subscription_enabled: form.subscription_enabled,
       // Model Plaza feature switches + description
       model_plaza_enabled: form.model_plaza_enabled,

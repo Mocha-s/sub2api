@@ -133,7 +133,7 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	tasks := NewVideoTaskRepository(client, integrationDB)
 	settlement := service.NewVideoTaskSettlementService(NewVideoTaskSettlementRepository(client, integrationDB), tasks, logs, billCache, keySvc, nil, nil)
 	videos := service.NewVideoTaskService(tasks, accounts, openai, settlement, nil)
-	store := ProvideCanvasVideoRepository(integrationDB, settlement, cfg)
+	store := ProvideCanvasVideoRepository(integrationDB, settlement, cfg, billCache)
 	canvas := service.NewCanvasVideoService(store, service.NewCanvasVideoPolicyService(channelSvc, videos, nil))
 	worker := service.ProvideCanvasVideoWorker(store, accounts, videos)
 	worker.Stop() // Drive each queued attempt explicitly so the hold can be checked between sends.

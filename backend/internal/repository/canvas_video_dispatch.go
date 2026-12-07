@@ -12,7 +12,7 @@ import (
 )
 
 const canvasAttemptSelect = `SELECT j.id,j.attempt,j.deadline,q.user_id,q.api_key_id,q.sales_group_id,q.channel_id,q.source_group_id,q.source_channel_id,
- q.family,q.model,q.strategy,q.fingerprint,q.candidates->(j.attempt-1),jsonb_array_length(q.candidates),q.policy,COALESCE(a.provider_id,''),COALESCE(a.metadata,'{}'::jsonb),COALESCE(a.status,''),j.deadline<=clock_timestamp()
+ q.family,q.model,q.strategy,q.fingerprint,q.candidates->(j.attempt-1),jsonb_array_length(q.candidates),q.policy,COALESCE(a.provider_id,''),COALESCE(a.metadata,'{}'::jsonb),COALESCE(a.status,''),j.deadline<=clock_timestamp(),q.team_id
  FROM canvas_video_jobs j JOIN canvas_video_quotes q ON q.id=j.quote_id LEFT JOIN canvas_video_attempts a ON a.job_id=j.id AND a.attempt=j.attempt WHERE `
 
 type canvasAttempt struct {
@@ -75,7 +75,7 @@ func canvasRouteForFrozenPolicy(ctx context.Context, tx *sql.Tx, q *service.Canv
 func scanCanvasAttempt(row *sql.Row) (*canvasAttempt, error) {
 	var a canvasAttempt
 	var candidate, metadata, policy []byte
-	err := row.Scan(&a.JobID, &a.Attempt, &a.Deadline, &a.Scope.UserID, &a.Scope.APIKeyID, &a.Scope.SalesGroupID, &a.Scope.ChannelID, &a.SourceGroupID, &a.SourceChannelID, &a.Family, &a.Model, &a.Strategy, &a.QuoteFingerprint, &candidate, &a.total, &policy, &a.ProviderID, &metadata, &a.state, &a.expired)
+	err := row.Scan(&a.JobID, &a.Attempt, &a.Deadline, &a.Scope.UserID, &a.Scope.APIKeyID, &a.Scope.SalesGroupID, &a.Scope.ChannelID, &a.SourceGroupID, &a.SourceChannelID, &a.Family, &a.Model, &a.Strategy, &a.QuoteFingerprint, &candidate, &a.total, &policy, &a.ProviderID, &metadata, &a.state, &a.expired, &a.Scope.TeamID)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func scanCanvasAttempt(row *sql.Row) (*canvasAttempt, error) {
 }
 
 func (r *canvasVideoRepository) GetWinner(ctx context.Context, scope service.CanvasVideoScope, id string) (*service.CanvasVideoClaim, error) {
-	a, err := scanCanvasAttempt(r.db.QueryRowContext(ctx, canvasAttemptSelect+`j.id=$1 AND `+canvasScopeFilter+` AND j.status='succeeded' AND a.status='succeeded' AND a.updated_at>now()-($6*interval '1 second')`, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, int64(service.MediaRetention/time.Second)))
+	a, err := scanCanvasAttempt(r.db.QueryRowContext(ctx, canvasAttemptSelect+`j.id=$1 AND `+canvasScopeFilter+` AND j.status='succeeded' AND a.status='succeeded' AND a.updated_at>now()-($7*interval '1 second')`, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, scope.TeamID, int64(service.MediaRetention/time.Second)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrCanvasVideoNotFound
 	}

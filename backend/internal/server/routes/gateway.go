@@ -798,6 +798,14 @@ func installCompositeTargetSubscription(c *gin.Context, apiKey *service.APIKey, 
 	if apiKey == nil || apiKey.User == nil || apiKey.Group == nil {
 		return true
 	}
+	if apiKey.TeamID != nil {
+		if !service.TeamGatewayGroupAllowed(apiKey.Group) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "team_group_not_supported", "message": "This group cannot charge a team wallet"}})
+			return false
+		}
+		c.Set(string(middleware.ContextKeySubscription), (*service.UserSubscription)(nil))
+		return true
+	}
 	if !apiKey.Group.IsSubscriptionType() {
 		c.Set(string(middleware.ContextKeySubscription), (*service.UserSubscription)(nil))
 		// 未解析到具体目标分组（仍在 composite 分组）时，余额门槛交给下游 billing

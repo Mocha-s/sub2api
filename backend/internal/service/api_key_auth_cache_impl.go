@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -295,24 +296,30 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 	if s == nil || s.apiKeyRepo == nil {
 		return nil, ErrAPIKeyNotFound
 	}
-	if s.authLookupSlots == nil {
-		return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+	if s.authLookupSlots != nil {
+		s.authLookupTotal.Add(1)
+		select {
+		case s.authLookupSlots <- struct{}{}:
+			s.authLookupInFlight.Add(1)
+			defer func() {
+				s.authLookupInFlight.Add(-1)
+				<-s.authLookupSlots
+			}()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+			s.authLookupRejected.Add(1)
+			return nil, ErrAPIKeyAuthOverloaded
+		}
 	}
-	s.authLookupTotal.Add(1)
-	select {
-	case s.authLookupSlots <- struct{}{}:
-		s.authLookupInFlight.Add(1)
-		defer func() {
-			s.authLookupInFlight.Add(-1)
-			<-s.authLookupSlots
-		}()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-		s.authLookupRejected.Add(1)
-		return nil, ErrAPIKeyAuthOverloaded
+	if strings.HasPrefix(key, teamCredentialPrefix) {
+		return s.authenticateTeamCredential(ctx, key)
 	}
-	return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+	k, err := s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+	if err == nil && (k == nil || k.TeamID != nil) {
+		return nil, ErrAPIKeyNotFound
+	}
+	return k, err
 }
 
 func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry) (*APIKey, bool, error) {

@@ -743,6 +743,7 @@ export interface SystemSettings {
   available_channels_enabled: boolean;
 
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
+  teams_enabled?: boolean;
   subscription_enabled: boolean;
 
   // Model Plaza feature switches + description
@@ -1055,6 +1056,7 @@ export interface UpdateSettingsRequest {
   available_channels_enabled?: boolean;
 
   // Subscription feature switch
+  teams_enabled?: boolean;
   subscription_enabled?: boolean;
 
   // Model Plaza feature switches + description

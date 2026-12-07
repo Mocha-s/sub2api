@@ -66,7 +66,7 @@ func startImageTaskLog(c *gin.Context, logs *service.ImageTaskLogService) func()
 	if !ok || key == nil || key.UserID <= 0 {
 		return func() {}
 	}
-	entry := &service.ImageTaskLogEntry{UserID: key.UserID, APIKeyID: key.ID, Platform: effectiveAPIKeyPlatform(c, key),
+	entry := &service.ImageTaskLogEntry{TeamID: key.TeamID, UserID: key.UserID, APIKeyID: key.ID, Platform: effectiveAPIKeyPlatform(c, key),
 		RequestID: service.ResolveUsageBillingRequestID(c.Request.Context(), "")}
 	logs.Start(c.Request.Context(), entry)
 	c.Set(imageTaskLogEntryKey, entry)
@@ -94,7 +94,7 @@ func (h *OpenAIGatewayHandler) rejectedAsyncImageTaskLog(c *gin.Context) func() 
 	if !ok || key == nil {
 		return func() {}
 	}
-	e := &service.ImageTaskLogEntry{UserID: key.UserID, APIKeyID: key.ID, Platform: effectiveAPIKeyPlatform(c, key),
+	e := &service.ImageTaskLogEntry{TeamID: key.TeamID, UserID: key.UserID, APIKeyID: key.ID, Platform: effectiveAPIKeyPlatform(c, key),
 		RequestMode: "async", CreatedAt: time.Now().UTC(), RequestID: service.ResolveUsageBillingRequestID(c.Request.Context(), "")}
 	c.Set(imageTaskLogEntryKey, e)
 	writer := &imageTaskLogWriter{ResponseWriter: c.Writer, capture: service.NewImageTaskLogCapture()}

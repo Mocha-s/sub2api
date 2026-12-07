@@ -22,7 +22,15 @@ var (
 	ErrCanvasVideoClaimLost            = infraerrors.Conflict("CANVAS_VIDEO_CLAIM_LOST", "Video job claim is no longer current")
 )
 
-type CanvasVideoScope struct{ UserID, APIKeyID, SalesGroupID, ChannelID int64 }
+type CanvasVideoScope struct {
+	UserID, APIKeyID, SalesGroupID, ChannelID int64
+	TeamID                                    *int64
+	TeamKeyHash                               string `json:"-"`
+}
+
+func (s CanvasVideoScope) samePayerScope(other CanvasVideoScope) bool {
+	return s.UserID == other.UserID && s.APIKeyID == other.APIKeyID && s.SalesGroupID == other.SalesGroupID && s.ChannelID == other.ChannelID && valueOrZero(s.TeamID) == valueOrZero(other.TeamID)
+}
 
 // Internal frozen dispatch information; never serialize candidates to a client.
 type CanvasVideoCandidate struct {

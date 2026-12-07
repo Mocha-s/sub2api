@@ -12,6 +12,8 @@ import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
 import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
+import { resolveFeatureFlag, FeatureFlags } from '@/utils/featureFlags'
+import { internalRedirectPath } from '@/utils/url'
 import { resolveRouteDocumentTitle } from './title'
 
 /**
@@ -202,6 +204,24 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'dashboard.title',
       descriptionKey: 'dashboard.welcomeMessage'
     }
+  },
+  {
+    path: '/teams',
+    name: 'Teams',
+    component: () => import('@/views/user/TeamsView.vue'),
+    meta: { requiresAuth: true, requiresTeams: true, title: 'Teams', titleKey: 'teams.title' }
+  },
+  {
+    path: '/teams/invite/:token',
+    name: 'TeamInviteAccept',
+    component: () => import('@/views/user/TeamInviteAcceptView.vue'),
+    meta: { requiresAuth: false, requiresTeams: true, title: 'Team Invitation', titleKey: 'teams.invitePage.title' }
+  },
+  {
+    path: '/teams/:id(\\d+)/:section(members|keys|usage|billing|settings)?',
+    name: 'TeamWorkspace',
+    component: () => import('@/views/user/TeamWorkspaceView.vue'),
+    meta: { requiresAuth: true, requiresTeams: true, title: 'Team Workspace', titleKey: 'teams.workspace.title' }
   },
   {
     path: '/keys',
@@ -450,6 +470,12 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'admin.audit.title',
       descriptionKey: 'admin.audit.description'
     }
+  },
+  {
+    path: '/admin/teams',
+    name: 'AdminTeams',
+    component: () => import('@/views/admin/TeamsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Team Management', titleKey: 'admin.teams.title' }
   },
   {
     path: '/admin/users',
@@ -842,6 +868,24 @@ router.beforeEach(async (to, _from, next) => {
     }
   }
 
+  if (to.meta.requiresTeams && (!requiresAuth || authStore.isAuthenticated)) {
+    if (!appStore.publicSettingsLoaded) {
+      try {
+        await appStore.fetchPublicSettings()
+      } catch {
+        // An unavailable settings response does not enable an opt-in feature.
+      }
+    }
+    if (!resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.teams) || authStore.isSimpleMode) {
+      next(authStore.isAuthenticated ? (authStore.isAdmin ? '/admin/dashboard' : '/dashboard') : '/home')
+      return
+    }
+    if (appStore.backendModeEnabled && !authStore.isAdmin) {
+      next('/login')
+      return
+    }
+  }
+
   // If route doesn't require auth, allow access
   if (!requiresAuth) {
     // If already authenticated and trying to access login/register, redirect to appropriate dashboard
@@ -852,8 +896,8 @@ router.beforeEach(async (to, _from, next) => {
         next()
         return
       }
-      // Admin users go to admin dashboard, regular users go to user dashboard
-      next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+      const redirect = internalRedirectPath(to.query.redirect)
+      next(redirect?.startsWith('/teams/invite/') ? redirect : authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
       return
     }
     // Model Plaza:公开路由但受「启用开关 + 可选强制登录」双重控制(后端同口径 fail-closed)
@@ -975,6 +1019,7 @@ router.beforeEach(async (to, _from, next) => {
   // 简易模式下限制访问某些页面
   if (authStore.isSimpleMode) {
     const restrictedPaths = [
+      '/admin/teams',
       '/admin/subscriptions',
       '/admin/redeem',
       '/subscriptions',

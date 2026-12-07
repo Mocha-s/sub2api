@@ -104,7 +104,7 @@ function serializeAssertionCredential(credential: PublicKeyCredential): Record<s
   }
 }
 
-async function login(proof?: ActionCaptchaRequestProof): Promise<AuthResponse> {
+async function requestAssertion(proof?: ActionCaptchaRequestProof) {
   requirePasskeySupport()
   const { data: begin } = proof
     ? await apiClient.post<CeremonyOptionsResponse>('/auth/passkey/login/begin', proof)
@@ -115,11 +115,18 @@ async function login(proof?: ActionCaptchaRequestProof): Promise<AuthResponse> {
   if (!(credential instanceof PublicKeyCredential)) {
     throw new Error('Passkey sign-in was cancelled')
   }
-  const { data } = await apiClient.post<AuthResponse>('/auth/passkey/login/finish', {
-    session_token: begin.session_token,
-    credential: serializeAssertionCredential(credential)
-  })
+  return { session_token: begin.session_token, credential: serializeAssertionCredential(credential) }
+}
+
+async function login(proof?: ActionCaptchaRequestProof): Promise<AuthResponse> {
+  const assertion = await requestAssertion(proof)
+  const { data } = await apiClient.post<AuthResponse>('/auth/passkey/login/finish', assertion)
   return data
+}
+
+async function teamVerification(proof?: ActionCaptchaRequestProof) {
+  const assertion = await requestAssertion(proof)
+  return { method: 'passkey' as const, passkey_session_token: assertion.session_token, credential: assertion.credential }
 }
 
 async function register(name: string, password: string): Promise<PasskeyCredentialSummary> {
@@ -161,6 +168,7 @@ async function remove(id: number, password: string): Promise<void> {
 export const passkeyAPI = {
   isSupported: () => Boolean(window.PublicKeyCredential && navigator.credentials),
   login,
+  teamVerification,
   register,
   list,
   rename,

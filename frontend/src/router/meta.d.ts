@@ -61,6 +61,9 @@ declare module 'vue-router' {
      */
     requiresSubscription?: boolean
 
+    /** Team collaboration is opt-in. */
+    requiresTeams?: boolean
+
     /**
      * i18n key for the page title
      */

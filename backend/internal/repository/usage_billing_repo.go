@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -29,6 +30,11 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		return nil, errors.New("usage billing repository db is nil")
 	}
 
+	if cmd.TeamID != nil && (cmd.TeamAdmissionID == "" || *cmd.TeamID <= 0 || cmd.UserID <= 0 || cmd.APIKeyID <= 0 || cmd.SubscriptionID != nil || cmd.SubscriptionCost != 0 ||
+		cmd.BalanceCost < 0 || math.IsNaN(cmd.BalanceCost) || math.IsInf(cmd.BalanceCost, 0) ||
+		cmd.TeamUsageTotalCost < 0 || math.IsNaN(cmd.TeamUsageTotalCost) || math.IsInf(cmd.TeamUsageTotalCost, 0)) {
+		return nil, service.ErrTeamUsageBillingUnavailable
+	}
 	cmd.Normalize()
 	if cmd.RequestID == "" {
 		return nil, service.ErrUsageBillingRequestIDRequired
@@ -61,6 +67,19 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 			return nil, err
 		}
 	}
+	if cmd.TeamID != nil && cmd.TeamUsageLog != nil {
+		row := *cmd.TeamUsageLog
+		if row.TeamID == nil || *row.TeamID != *cmd.TeamID || row.UserID != cmd.UserID || row.APIKeyID != cmd.APIKeyID || row.AccountID != cmd.AccountID || row.RequestID != cmd.RequestID {
+			return nil, service.ErrTeamUsageBillingUnavailable
+		}
+		inserted, err := (&usageLogRepository{}).createSingle(ctx, tx, &row)
+		if err != nil {
+			return nil, err
+		}
+		if !inserted {
+			return nil, service.ErrUsageBillingRequestConflict
+		}
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -73,7 +92,10 @@ func persistMediaRefundSnapshot(ctx context.Context, tx *sql.Tx, snapshot *servi
 	if snapshot == nil || strings.TrimSpace(snapshot.RequestID) == "" || snapshot.APIKeyID <= 0 {
 		return nil
 	}
-	windows := map[string]string{}
+	windows := snapshot.WindowSnapshot
+	if windows == nil {
+		windows = map[string]string{}
+	}
 	var five, day, week sql.NullTime
 	if err := tx.QueryRowContext(ctx, `SELECT window_5h_start,window_1d_start,window_7d_start FROM api_keys WHERE id=$1`, snapshot.APIKeyID).Scan(&five, &day, &week); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -117,15 +139,32 @@ func persistMediaRefundSnapshot(ctx context.Context, tx *sql.Tx, snapshot *servi
 			windows["platform_monthly"] = m.Time.UTC().Format(time.RFC3339Nano)
 		}
 	}
+	if snapshot.TeamID != nil && snapshot.PayerUserID == nil && snapshot.BalanceCost > 0 {
+		var daily, monthly sql.NullTime
+		if err := tx.QueryRowContext(ctx, `SELECT daily_window_start,monthly_window_start FROM teams WHERE id=$1`, *snapshot.TeamID).Scan(&daily, &monthly); err != nil {
+			return err
+		}
+		if daily.Valid {
+			windows["team_daily"] = daily.Time.UTC().Format(time.RFC3339Nano)
+		}
+		if monthly.Valid {
+			windows["team_monthly"] = monthly.Time.UTC().Format(time.RFC3339Nano)
+		}
+	}
 	data, err := json.Marshal(windows)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO media_usage_refund_snapshots
-		(request_id,api_key_id,user_id,account_id,group_id,subscription_id,platform,billing_type,total_cost,actual_cost,balance_cost,subscription_cost,api_key_quota_cost,api_key_rate_limit_cost,account_quota_cost,platform_quota_cost,account_stats_cost,window_snapshot)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-		ON CONFLICT (request_id,api_key_id) DO UPDATE SET updated_at=NOW()`, snapshot.RequestID, snapshot.APIKeyID, snapshot.UserID, snapshot.AccountID, snapshot.GroupID, snapshot.SubscriptionID, snapshot.Platform, snapshot.BillingType, snapshot.TotalCost, snapshot.ActualCost, snapshot.BalanceCost, snapshot.SubscriptionCost, snapshot.APIKeyQuotaCost, snapshot.APIKeyRateLimitCost, snapshot.AccountQuotaCost, snapshot.PlatformQuotaCost, snapshot.AccountStatsCost, data)
+	args := []any{snapshot.RequestID, snapshot.APIKeyID, snapshot.UserID, snapshot.AccountID, snapshot.GroupID, snapshot.SubscriptionID, snapshot.Platform, snapshot.BillingType, snapshot.TotalCost, snapshot.ActualCost, snapshot.BalanceCost, snapshot.SubscriptionCost, snapshot.APIKeyQuotaCost, snapshot.APIKeyRateLimitCost, snapshot.AccountQuotaCost, snapshot.PlatformQuotaCost, snapshot.AccountStatsCost, data}
+	columns := `request_id,api_key_id,user_id,account_id,group_id,subscription_id,platform,billing_type,total_cost,actual_cost,balance_cost,subscription_cost,api_key_quota_cost,api_key_rate_limit_cost,account_quota_cost,platform_quota_cost,account_stats_cost,window_snapshot`
+	values := `$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18`
+	if snapshot.TeamID != nil {
+		columns += `,team_id,payer_user_id,team_member_id,team_member_quota_epoch`
+		values += `,$19,$20,$21,$22`
+		args = append(args, snapshot.TeamID, snapshot.PayerUserID, snapshot.TeamMemberID, snapshot.TeamMemberQuotaEpoch)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO media_usage_refund_snapshots (`+columns+`) VALUES (`+values+`)
+		ON CONFLICT (request_id,api_key_id) DO UPDATE SET updated_at=NOW()`, args...)
 	return err
 }
 
@@ -239,13 +278,17 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 }
 
 func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
-	if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
+	if cmd.TeamID != nil {
+		if err := applyTeamUsageBilling(ctx, tx, cmd, result); err != nil {
+			return err
+		}
+	} else if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
 		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost); err != nil {
 			return err
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
+	if cmd.TeamID == nil && cmd.BalanceCost > 0 {
 		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 		if err != nil {
 			return err

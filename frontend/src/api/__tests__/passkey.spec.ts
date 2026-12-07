@@ -120,6 +120,14 @@ describe('passkey api', () => {
     })
   })
 
+  it('returns a one-time assertion to the team action without signing in again', async () => {
+    post.mockResolvedValueOnce({ data: { session_token: 'challenge', options: { publicKey: { challenge: 'AQID', userVerification: 'required' } } } })
+    credentialGet.mockResolvedValue(new FakePublicKeyCredential())
+    const verification = await passkeyAPI.teamVerification()
+    expect(verification).toMatchObject({ method: 'passkey', passkey_session_token: 'challenge', credential: { id: 'credential-id', response: { signature: 'CAk' } } })
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
   it('sends Tencent captcha proof only with the passkey begin request', async () => {
     post
       .mockResolvedValueOnce({
