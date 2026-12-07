@@ -111,6 +111,20 @@ func TestResolveVideoAdapterNameDefaultsMissingToJimeng(t *testing.T) {
 	require.Equal(t, VideoAdapterJimengOpenAIVideos, name)
 }
 
+func TestResolveVideoAdapterNameDefaultsCangyuanBaseURLToCangyuanProtocol(t *testing.T) {
+	for _, baseURL := range []string{
+		"https://ai.cangyuansuanli.cn",
+		"https://direct-api.cangyuansuanli.cn/v1",
+	} {
+		t.Run(baseURL, func(t *testing.T) {
+			name, err := resolveVideoAdapterName(&Account{Credentials: map[string]any{"base_url": baseURL}}, nil)
+
+			require.NoError(t, err)
+			require.Equal(t, VideoAdapterCangyuanReferenceURLs, name)
+		})
+	}
+}
+
 func TestResolveVideoAdapterNameAcceptsNewAPIVideoGenerations(t *testing.T) {
 	name, err := resolveVideoAdapterName(&Account{Credentials: map[string]any{VideoAdapterMetadataKey: VideoAdapterNewAPIVideoGenerations}}, nil)
 
