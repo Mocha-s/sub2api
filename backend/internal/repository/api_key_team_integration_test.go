@@ -4,6 +4,9 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -13,12 +16,52 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGeneratedPersonalKeyWithTeamPrefix(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	actor := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.test"})
+	cfg := &config.Config{}
+	group := mustCreateGroup(t, client, &service.Group{Name: uuid.NewString()})
+	rates := NewUserGroupRateRepository(integrationDB)
+	rpm := 17
+	require.NoError(t, rates.SyncGroupRPMOverrides(ctx, group.ID, []service.GroupRPMOverrideInput{{UserID: actor.ID, RPMOverride: &rpm}}))
+	settings := NewSettingRepository(client)
+	keys := service.NewAPIKeyService(NewAPIKeyRepository(client, integrationDB), NewUserRepository(client, integrationDB), NewGroupRepository(client, integrationDB), nil, rates, nil, cfg)
+	keys.SetTeamAuthDependencies(NewTeamRepository(integrationDB), service.NewSettingService(settings, cfg))
+	t.Cleanup(func() { _ = settings.Delete(ctx, service.SettingKeyTeamsEnabled) })
+	for _, prefix := range []string{"sk-team.", "sk-team.legacy-"} {
+		cfg.Default.APIKeyPrefix = prefix
+		issued, err := keys.Create(ctx, actor.ID, service.CreateAPIKeyRequest{Name: "personal", GroupID: &group.ID, IPWhitelist: []string{"192.0.2.1"}})
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(issued.Key, prefix))
+		cfg.Default.APIKeyPrefix = "sk-"
+		for _, enabled := range []string{"false", "true"} {
+			t.Run(prefix+"/teams="+enabled, func(t *testing.T) {
+				require.NoError(t, settings.Set(ctx, service.SettingKeyTeamsEnabled, enabled))
+				got, user, err := keys.ValidateKey(ctx, issued.Key)
+				require.NoError(t, err)
+				require.Equal(t, issued.ID, got.ID)
+				require.Equal(t, actor.ID, user.ID)
+				require.Nil(t, got.TeamID)
+				require.Empty(t, got.TeamKeyHash)
+				require.Equal(t, issued.Key, got.Key)
+				require.NotEmpty(t, got.CompiledIPWhitelist)
+				require.Equal(t, &rpm, got.User.UserGroupRPMOverride)
+			})
+		}
+		require.NoError(t, keys.Delete(ctx, issued.ID, actor.ID))
+		_, err = keys.GetByKey(ctx, issued.Key)
+		require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	}
+}
+
 func TestTeamAPIKeyLifecycleUsesSeparateCredentialAndScope(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
 	actor := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.test"})
 	group := mustCreateGroup(t, client, &service.Group{Name: uuid.NewString(), Platform: service.PlatformOpenAI})
 	config := &config.Config{}
+	config.APIKeyAuth.L2TTLSeconds = 60
 	settings := NewSettingRepository(client)
 	settingService := service.NewSettingService(settings, config)
 	require.NoError(t, settings.Set(ctx, service.SettingKeyTeamsEnabled, "true"))
@@ -29,7 +72,7 @@ func TestTeamAPIKeyLifecycleUsesSeparateCredentialAndScope(t *testing.T) {
 	})
 	require.NoError(t, err)
 	keyRepo := NewAPIKeyRepository(client, integrationDB)
-	keys := service.NewAPIKeyService(keyRepo, NewUserRepository(client, integrationDB), NewGroupRepository(client, integrationDB), nil, nil, nil, config)
+	keys := service.NewAPIKeyService(keyRepo, NewUserRepository(client, integrationDB), NewGroupRepository(client, integrationDB), nil, nil, NewAPIKeyCache(testRedis(t)), config)
 	keys.SetTeamAuthDependencies(teamRepo, settingService)
 	teamKeys := service.NewTeamAPIKeyService(keys, service.NewTeamService(teamRepo, nil, nil, settingService))
 	key, err := teamKeys.Create(ctx, team.ID, actor.ID, service.CreateAPIKeyRequest{Name: "workspace", GroupID: &group.ID})
@@ -43,6 +86,7 @@ func TestTeamAPIKeyLifecycleUsesSeparateCredentialAndScope(t *testing.T) {
 	var stored, digest string
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT key,team_key_hash FROM api_keys WHERE id=$1`, key.ID).Scan(&stored, &digest))
 	require.NotEqual(t, key.Key, stored)
+	require.Equal(t, digest, authenticated.TeamKeyHash)
 	for _, secret := range []string{stored, digest} {
 		_, err = keys.GetByKey(ctx, secret)
 		require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
@@ -56,9 +100,36 @@ func TestTeamAPIKeyLifecycleUsesSeparateCredentialAndScope(t *testing.T) {
 	require.Len(t, list, 1)
 	require.Empty(t, list[0].Key)
 
+	// 还原升级前签发的团队摘要，并构造同串个人行验证优先级。
+	const legacy = "sk-team.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	legacyDigest := sha256.Sum256([]byte("sub2api:team-api-key:v1\x00" + legacy))
+	_, err = integrationDB.ExecContext(ctx, `UPDATE api_keys SET team_key_hash=$1 WHERE id=$2`, hex.EncodeToString(legacyDigest[:]), key.ID)
+	require.NoError(t, err)
+	personal := &service.APIKey{UserID: actor.ID, Key: legacy, Name: "legacy personal", Status: service.StatusActive}
+	require.NoError(t, keyRepo.Create(ctx, personal))
+	authenticated, err = keys.GetByKey(ctx, legacy)
+	require.NoError(t, err)
+	require.Equal(t, &team.ID, authenticated.TeamID)
+	_, _, err = keys.ValidateKey(ctx, legacy)
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyTeamsEnabled, "false"))
+	_, err = keys.GetByKey(ctx, legacy)
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyTeamsEnabled, "true"))
+	// 批量撤权的软删除保留摘要，同串个人行仍不得接管凭据。
+	_, err = integrationDB.ExecContext(ctx, `UPDATE api_keys SET deleted_at=now() WHERE id=$1`, key.ID)
+	require.NoError(t, err)
+	_, err = keys.GetByKey(ctx, legacy)
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE api_keys SET deleted_at=NULL WHERE id=$1`, key.ID)
+	require.NoError(t, err)
+	require.NoError(t, keys.Delete(ctx, personal.ID, actor.ID))
+
 	rotated, err := teamKeys.Update(ctx, team.ID, key.ID, actor.ID, service.UpdateAPIKeyRequest{}, true)
 	require.NoError(t, err)
 	require.NotEqual(t, rotated.Key, key.Key)
+	_, err = keys.GetByKey(ctx, legacy)
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
 	_, err = keys.GetByKey(ctx, key.Key)
 	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
 	_, err = keys.GetByKey(ctx, rotated.Key)

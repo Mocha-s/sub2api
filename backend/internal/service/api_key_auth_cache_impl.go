@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -312,7 +311,7 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 			return nil, ErrAPIKeyAuthOverloaded
 		}
 	}
-	if strings.HasPrefix(key, teamCredentialPrefix) {
+	if validTeamCredential(key) {
 		return s.authenticateTeamCredential(ctx, key)
 	}
 	k, err := s.apiKeyRepo.GetByKeyForAuth(ctx, key)

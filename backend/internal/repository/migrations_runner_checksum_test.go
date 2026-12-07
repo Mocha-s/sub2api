@@ -1,10 +1,29 @@
 package repository
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTeamScopeIndexMigrationMatchesImmutableSQL(t *testing.T) {
+	file, err := migrations.FS.ReadFile(teamScopeIndexMigration)
+	require.NoError(t, err)
+	require.Equal(t, "8ad308da7ffec3cd2dfdfa8bca27af0605afffb1d8e6569059fe102b0cad1aa3", fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(string(file))))))
+	var generated []string
+	for _, idx := range teamScopeIndexes {
+		prefix := "CREATE "
+		if idx.unique {
+			prefix += "UNIQUE "
+		}
+		generated = append(generated, fmt.Sprintf("%sINDEX CONCURRENTLY IF NOT EXISTS %s ON %s %s;", prefix, idx.name, idx.table, idx.definition))
+	}
+	require.Equal(t, strings.Fields(string(file)), strings.Fields(strings.Join(generated, " ")))
+}
 
 func TestCanvasFreeQuoteProductionChecksumIsCompatible(t *testing.T) {
 	require.True(t, isMigrationChecksumCompatible("254_canvas_video_free_quote.sql", "d389d1f2fe945ed04b86bd606ad284c444e178f49930335f17c2cb871573fc69", "b31bed8c1cfefc83aa116395eb6b617c1f62ddb062898d1f4ad308b4a5a16a15"))

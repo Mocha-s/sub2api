@@ -143,6 +143,15 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 	return r.getForAuth(ctx, apikey.TeamIDIsNil(), apikey.KeyEQ(key))
 }
 
+func (r *apiKeyRepository) GetLegacyPersonalKeyForAuth(ctx context.Context, key, hash string) (*service.APIKey, error) {
+	return r.getForAuth(ctx, apikey.TeamIDIsNil(), apikey.KeyEQ(key), func(s *entsql.Selector) {
+		// 团队批量撤权后仍保留摘要，软删行也必须阻止同串凭据被认作个人 Key。
+		reserved := entsql.Select(apikey.FieldID).From(entsql.Table(apikey.Table)).
+			Where(entsql.And(entsql.NotNull(apikey.FieldTeamID), entsql.EQ(apikey.FieldTeamKeyHash, hash)))
+		s.Where(entsql.NotExists(reserved))
+	})
+}
+
 func (r *apiKeyRepository) GetByTeamHashForAuth(ctx context.Context, hash string) (*service.APIKey, error) {
 	return r.getForAuth(ctx, apikey.TeamIDNotNil(), apikey.TeamKeyHashEQ(hash))
 }

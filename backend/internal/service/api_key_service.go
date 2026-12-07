@@ -746,10 +746,13 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 		return nil, ErrAPIKeyNotFound
 	}
 	if strings.HasPrefix(key, teamCredentialPrefix) {
-		if !validTeamCredential(key) {
+		if validTeamCredential(key) {
+			return s.lookupAPIKeyForAuth(ctx, key)
+		}
+		// 更长的历史个人前缀也可能以 sk-team. 开头，签发时总会附加 64 位小写十六进制串。
+		if len(key) <= len(teamCredentialPrefix)+64 || !validKeyEntropy(key[len(key)-64:]) {
 			return nil, ErrAPIKeyNotFound
 		}
-		return s.lookupAPIKeyForAuth(ctx, key)
 	}
 	cacheKey := s.authCacheKey(key)
 

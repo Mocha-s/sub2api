@@ -14,16 +14,24 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
 
-const teamCredentialPrefix = "sk-team."
+const (
+	teamCredentialPrefix = "sk-team."
+	// 个人 Key 的签发前缀可配置，但随机尾部总为十六进制。
+	teamCredentialSuffix = "-t"
+)
 
 var ErrTeamAPIKeyLimitReached = infraerrors.Forbidden("TEAM_API_KEY_LIMIT_REACHED", "team API key limit reached")
 
 func validTeamCredential(raw string) bool {
-	suffix, ok := strings.CutPrefix(raw, teamCredentialPrefix)
-	if !ok || len(suffix) != 64 {
+	secret, ok := strings.CutPrefix(raw, teamCredentialPrefix)
+	return ok && validKeyEntropy(strings.TrimSuffix(secret, teamCredentialSuffix))
+}
+
+func validKeyEntropy(secret string) bool {
+	if len(secret) != 64 {
 		return false
 	}
-	for _, c := range suffix {
+	for _, c := range secret {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
 			return false
 		}
@@ -39,7 +47,7 @@ func teamCredentialHash(raw string) string {
 func issueTeamCredential(k *APIKey) string {
 	var entropy [32]byte
 	rand.Read(entropy[:])
-	raw := teamCredentialPrefix + hex.EncodeToString(entropy[:])
+	raw := teamCredentialPrefix + hex.EncodeToString(entropy[:]) + teamCredentialSuffix
 	k.TeamKeyHash, k.TeamKeyPrefix = teamCredentialHash(raw), raw[:len(teamCredentialPrefix)+8]
 	return raw
 }
@@ -51,8 +59,31 @@ func (s *APIKeyService) SetTeamAuthDependencies(repo TeamRepository, settings *S
 func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw string) (*APIKey, error) {
 	repo, ok := s.apiKeyRepo.(interface {
 		GetByTeamHashForAuth(context.Context, string) (*APIKey, error)
+		GetLegacyPersonalKeyForAuth(context.Context, string, string) (*APIKey, error)
 	})
-	if !ok || s.teamRepo == nil || s.teamSettings == nil || (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
+	if !ok {
+		return nil, ErrAPIKeyNotFound
+	}
+	hash := teamCredentialHash(raw)
+	k, err := repo.GetByTeamHashForAuth(ctx, hash)
+	// 旧团队格式与个人签发格式重叠。只有查无团队摘要才继续查个人行，且不能读写个人缓存。
+	if errors.Is(err, ErrAPIKeyNotFound) && !strings.HasSuffix(raw, teamCredentialSuffix) {
+		k, err = repo.GetLegacyPersonalKeyForAuth(ctx, raw, hash)
+		if err != nil {
+			return nil, err
+		}
+		if k == nil || k.TeamID != nil || k.User == nil {
+			return nil, ErrAPIKeyNotFound
+		}
+		return s.snapshotToAPIKey(raw, s.snapshotFromAPIKey(ctx, k)), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if k == nil || k.TeamID == nil || *k.TeamID <= 0 || k.UserID <= 0 {
+		return nil, ErrAPIKeyNotFound
+	}
+	if s.teamRepo == nil || s.teamSettings == nil || (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
 		return nil, ErrAPIKeyNotFound
 	}
 	enabled, err := s.teamSettings.IsTeamsEnabled(ctx)
@@ -60,13 +91,6 @@ func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw stri
 		return nil, err
 	}
 	if !enabled {
-		return nil, ErrAPIKeyNotFound
-	}
-	k, err := repo.GetByTeamHashForAuth(ctx, teamCredentialHash(raw))
-	if err != nil {
-		return nil, err
-	}
-	if k == nil || k.TeamID == nil || *k.TeamID <= 0 || k.UserID <= 0 {
 		return nil, ErrAPIKeyNotFound
 	}
 	team, err := s.teamRepo.GetTeamByID(ctx, *k.TeamID)
@@ -90,6 +114,7 @@ func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw stri
 		return nil, ErrAPIKeyNotFound
 	}
 	k.Team, k.TeamMember, k.Key = team, member, raw
+	k.TeamKeyHash = hash
 	s.compileAPIKeyIPRules(k)
 	return k, nil
 }
