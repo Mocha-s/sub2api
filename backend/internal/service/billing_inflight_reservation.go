@@ -65,6 +65,11 @@ const (
 // 不再续期，所以最长持有时间受 TTL 约束（计费任务卡死时预留自动过期）。
 // 所有方法对 nil 接收者安全。
 type InflightReservation struct {
+	teamCache            TeamInflightCache
+	teamRepo             TeamBillingAdmissionRepository
+	teamBillingSubmitted atomic.Bool
+	teamID               int64
+	teamKeyID            int64
 	// cache 为 nil 表示未登记余额维度的预留。
 	cache     InflightBalanceReservationCache
 	userID    int64
@@ -103,6 +108,9 @@ func (r *InflightReservation) Acquire() func() {
 			return noopRelease
 		}
 		if r.refs.CompareAndSwap(cur, cur+1) {
+			if r.IsTeamRequest() {
+				r.teamBillingSubmitted.Store(true)
+			}
 			break
 		}
 	}
@@ -134,6 +142,16 @@ func (r *InflightReservation) Release() {
 		if r.cache != nil {
 			if err := r.cache.ReleaseInflightBalance(relCtx, r.userID, r.requestID); err != nil {
 				logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation release failed for user %d (expires by ttl): %v", r.userID, err)
+			}
+		}
+		if r.teamCache != nil {
+			if !r.teamBillingSubmitted.Load() && r.teamRepo != nil {
+				if err := r.teamRepo.DiscardUnbilledTeamAdmission(relCtx, r.requestID); err != nil {
+					logger.LegacyPrintf("service.billing_cache", "discard unused team admission %s: %v", r.requestID, err)
+				}
+			}
+			if err := r.teamCache.ReleaseTeamInflight(relCtx, r.teamID, r.requestID); err != nil {
+				logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation release failed for team %d (expires by ttl): %v", r.teamID, err)
 			}
 		}
 		for _, scope := range r.scopes {
@@ -175,7 +193,13 @@ func (r *InflightReservation) startRenewal(renewer InflightBalanceReservationRen
 				return
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), inflightReservationRenewTimeout)
-				alive, err := renewer.RenewInflightBalance(ctx, r.userID, r.requestID, r.ttl)
+				var alive bool
+				var err error
+				if r.teamCache != nil {
+					alive, err = r.teamCache.RenewTeamInflight(ctx, r.teamID, r.requestID, r.ttl)
+				} else {
+					alive, err = renewer.RenewInflightBalance(ctx, r.userID, r.requestID, r.ttl)
+				}
 				cancel()
 				if err != nil {
 					logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation renew failed for user %d: %v", r.userID, err)
@@ -499,7 +523,7 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, 
 	billingGroup, billingGroupID, dynamicManagedRate := customerBillingGroup(ctx, apiKey)
 	if billingGroup != nil && billingGroupID != nil {
 		rate = billingGroup.RateMultiplier
-		if d.userGroupRate != nil && apiKey.User != nil {
+		if d.userGroupRate != nil && apiKey.User != nil && apiKey.TeamID == nil {
 			rate = d.userGroupRate(ctx, apiKey.User.ID, *billingGroupID, rate)
 		}
 	}

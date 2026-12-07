@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -277,6 +278,28 @@ func TestSettingService_GetPublicSettingsForInjection_MirrorsSubscriptionEnabled
 		payload, ok := raw.(*PublicSettingsInjectionPayload)
 		require.True(t, ok)
 		require.Equal(t, value == "true", payload.SubscriptionEnabled, "value=%q", value)
+	}
+}
+
+func TestTeamsSettingDefaultsOffAndMatchesPublicInjection(t *testing.T) {
+	for _, value := range []string{"", "false", "true", "malformed"} {
+		values := map[string]string{}
+		if value != "" {
+			values["teams_enabled"] = value
+		}
+		svc := NewSettingService(&settingPublicRepoStub{values: values}, &config.Config{})
+		settings, err := svc.GetPublicSettings(context.Background())
+		require.NoError(t, err)
+		injection, err := svc.GetPublicSettingsForInjection(context.Background())
+		require.NoError(t, err)
+		for _, payload := range []any{settings, injection} {
+			encoded, err := json.Marshal(payload)
+			require.NoError(t, err)
+			var shape map[string]any
+			require.NoError(t, json.Unmarshal(encoded, &shape))
+			var enabled any = value == "true"
+			require.Equal(t, enabled, shape["teams_enabled"], "value=%q", value)
+		}
 	}
 }
 

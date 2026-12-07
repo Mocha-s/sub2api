@@ -497,8 +497,8 @@ func (r *usageLogRepository) GetBatchUserUsageStats(ctx context.Context, userIDs
 		SELECT
 			ul.user_id,
 			` + usageLogEffectivePlatformExpr + ` as platform,
-			COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.created_at >= $2 AND ul.created_at < $3), 0) as total_cost,
-			COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.created_at >= $4), 0) as today_cost
+			COALESCE(SUM(` + usageLogNetActualCostExpr("ul") + `) FILTER (WHERE ul.created_at >= $2 AND ul.created_at < $3), 0) as total_cost,
+			COALESCE(SUM(` + usageLogNetActualCostExpr("ul") + `) FILTER (WHERE ul.created_at >= $4), 0) as today_cost
 		FROM usage_logs ul
 		LEFT JOIN groups g ON g.id = ul.group_id
 		LEFT JOIN accounts a ON a.id = ul.account_id
@@ -663,6 +663,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 		conditions = append(conditions, fmt.Sprintf("user_id = $%d", len(args)+1))
 		args = append(args, filters.UserID)
 	}
+	conditions, args = appendUsageLogTeamFilter(conditions, args, filters.TeamID)
 	if filters.APIKeyID > 0 {
 		conditions = append(conditions, fmt.Sprintf("api_key_id = $%d", len(args)+1))
 		args = append(args, filters.APIKeyID)
@@ -704,9 +705,9 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 				output_tokens,
 				cache_creation_tokens,
 				cache_read_tokens,
-				total_cost,
-				actual_cost,
-				`+usageLogGrossAccountCostExpr("")+` AS account_cost,
+				`+usageLogNetTotalCostExpr("")+` AS total_cost,
+				`+usageLogNetActualCostExpr("")+` AS actual_cost,
+				`+usageLogNetAccountCostExpr("")+` AS account_cost,
 				duration_ms
 			FROM usage_logs
 			%s

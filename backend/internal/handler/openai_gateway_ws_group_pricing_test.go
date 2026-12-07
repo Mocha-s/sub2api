@@ -193,6 +193,41 @@ func (f wsTurnAPIKeyLookupFunc) GetByKey(ctx context.Context, key string) (*serv
 	return f(ctx, key)
 }
 
+func TestRefreshTeamWSCredentialRejectsRevokedOrChangedKey(t *testing.T) {
+	teamID, groupID := int64(10), int64(20)
+	conn := &service.APIKey{
+		ID: 5, UserID: 7, Key: "fixture-team-key", TeamID: &teamID, TeamKeyHash: "original", Status: service.StatusActive,
+		User:    &service.User{ID: 7, Status: service.StatusActive},
+		GroupID: &groupID,
+		Group:   &service.Group{ID: groupID, Status: service.StatusActive, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard},
+	}
+	ctx := context.Background()
+	lookup := func(k *service.APIKey, err error) wsTurnAPIKeyLookupFunc {
+		return func(_ context.Context, raw string) (*service.APIKey, error) {
+			require.Equal(t, conn.Key, raw)
+			return k, err
+		}
+	}
+	got, err := refreshTeamWSCredential(ctx, lookup(conn, nil), conn, "")
+	require.NoError(t, err)
+	require.Same(t, conn, got)
+
+	_, err = refreshTeamWSCredential(ctx, lookup(nil, service.ErrAPIKeyNotFound), conn, "")
+	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+
+	rotated := *conn
+	rotated.TeamKeyHash = "rotated"
+	_, err = refreshTeamWSCredential(ctx, lookup(&rotated, nil), conn, "")
+	require.ErrorIs(t, err, service.ErrTeamForbidden)
+
+	subscription := *conn
+	group := *conn.Group
+	group.SubscriptionType = service.SubscriptionTypeSubscription
+	subscription.Group = &group
+	_, err = refreshTeamWSCredential(ctx, lookup(&subscription, nil), conn, "")
+	require.ErrorIs(t, err, service.ErrTeamForbidden)
+}
+
 func TestRefreshOpenAIWSTurnBillingAPIKey(t *testing.T) {
 	groupID := int64(77)
 	conn := &service.APIKey{

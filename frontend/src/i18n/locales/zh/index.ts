@@ -1,3 +1,4 @@
+import teams from './teams'
 import landing from './landing'
 import common from './common'
 import dashboard from './dashboard'
@@ -15,5 +16,6 @@ export default {
   ...batchImage,
   ...taskLogs,
   admin,
+  teams,
   ...misc,
 }

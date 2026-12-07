@@ -78,6 +78,7 @@ type OpsErrorLog struct {
 
 type OpsErrorLogDetail struct {
 	OpsErrorLog
+	TeamScoped bool `json:"-"`
 
 	ErrorBody string `json:"error_body"`
 
@@ -102,8 +103,9 @@ type OpsErrorLogDetail struct {
 }
 
 type OpsErrorLogFilter struct {
-	StartTime *time.Time
-	EndTime   *time.Time
+	PersonalOnly bool
+	StartTime    *time.Time
+	EndTime      *time.Time
 
 	Platform  string
 	GroupID   *int64

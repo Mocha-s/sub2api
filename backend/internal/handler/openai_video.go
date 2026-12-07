@@ -759,6 +759,15 @@ func videoTaskServiceError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrVideoTaskInsufficientBalance):
 		videoTaskErrorResponse(c, http.StatusPaymentRequired, "insufficient_quota", service.ErrVideoTaskInsufficientBalance.Error())
+	case errors.Is(err, service.ErrTeamInsufficientBalance):
+		videoTaskErrorResponse(c, http.StatusPaymentRequired, "insufficient_quota", videoTaskErrorMessage(err))
+	case errors.Is(err, service.ErrTeamBudgetExceeded), errors.Is(err, service.ErrTeamMemberQuotaExceeded),
+		errors.Is(err, service.ErrAPIKeyQuotaExhausted), errors.Is(err, service.ErrAPIKeyRateLimit5hExceeded),
+		errors.Is(err, service.ErrAPIKeyRateLimit1dExceeded), errors.Is(err, service.ErrAPIKeyRateLimit7dExceeded):
+		videoTaskErrorResponse(c, http.StatusTooManyRequests, "rate_limit_exceeded", videoTaskErrorMessage(err))
+	case errors.Is(err, service.ErrTeamsDisabled), errors.Is(err, service.ErrTeamDisabled),
+		errors.Is(err, service.ErrTeamNotMember), errors.Is(err, service.ErrTeamForbidden), errors.Is(err, service.ErrTeamNotFound):
+		videoTaskErrorResponse(c, http.StatusForbidden, "permission_error", videoTaskErrorMessage(err))
 	case errors.Is(err, service.ErrVideoTaskSubscriptionIneligible):
 		videoTaskErrorResponse(c, http.StatusForbidden, "permission_error", service.ErrVideoTaskSubscriptionIneligible.Error())
 	case errors.Is(err, service.ErrExclusiveMediaUnavailable):

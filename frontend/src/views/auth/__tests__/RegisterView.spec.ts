@@ -8,6 +8,7 @@ const {
   showErrorMock,
   pushMock,
   verifyActionMock,
+  routeQuery,
   appStoreMock
 } = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
@@ -15,6 +16,7 @@ const {
   showErrorMock: vi.fn(),
   pushMock: vi.fn(),
   verifyActionMock: vi.fn(),
+  routeQuery: {} as { redirect?: string },
   appStoreMock: {
     cachedPublicSettings: null as { promo_code_enabled?: boolean } | null,
     showError: (...args: unknown[]) => showErrorMock(...args),
@@ -42,7 +44,7 @@ const publicSettings = {
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: pushMock }),
-  useRoute: () => ({ query: {} })
+  useRoute: () => ({ query: routeQuery })
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -98,6 +100,7 @@ function mountRegister() {
 describe('RegisterView', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
+    delete routeQuery.redirect
     registerMock.mockReset()
     showErrorMock.mockReset()
     pushMock.mockReset()
@@ -180,6 +183,7 @@ describe('RegisterView', () => {
   })
 
   it('requires matching confirmation before storing only the registration fields for email verification', async () => {
+    routeQuery.redirect = '/teams/invite/example'
     getPublicSettingsMock.mockResolvedValueOnce({
       ...publicSettings,
       turnstile_enabled: false,
@@ -202,7 +206,8 @@ describe('RegisterView', () => {
 
     expect(JSON.parse(sessionStorage.getItem('register_data')!)).toEqual({
       email: 'user@example.com',
-      password: 'secret-123'
+      password: 'secret-123',
+      pending_redirect: '/teams/invite/example'
     })
     expect(pushMock).toHaveBeenCalledWith('/email-verify')
     expect(registerMock).not.toHaveBeenCalled()

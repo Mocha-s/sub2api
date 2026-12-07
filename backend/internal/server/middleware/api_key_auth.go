@@ -164,6 +164,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
+		if apiKey.TeamID != nil {
+			ctx = context.WithValue(ctx, ctxkey.TeamID, *apiKey.TeamID)
+		}
 		c.Request = c.Request.WithContext(ctx)
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
 		// Async image task polling only reads data that already belongs to the
@@ -178,6 +181,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
+		if apiKey.TeamID != nil && (cfg.RunMode == config.RunModeSimple || !service.TeamGatewayGroupAllowed(apiKey.Group) || !hasActiveTeamPrincipal(apiKey)) {
+			AbortWithError(c, 403, "TEAM_GROUP_NOT_SUPPORTED", "Team keys require an active wallet group in standard mode")
+			return
+		}
 		if cfg.RunMode == config.RunModeSimple {
 			c.Set(string(ContextKeyAPIKey), apiKey)
 			c.Set(string(ContextKeyUser), AuthSubject{
@@ -260,7 +267,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				}
 			} else {
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
-				if (apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite) && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+				if gatewayWalletBalanceTooLow(apiKey, cfg) {
 					if tryCanvasVideoReplay(c, apiKey) {
 						return
 					}
@@ -288,6 +295,17 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		c.Next()
 	}
+}
+
+func hasActiveTeamPrincipal(k *service.APIKey) bool {
+	return k.TeamID != nil && *k.TeamID > 0 && k.Team != nil && k.Team.ID == *k.TeamID && k.Team.Status == service.TeamStatusActive && k.TeamMember != nil && k.TeamMember.TeamID == *k.TeamID && k.TeamMember.UserID == k.UserID && k.TeamMember.Status == service.TeamMemberStatusActive
+}
+
+func gatewayWalletBalanceTooLow(k *service.APIKey, cfg *config.Config) bool {
+	if k.TeamID != nil {
+		return !hasActiveTeamPrincipal(k) || apiKeyBalanceBelowAuthThreshold(k.Team.Balance, cfg)
+	}
+	return (k.Group == nil || k.Group.Platform != service.PlatformComposite) && apiKeyBalanceBelowAuthThreshold(k.User.Balance, cfg)
 }
 
 func apiKeyHeadersTooLarge(c *gin.Context) bool {

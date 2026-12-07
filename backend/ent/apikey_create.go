@@ -73,6 +73,48 @@ func (_c *APIKeyCreate) SetUserID(v int64) *APIKeyCreate {
 	return _c
 }
 
+// SetTeamID sets the "team_id" field.
+func (_c *APIKeyCreate) SetTeamID(v int64) *APIKeyCreate {
+	_c.mutation.SetTeamID(v)
+	return _c
+}
+
+// SetNillableTeamID sets the "team_id" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableTeamID(v *int64) *APIKeyCreate {
+	if v != nil {
+		_c.SetTeamID(*v)
+	}
+	return _c
+}
+
+// SetTeamKeyHash sets the "team_key_hash" field.
+func (_c *APIKeyCreate) SetTeamKeyHash(v string) *APIKeyCreate {
+	_c.mutation.SetTeamKeyHash(v)
+	return _c
+}
+
+// SetNillableTeamKeyHash sets the "team_key_hash" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableTeamKeyHash(v *string) *APIKeyCreate {
+	if v != nil {
+		_c.SetTeamKeyHash(*v)
+	}
+	return _c
+}
+
+// SetTeamKeyPrefix sets the "team_key_prefix" field.
+func (_c *APIKeyCreate) SetTeamKeyPrefix(v string) *APIKeyCreate {
+	_c.mutation.SetTeamKeyPrefix(v)
+	return _c
+}
+
+// SetNillableTeamKeyPrefix sets the "team_key_prefix" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableTeamKeyPrefix(v *string) *APIKeyCreate {
+	if v != nil {
+		_c.SetTeamKeyPrefix(*v)
+	}
+	return _c
+}
+
 // SetKey sets the "key" field.
 func (_c *APIKeyCreate) SetKey(v string) *APIKeyCreate {
 	_c.mutation.SetKey(v)
@@ -433,6 +475,16 @@ func (_c *APIKeyCreate) check() error {
 	if _, ok := _c.mutation.UserID(); !ok {
 		return &ValidationError{Name: "user_id", err: errors.New(`ent: missing required field "APIKey.user_id"`)}
 	}
+	if v, ok := _c.mutation.TeamKeyHash(); ok {
+		if err := apikey.TeamKeyHashValidator(v); err != nil {
+			return &ValidationError{Name: "team_key_hash", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_key_hash": %w`, err)}
+		}
+	}
+	if v, ok := _c.mutation.TeamKeyPrefix(); ok {
+		if err := apikey.TeamKeyPrefixValidator(v); err != nil {
+			return &ValidationError{Name: "team_key_prefix", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_key_prefix": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Key(); !ok {
 		return &ValidationError{Name: "key", err: errors.New(`ent: missing required field "APIKey.key"`)}
 	}
@@ -522,6 +574,18 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.DeletedAt(); ok {
 		_spec.SetField(apikey.FieldDeletedAt, field.TypeTime, value)
 		_node.DeletedAt = &value
+	}
+	if value, ok := _c.mutation.TeamID(); ok {
+		_spec.SetField(apikey.FieldTeamID, field.TypeInt64, value)
+		_node.TeamID = &value
+	}
+	if value, ok := _c.mutation.TeamKeyHash(); ok {
+		_spec.SetField(apikey.FieldTeamKeyHash, field.TypeString, value)
+		_node.TeamKeyHash = &value
+	}
+	if value, ok := _c.mutation.TeamKeyPrefix(); ok {
+		_spec.SetField(apikey.FieldTeamKeyPrefix, field.TypeString, value)
+		_node.TeamKeyPrefix = &value
 	}
 	if value, ok := _c.mutation.Key(); ok {
 		_spec.SetField(apikey.FieldKey, field.TypeString, value)
@@ -736,6 +800,66 @@ func (u *APIKeyUpsert) SetUserID(v int64) *APIKeyUpsert {
 // UpdateUserID sets the "user_id" field to the value that was provided on create.
 func (u *APIKeyUpsert) UpdateUserID() *APIKeyUpsert {
 	u.SetExcluded(apikey.FieldUserID)
+	return u
+}
+
+// SetTeamID sets the "team_id" field.
+func (u *APIKeyUpsert) SetTeamID(v int64) *APIKeyUpsert {
+	u.Set(apikey.FieldTeamID, v)
+	return u
+}
+
+// UpdateTeamID sets the "team_id" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateTeamID() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldTeamID)
+	return u
+}
+
+// AddTeamID adds v to the "team_id" field.
+func (u *APIKeyUpsert) AddTeamID(v int64) *APIKeyUpsert {
+	u.Add(apikey.FieldTeamID, v)
+	return u
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (u *APIKeyUpsert) ClearTeamID() *APIKeyUpsert {
+	u.SetNull(apikey.FieldTeamID)
+	return u
+}
+
+// SetTeamKeyHash sets the "team_key_hash" field.
+func (u *APIKeyUpsert) SetTeamKeyHash(v string) *APIKeyUpsert {
+	u.Set(apikey.FieldTeamKeyHash, v)
+	return u
+}
+
+// UpdateTeamKeyHash sets the "team_key_hash" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateTeamKeyHash() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldTeamKeyHash)
+	return u
+}
+
+// ClearTeamKeyHash clears the value of the "team_key_hash" field.
+func (u *APIKeyUpsert) ClearTeamKeyHash() *APIKeyUpsert {
+	u.SetNull(apikey.FieldTeamKeyHash)
+	return u
+}
+
+// SetTeamKeyPrefix sets the "team_key_prefix" field.
+func (u *APIKeyUpsert) SetTeamKeyPrefix(v string) *APIKeyUpsert {
+	u.Set(apikey.FieldTeamKeyPrefix, v)
+	return u
+}
+
+// UpdateTeamKeyPrefix sets the "team_key_prefix" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateTeamKeyPrefix() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldTeamKeyPrefix)
+	return u
+}
+
+// ClearTeamKeyPrefix clears the value of the "team_key_prefix" field.
+func (u *APIKeyUpsert) ClearTeamKeyPrefix() *APIKeyUpsert {
+	u.SetNull(apikey.FieldTeamKeyPrefix)
 	return u
 }
 
@@ -1154,6 +1278,76 @@ func (u *APIKeyUpsertOne) SetUserID(v int64) *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) UpdateUserID() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateUserID()
+	})
+}
+
+// SetTeamID sets the "team_id" field.
+func (u *APIKeyUpsertOne) SetTeamID(v int64) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetTeamID(v)
+	})
+}
+
+// AddTeamID adds v to the "team_id" field.
+func (u *APIKeyUpsertOne) AddTeamID(v int64) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.AddTeamID(v)
+	})
+}
+
+// UpdateTeamID sets the "team_id" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateTeamID() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateTeamID()
+	})
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (u *APIKeyUpsertOne) ClearTeamID() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearTeamID()
+	})
+}
+
+// SetTeamKeyHash sets the "team_key_hash" field.
+func (u *APIKeyUpsertOne) SetTeamKeyHash(v string) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetTeamKeyHash(v)
+	})
+}
+
+// UpdateTeamKeyHash sets the "team_key_hash" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateTeamKeyHash() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateTeamKeyHash()
+	})
+}
+
+// ClearTeamKeyHash clears the value of the "team_key_hash" field.
+func (u *APIKeyUpsertOne) ClearTeamKeyHash() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearTeamKeyHash()
+	})
+}
+
+// SetTeamKeyPrefix sets the "team_key_prefix" field.
+func (u *APIKeyUpsertOne) SetTeamKeyPrefix(v string) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetTeamKeyPrefix(v)
+	})
+}
+
+// UpdateTeamKeyPrefix sets the "team_key_prefix" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateTeamKeyPrefix() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateTeamKeyPrefix()
+	})
+}
+
+// ClearTeamKeyPrefix clears the value of the "team_key_prefix" field.
+func (u *APIKeyUpsertOne) ClearTeamKeyPrefix() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearTeamKeyPrefix()
 	})
 }
 
@@ -1792,6 +1986,76 @@ func (u *APIKeyUpsertBulk) SetUserID(v int64) *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) UpdateUserID() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateUserID()
+	})
+}
+
+// SetTeamID sets the "team_id" field.
+func (u *APIKeyUpsertBulk) SetTeamID(v int64) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetTeamID(v)
+	})
+}
+
+// AddTeamID adds v to the "team_id" field.
+func (u *APIKeyUpsertBulk) AddTeamID(v int64) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.AddTeamID(v)
+	})
+}
+
+// UpdateTeamID sets the "team_id" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateTeamID() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateTeamID()
+	})
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (u *APIKeyUpsertBulk) ClearTeamID() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearTeamID()
+	})
+}
+
+// SetTeamKeyHash sets the "team_key_hash" field.
+func (u *APIKeyUpsertBulk) SetTeamKeyHash(v string) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetTeamKeyHash(v)
+	})
+}
+
+// UpdateTeamKeyHash sets the "team_key_hash" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateTeamKeyHash() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateTeamKeyHash()
+	})
+}
+
+// ClearTeamKeyHash clears the value of the "team_key_hash" field.
+func (u *APIKeyUpsertBulk) ClearTeamKeyHash() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearTeamKeyHash()
+	})
+}
+
+// SetTeamKeyPrefix sets the "team_key_prefix" field.
+func (u *APIKeyUpsertBulk) SetTeamKeyPrefix(v string) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetTeamKeyPrefix(v)
+	})
+}
+
+// UpdateTeamKeyPrefix sets the "team_key_prefix" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateTeamKeyPrefix() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateTeamKeyPrefix()
+	})
+}
+
+// ClearTeamKeyPrefix clears the value of the "team_key_prefix" field.
+func (u *APIKeyUpsertBulk) ClearTeamKeyPrefix() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearTeamKeyPrefix()
 	})
 }
 

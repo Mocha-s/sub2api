@@ -230,6 +230,9 @@ func resolveUsageBillingRequestID(ctx context.Context, upstreamRequestID string)
 			return requestID
 		}
 	}
+	if r := InflightReservationFromContext(ctx); r.IsTeamRequest() {
+		return "team:" + r.requestID
+	}
 	if ctx != nil {
 		if clientRequestID, _ := ctx.Value(ctxkey.ClientRequestID).(string); strings.TrimSpace(clientRequestID) != "" {
 			return "client:" + strings.TrimSpace(clientRequestID)
@@ -308,10 +311,23 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	cmd := &UsageBillingCommand{
 		RequestID:          requestID,
 		APIKeyID:           p.APIKey.ID,
+		TeamID:             p.APIKey.TeamID,
 		UserID:             p.User.ID,
 		AccountID:          p.Account.ID,
 		AccountType:        p.Account.Type,
 		RequestPayloadHash: strings.TrimSpace(p.RequestPayloadHash),
+	}
+	if cmd.TeamID != nil {
+		cmd.UserID = p.APIKey.UserID
+		cmd.TeamUsageTotalCost = p.Cost.TotalCost
+		if usageLog != nil {
+			usageLog.TeamID = cmd.TeamID
+			usageLog.UserID = cmd.UserID
+			usageLog.SubscriptionID = nil
+			usageLog.BillingType = BillingTypeBalance
+			cmd.TeamUsageAt = usageLog.CreatedAt
+			cmd.TeamUsageLog = usageLog
+		}
 	}
 	if usageLog != nil {
 		cmd.Model = usageLog.Model
@@ -344,7 +360,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	// user-specific) rate multiplier consumes subscription quota at the expected
 	// speed. TotalCost remains the raw (pre-multiplier) value; downstream guards
 	// on "> 0" still correctly skip free subscriptions (RateMultiplier == 0).
-	if p.IsSubscriptionBill && p.Subscription != nil && p.Cost.TotalCost > 0 {
+	if cmd.TeamID == nil && p.IsSubscriptionBill && p.Subscription != nil && p.Cost.TotalCost > 0 {
 		cmd.SubscriptionID = &p.Subscription.ID
 		cmd.SubscriptionCost = p.Cost.ActualCost
 	} else if p.Cost.ActualCost > 0 {
@@ -362,7 +378,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	}
 	if usageLog != nil && (usageLog.ImageCount > 0 || usageLog.VideoCount > 0) {
 		platformQuotaCost := 0.0
-		if !p.IsSubscriptionBill {
+		if cmd.TeamID == nil && !p.IsSubscriptionBill {
 			platformQuotaCost = p.Cost.ActualCost
 		}
 		refundTotal := p.Cost.TotalCost
@@ -370,9 +386,10 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 			refundTotal = usageLog.TotalCost
 		}
 		cmd.MediaRefundSnapshot = &MediaRefundEffectSnapshot{
+			TeamID:              cmd.TeamID,
 			RequestID:           requestID,
 			APIKeyID:            p.APIKey.ID,
-			UserID:              p.User.ID,
+			UserID:              cmd.UserID,
 			AccountID:           p.Account.ID,
 			GroupID:             p.APIKey.GroupID,
 			SubscriptionID:      cmd.SubscriptionID,
@@ -395,12 +412,25 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 }
 
 func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (bool, error) {
-	if p == nil || deps == nil {
+	if p == nil {
+		return false, nil
+	}
+	team := p.APIKey != nil && p.APIKey.TeamID != nil
+	if team && usageLog != nil {
+		usageLog.TeamID = p.APIKey.TeamID
+	}
+	if team && (deps == nil || valueOrZero(p.APIKey.TeamID) <= 0 || p.APIKey.UserID <= 0 || p.SimpleModeKeyRateLimitOnly) {
+		return false, ErrTeamUsageBillingUnavailable
+	}
+	if deps == nil {
 		return false, nil
 	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
+		if team {
+			return false, ErrTeamUsageBillingUnavailable
+		}
 		if p.SimpleModeKeyRateLimitOnly {
 			return false, ErrSimpleModeKeyRateLimitBillingUnavailable
 		}
@@ -409,7 +439,14 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		postUsageBilling(ctx, p, deps)
 		return true, nil
 	}
-	if cmd.MediaRefundSnapshot != nil && !p.IsSubscriptionBill && p.User != nil && deps.billingCacheService != nil && p.Platform != "" && !deps.billingCacheService.HasUserPlatformQuotaLimit(ctx, p.User.ID, p.Platform) {
+	if team {
+		r := InflightReservationFromContext(ctx)
+		if !r.IsTeamRequest() || r.requestID == "" || r.userID != cmd.UserID || r.teamID != *cmd.TeamID || r.teamKeyID != cmd.APIKeyID {
+			return false, ErrTeamUsageBillingUnavailable
+		}
+		cmd.TeamAdmissionID = r.requestID
+	}
+	if !team && cmd.MediaRefundSnapshot != nil && !p.IsSubscriptionBill && p.User != nil && deps.billingCacheService != nil && p.Platform != "" && !deps.billingCacheService.HasUserPlatformQuotaLimit(ctx, p.User.ID, p.Platform) {
 		cmd.MediaRefundSnapshot.PlatformQuotaCost = 0
 	}
 
@@ -452,6 +489,20 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 			}
 		}
 		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
+		return
+	}
+
+	if p.APIKey != nil && p.APIKey.TeamID != nil {
+		if result != nil && result.PayerUserID != nil && deps.billingCacheService != nil {
+			if err := deps.billingCacheService.InvalidateUserBalance(ctx, *result.PayerUserID); err != nil {
+				slog.Warn("invalidate late team charge payer balance", "user_id", *result.PayerUserID, "error", err)
+			}
+		}
+		if p.APIKey.HasRateLimits() && deps.billingCacheService != nil {
+			deps.billingCacheService.QueueUpdateAPIKeyRateLimitUsage(p.APIKey.ID, p.Cost.ActualCost)
+		}
+		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
+		go notifyAccountQuota(p, deps, result)
 		return
 	}
 
@@ -829,6 +880,12 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
+	if apiKey.TeamID != nil {
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			return ErrTeamUsageBillingUnavailable
+		}
+		subscription = nil
+	}
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
@@ -948,6 +1005,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
 	}, s.billingDeps(), s.usageBillingRepo)
 
+	if apiKey.TeamID != nil {
+		return billingErr
+	}
 	if billingErr != nil {
 		usageLog.ActualCost = 0
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
@@ -968,7 +1028,7 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 	billingGroup, billingGroupID, dynamicManagedRate := customerBillingGroup(ctx, apiKey)
 	if billingGroupID != nil && billingGroup != nil {
 		multiplier = billingGroup.RateMultiplier
-		if user != nil {
+		if user != nil && (apiKey == nil || apiKey.TeamID == nil) {
 			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *billingGroupID, multiplier)
 		}
 	}
@@ -1349,6 +1409,7 @@ func (s *GatewayService) buildRecordUsageLog(
 	}
 	usageLog := &UsageLog{
 		UserID:                   user.ID,
+		TeamID:                   apiKey.TeamID,
 		APIKeyID:                 apiKey.ID,
 		AccountID:                account.ID,
 		RequestID:                requestID,

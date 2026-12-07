@@ -202,6 +202,16 @@ func newUsageLogRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor) *usage
 	return repo
 }
 
+func appendUsageLogTeamFilter(conditions []string, args []any, teamID *int64) ([]string, []any) {
+	if teamID == nil {
+		return conditions, args
+	}
+	if *teamID == 0 {
+		return append(conditions, "team_id IS NULL"), args
+	}
+	return append(conditions, fmt.Sprintf("team_id = $%d", len(args)+1)), append(args, *teamID)
+}
+
 func buildWhere(conditions []string) string {
 	if len(conditions) == 0 {
 		return ""

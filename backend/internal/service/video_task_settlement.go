@@ -24,6 +24,7 @@ const (
 )
 
 var (
+	ErrVideoTaskTeamSettlementRequired       = infraerrors.Forbidden("TEAM_VIDEO_SETTLEMENT_REQUIRED", "Team video tasks require a supported price and settlement.").WithCause(ErrVideoGenerationPermissionDenied)
 	ErrVideoTaskSettlementInvalidAmount      = errors.New("video task settlement amount must be finite and nonnegative")
 	ErrVideoTaskSettlementNotFound           = errors.New("video task settlement not found")
 	ErrVideoTaskInsufficientBalance          = errors.New("insufficient balance for video task reservation")
@@ -65,6 +66,8 @@ type videoTaskSettlementOrchestrator interface {
 	Reconcile(context.Context, *VideoTask) (*VideoTaskSettlementSnapshot, error)
 	ReconcilePersistedTask(context.Context, string) error
 }
+
+type videoTaskReplayKeyContextKey struct{}
 
 type VideoTaskSubmissionClaim struct {
 	Settlement *VideoTaskSettlementSnapshot
@@ -147,14 +150,28 @@ func (s *VideoTaskSettlementService) Prepare(ctx context.Context, input VideoTas
 			return nil, ErrVideoTaskSubscriptionIneligible
 		}
 	}
+	teamKey := input.Params.APIKey != nil && input.Params.APIKey.TeamID != nil
+	if teamKey && (input.Params.Subscription != nil || !TeamGatewayGroupAllowed(billingGroup) || !TeamGatewayGroupAllowed(input.Params.APIKey.Group) || !ValidVideoTaskQuote(&input.Quote)) {
+		return nil, ErrVideoTaskTeamSettlementRequired
+	}
 	if input.Params.Subscription != nil && billingGroup != nil && billingGroup.IsSubscriptionType() {
 		billingType = BillingTypeSubscription
 		id := input.Params.Subscription.ID
 		subscriptionID = &id
 	}
 	usage := buildVideoTaskSettlementUsage(input, billingType, subscriptionID)
+	var teamSalesGroupID int64
 	if routingGroupID != nil {
 		usage.GroupID = &billingGroup.ID
+	}
+	if teamKey {
+		teamSalesGroupID = billingGroup.ID
+		if original, ok := CompositeBillingGroupFromContext(ctx); ok && routingGroupID == nil {
+			if !TeamGatewayGroupAllowed(original) {
+				return nil, ErrVideoTaskTeamSettlementRequired
+			}
+			teamSalesGroupID = original.ID
+		}
 	}
 	metadata := map[string]any{"request_id": input.RequestID, "billing_mode": string(input.Quote.BillingMode), "quote": input.Quote}
 	effects := s.videoTaskBillingEffects(ctx, input, billingType)
@@ -162,7 +179,11 @@ func (s *VideoTaskSettlementService) Prepare(ctx context.Context, input VideoTas
 	if err != nil {
 		return nil, err
 	}
-	return &VideoTaskSettlementReserveCommand{PublicTaskID: input.PublicTaskID, BillingType: billingType, GrossCostUSD: input.Quote.GrossCostUSD, ActualCostUSD: input.Quote.ActualCostUSD, AccountCostUSD: input.Quote.AccountCostUSD, PricingSnapshot: pricing, Effects: effects, Admission: &VideoTaskSettlementAdmission{SubscriptionID: subscriptionID, RoutingGroupID: routingGroupID, RoutingChannelID: routingChannelID, UsageLog: usage, UsageMetadata: metadata}}, nil
+	cmd := &VideoTaskSettlementReserveCommand{PublicTaskID: input.PublicTaskID, BillingType: billingType, GrossCostUSD: input.Quote.GrossCostUSD, ActualCostUSD: input.Quote.ActualCostUSD, AccountCostUSD: input.Quote.AccountCostUSD, PricingSnapshot: pricing, Effects: effects, Admission: &VideoTaskSettlementAdmission{SubscriptionID: subscriptionID, RoutingGroupID: routingGroupID, RoutingChannelID: routingChannelID, UsageLog: usage, UsageMetadata: metadata, TeamSalesGroupID: teamSalesGroupID}}
+	if teamKey {
+		cmd.TeamKeyHash = input.Params.APIKey.TeamKeyHash
+	}
+	return cmd, nil
 }
 
 func (s *VideoTaskSettlementService) ReservePrepared(ctx context.Context, cmd *VideoTaskSettlementReserveCommand) (*VideoTaskSubmissionClaim, error) {
@@ -213,11 +234,20 @@ func (s *VideoTaskSettlementService) Reconcile(ctx context.Context, task *VideoT
 			if NormalizeVideoTaskPublicID(cmd.PublicTaskID) != NormalizeVideoTaskPublicID(task.PublicTaskID) {
 				return nil, errors.Join(ErrVideoTaskSettlementRetriable, err, ErrVideoTaskSettlementIntegrity)
 			}
+			if cmd.Admission != nil && cmd.Admission.TeamSalesGroupID != 0 {
+				key, _ := ctx.Value(videoTaskReplayKeyContextKey{}).(*APIKey)
+				if key == nil || key.ID != task.APIKeyID || key.UserID != task.UserID || key.TeamID == nil ||
+					cmd.Admission.UsageLog == nil || valueOrZero(cmd.Admission.UsageLog.TeamID) != *key.TeamID {
+					return nil, ErrVideoTaskSettlementRetriable
+				}
+				cmd.TeamKeyHash = key.TeamKeyHash
+			}
 			reserveResult, reserveErr := s.repo.Reserve(ctx, &cmd)
 			if reserveErr != nil {
 				return nil, errors.Join(ErrVideoTaskSettlementRetriable, err, reserveErr)
 			}
 			if reserveResult.Applied {
+				s.afterCommit(ctx, reserveResult)
 				return nil, ErrVideoTaskAdmissionRecovered
 			}
 			reloaded, reloadErr := s.tasks.GetByPublicTaskID(ctx, task.PublicTaskID)
@@ -316,7 +346,7 @@ func (s *VideoTaskSettlementService) videoTaskBillingEffects(ctx context.Context
 		e.SubscriptionCost = input.Quote.ActualCostUSD
 	} else {
 		e.BalanceCost = input.Quote.ActualCostUSD
-		if s.cache != nil && input.Params.User != nil && input.Params.APIKey != nil && s.cache.HasUserPlatformQuotaLimit(ctx, input.Params.User.ID, PlatformFromAPIKey(input.Params.APIKey)) {
+		if s.cache != nil && input.Params.User != nil && input.Params.APIKey != nil && input.Params.APIKey.TeamID == nil && s.cache.HasUserPlatformQuotaLimit(ctx, input.Params.User.ID, PlatformFromAPIKey(input.Params.APIKey)) {
 			e.PlatformQuotaCost = input.Quote.ActualCostUSD
 		}
 	}
@@ -348,7 +378,7 @@ func buildVideoTaskSettlementUsage(input VideoTaskSettlementCreateInput, billing
 	if input.ChannelID > 0 {
 		channelID = &input.ChannelID
 	}
-	usage := &UsageLog{UserID: input.Params.User.ID, APIKeyID: input.Params.APIKey.ID, AccountID: input.Account.ID, RequestID: VideoTaskChargeRequestID(input.PublicTaskID), Model: input.Quote.BillingModel, RequestedModel: requestedModel, UpstreamModel: optionalTrimmedStringPtr(input.UpstreamModel), ChannelID: channelID, GroupID: groupID, SubscriptionID: subscriptionID, BillingMode: &mode, BillingType: billingType, RequestType: RequestTypeSync, InboundEndpoint: &inbound, UpstreamEndpoint: &upstream, TotalCost: input.Quote.GrossCostUSD, ActualCost: 0, RateMultiplier: input.Quote.RateMultiplier, AccountRateMultiplier: &input.Quote.AccountRateMultiplier, AccountStatsCost: &input.Quote.AccountCostUSD, CreatedAt: time.Now()}
+	usage := &UsageLog{UserID: input.Params.User.ID, TeamID: input.Params.APIKey.TeamID, APIKeyID: input.Params.APIKey.ID, AccountID: input.Account.ID, RequestID: VideoTaskChargeRequestID(input.PublicTaskID), Model: input.Quote.BillingModel, RequestedModel: requestedModel, UpstreamModel: optionalTrimmedStringPtr(input.UpstreamModel), ChannelID: channelID, GroupID: groupID, SubscriptionID: subscriptionID, BillingMode: &mode, BillingType: billingType, RequestType: RequestTypeSync, InboundEndpoint: &inbound, UpstreamEndpoint: &upstream, TotalCost: input.Quote.GrossCostUSD, ActualCost: 0, RateMultiplier: input.Quote.RateMultiplier, AccountRateMultiplier: &input.Quote.AccountRateMultiplier, AccountStatsCost: &input.Quote.AccountCostUSD, CreatedAt: time.Now()}
 	if isVideoBillingMode(input.Quote.BillingMode) {
 		usage.VideoCount = input.Quote.Effective.VideoCount
 		usage.VideoResolution = optionalTrimmedStringPtr(input.Quote.Effective.Resolution)
@@ -390,7 +420,7 @@ func (s *VideoTaskSettlementService) afterCommit(ctx context.Context, result *Vi
 		if err := s.cache.InvalidateSubscription(cacheCtx, result.UserID, result.Settlement.GroupID); err != nil {
 			logger.LegacyPrintf("service.video_task_settlement", "immediate subscription invalidation failed: %v", err)
 		}
-	} else {
+	} else if result.Settlement.TeamID == nil {
 		if err := s.cache.InvalidateUserBalance(cacheCtx, result.UserID); err != nil {
 			logger.LegacyPrintf("service.video_task_settlement", "immediate balance invalidation failed: %v", err)
 		}
@@ -414,6 +444,7 @@ func (s *VideoTaskSettlementService) ProcessCacheInvalidation(ctx context.Contex
 	if len(claim.Payload) > 0 {
 		var payload struct {
 			Version                   int
+			TeamFunded                bool
 			UserID, APIKeyID, GroupID int64
 			Platform                  string
 			BillingType               int8
@@ -425,6 +456,7 @@ func (s *VideoTaskSettlementService) ProcessCacheInvalidation(ctx context.Contex
 		if payload.Version != 1 {
 			return fmt.Errorf("unsupported cache invalidation payload version %d", payload.Version)
 		}
+		claim.TeamFunded = payload.TeamFunded || claim.TeamFunded
 		claim.UserID, claim.APIKeyID, claim.GroupID, claim.Platform, claim.BillingType, claim.Effects = payload.UserID, payload.APIKeyID, payload.GroupID, payload.Platform, payload.BillingType, payload.Effects
 	}
 	var errs []error
@@ -440,8 +472,10 @@ func (s *VideoTaskSettlementService) ProcessCacheInvalidation(ctx context.Contex
 		if err := s.cache.InvalidateSubscription(ctx, claim.UserID, claim.GroupID); err != nil {
 			errs = append(errs, err)
 		}
-	} else if err := s.cache.InvalidateUserBalance(ctx, claim.UserID); err != nil {
-		errs = append(errs, err)
+	} else if !claim.TeamFunded {
+		if err := s.cache.InvalidateUserBalance(ctx, claim.UserID); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if claim.Effects.APIKeyRateLimitCost > 0 {
 		if err := s.cache.InvalidateAPIKeyRateLimit(ctx, claim.APIKeyID); err != nil {
@@ -511,6 +545,7 @@ type VideoTaskSettlementReserveCommand struct {
 	PricingSnapshot map[string]any
 	Effects         VideoTaskBillingEffects
 	Admission       *VideoTaskSettlementAdmission
+	TeamKeyHash     string `json:"-"`
 }
 
 type VideoTaskSettlementCaptureCommand struct {
@@ -525,6 +560,7 @@ type VideoTaskSettlementAdmission struct {
 
 	RoutingGroupID   *int64 `json:",omitempty"`
 	RoutingChannelID *int64 `json:",omitempty"`
+	TeamSalesGroupID int64  `json:",omitempty"`
 }
 
 type VideoTaskSettlementReleaseCommand struct {
@@ -569,6 +605,7 @@ type VideoTaskSettlementSnapshot struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 
+	TeamID           *int64 `json:",omitempty"`
 	RoutingGroupID   *int64 `json:",omitempty"`
 	RoutingChannelID *int64 `json:",omitempty"`
 }
@@ -663,6 +700,7 @@ type VideoTaskRefundReportingClaim struct {
 }
 
 type VideoTaskCacheInvalidationClaim struct {
+	TeamFunded                                     bool
 	JobID, SettlementID, UserID, APIKeyID, GroupID int64
 	EventType, Platform, LeaseToken                string
 	BillingType                                    int8

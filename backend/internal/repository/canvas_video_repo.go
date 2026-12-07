@@ -16,6 +16,7 @@ import (
 
 type canvasVideoRepository struct {
 	db                  *sql.DB
+	exposure            teamMediaExposure
 	platformWriteBehind bool
 	invalidate          func(context.Context, service.VideoTaskCacheInvalidationClaim) error
 }
@@ -24,8 +25,8 @@ func NewCanvasVideoRepository(db *sql.DB) service.CanvasVideoRepository {
 	return &canvasVideoRepository{db: db}
 }
 
-func ProvideCanvasVideoRepository(db *sql.DB, settlement *service.VideoTaskSettlementService, cfg *config.Config) service.CanvasVideoRepository {
-	return &canvasVideoRepository{db: db, invalidate: settlement.ProcessCacheInvalidation, platformWriteBehind: cfg.Database.UserPlatformQuotaFlusherEnabled}
+func ProvideCanvasVideoRepository(db *sql.DB, settlement *service.VideoTaskSettlementService, cfg *config.Config, billing *service.BillingCacheService) service.CanvasVideoRepository {
+	return &canvasVideoRepository{db: db, exposure: billing, invalidate: settlement.ProcessCacheInvalidation, platformWriteBehind: cfg.Database.UserPlatformQuotaFlusherEnabled}
 }
 
 func canvasTx[T any](ctx context.Context, db *sql.DB, f func(*sql.Tx) (T, error)) (T, error) {
@@ -88,8 +89,8 @@ func (r *canvasVideoRepository) SaveQuote(ctx context.Context, q *service.Canvas
 		if _, err := canvasAdmission(ctx, tx, q); err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO canvas_video_quotes(id,user_id,api_key_id,sales_group_id,channel_id,source_group_id,source_channel_id,family,model,strategy,fingerprint,price,candidates,policy,expires_at)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,LEAST($15::timestamptz,clock_timestamp()+interval '5 minutes') WHERE $15::timestamptz>clock_timestamp()`, q.ID, q.Scope.UserID, q.Scope.APIKeyID, q.Scope.SalesGroupID, q.Scope.ChannelID, q.SourceGroupID, q.SourceChannelID, q.Family, q.Model, q.Strategy, q.Fingerprint, q.Price, candidates, []byte(q.Policy), q.ExpiresAt)
+		res, err := tx.ExecContext(ctx, `INSERT INTO canvas_video_quotes(id,user_id,api_key_id,sales_group_id,channel_id,source_group_id,source_channel_id,family,model,strategy,fingerprint,price,candidates,policy,expires_at,team_id)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,LEAST($15::timestamptz,clock_timestamp()+interval '5 minutes'),$16 WHERE $15::timestamptz>clock_timestamp()`, q.ID, q.Scope.UserID, q.Scope.APIKeyID, q.Scope.SalesGroupID, q.Scope.ChannelID, q.SourceGroupID, q.SourceChannelID, q.Family, q.Model, q.Strategy, q.Fingerprint, q.Price, candidates, []byte(q.Policy), q.ExpiresAt, q.Scope.TeamID)
 		if err != nil {
 			return 0, err
 		}
@@ -105,10 +106,18 @@ func (r *canvasVideoRepository) SaveQuote(ctx context.Context, q *service.Canvas
 // Lock identity and policy rows until the quote or reservation commits. Funding is always the sales group, not the source.
 func canvasAdmission(ctx context.Context, tx *sql.Tx, q *service.CanvasVideoQuote) (*settlementTaskRow, error) {
 	s := q.Scope
-	row := &settlementTaskRow{userID: s.UserID, apiKeyID: s.APIKeyID, groupID: s.SalesGroupID, channelID: sql.NullInt64{Int64: s.ChannelID, Valid: true}, routingGroupID: sql.NullInt64{Int64: q.SourceGroupID, Valid: true}, routingChannelID: sql.NullInt64{Int64: q.SourceChannelID, Valid: true}, platform: service.PlatformOpenAI}
+	row := &settlementTaskRow{userID: s.UserID, apiKeyID: s.APIKeyID, groupID: s.SalesGroupID, channelID: sql.NullInt64{Int64: s.ChannelID, Valid: true}, routingGroupID: sql.NullInt64{Int64: q.SourceGroupID, Valid: true}, routingChannelID: sql.NullInt64{Int64: q.SourceChannelID, Valid: true}, teamID: sqlNullInt(s.TeamID), platform: service.PlatformOpenAI}
 	sub, err := canvasRoute(ctx, tx, q)
 	if err != nil {
 		return nil, err
+	}
+	if s.TeamID != nil {
+		if sub {
+			return nil, service.ErrCanvasVideoFunding
+		}
+		if err := lockTeamMediaAdmission(ctx, tx, *s.TeamID); err != nil {
+			return nil, err
+		}
 	}
 	var id int64
 	err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE`, s.UserID).Scan(&id)
@@ -161,7 +170,7 @@ func canvasRoute(ctx context.Context, tx *sql.Tx, q *service.CanvasVideoQuote) (
 	return sub, err
 }
 
-const canvasScopeFilter = `q.user_id=$2 AND q.api_key_id=$3 AND q.sales_group_id=$4 AND q.channel_id=$5`
+const canvasScopeFilter = `q.user_id=$2 AND q.api_key_id=$3 AND q.sales_group_id=$4 AND q.channel_id=$5 AND q.team_id IS NOT DISTINCT FROM $6::bigint`
 
 func canvasQuote(ctx context.Context, db dbExec, scope service.CanvasVideoScope, id string, lock bool) (*service.CanvasVideoQuote, bool, error) {
 	var candidates, policy []byte
@@ -171,7 +180,7 @@ func canvasQuote(ctx context.Context, db dbExec, scope service.CanvasVideoScope,
 	if lock {
 		query += ` FOR UPDATE`
 	}
-	err := db.QueryRowContext(ctx, query, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID).Scan(&q.SourceGroupID, &q.SourceChannelID, &q.Family, &q.Model, &q.Strategy, &q.Fingerprint, &q.Price, &candidates, &policy, &q.ExpiresAt, &live)
+	err := db.QueryRowContext(ctx, query, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, scope.TeamID).Scan(&q.SourceGroupID, &q.SourceChannelID, &q.Family, &q.Model, &q.Strategy, &q.Fingerprint, &q.Price, &candidates, &policy, &q.ExpiresAt, &live)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, service.ErrCanvasVideoNotFound
 	}
@@ -212,7 +221,7 @@ func readCanvasJob(row *sql.Row) (*service.CanvasVideoJob, error) {
 	return &j, nil
 }
 func (r *canvasVideoRepository) GetJob(ctx context.Context, scope service.CanvasVideoScope, id string) (*service.CanvasVideoJob, error) {
-	return readCanvasJob(r.db.QueryRowContext(ctx, canvasJobSelect+`j.id=$1 AND `+canvasScopeFilter, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID))
+	return readCanvasJob(r.db.QueryRowContext(ctx, canvasJobSelect+`j.id=$1 AND `+canvasScopeFilter, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, scope.TeamID))
 }
 
 func canvasIdempotencyDigest(scope service.CanvasVideoScope, idem string) string {
@@ -225,8 +234,8 @@ func (r *canvasVideoRepository) ReplayJob(ctx context.Context, scope service.Can
 	var j service.CanvasVideoJob
 	var matches bool
 	err := r.db.QueryRowContext(ctx, `SELECT j.id,q.model,CASE j.status WHEN 'succeeded' THEN 'completed' WHEN 'uncertain' THEN 'in_progress' ELSE j.status END,j.created_at,
-		(q.fingerprint=$6 AND j.idempotency_key=$7) FROM canvas_video_jobs j JOIN canvas_video_quotes q ON q.id=j.quote_id
-		WHERE j.quote_id=$1 AND `+canvasScopeFilter, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, fp, canvasIdempotencyDigest(scope, idem)).Scan(&j.ID, &j.Model, &j.Status, &j.CreatedAt, &matches)
+		(q.fingerprint=$7 AND j.idempotency_key=$8) FROM canvas_video_jobs j JOIN canvas_video_quotes q ON q.id=j.quote_id
+		WHERE j.quote_id=$1 AND `+canvasScopeFilter, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, scope.TeamID, fp, canvasIdempotencyDigest(scope, idem)).Scan(&j.ID, &j.Model, &j.Status, &j.CreatedAt, &matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -269,6 +278,12 @@ func (r *canvasVideoRepository) CreateJob(ctx context.Context, scope service.Can
 		}
 		if err := service.ValidateCanvasVideoQuotePolicy(q.Policy); err != nil {
 			return nil, err
+		}
+		if scope.TeamID != nil {
+			key := &service.APIKey{ID: scope.APIKeyID, UserID: scope.UserID, TeamID: scope.TeamID, GroupID: &scope.SalesGroupID, TeamKeyHash: scope.TeamKeyHash}
+			if err := checkTeamMediaAdmission(ctx, tx, r.exposure, key, q.SourceGroupID, q.Price); err != nil {
+				return nil, err
+			}
 		}
 		task, err := canvasAdmission(ctx, tx, q)
 		if err != nil {

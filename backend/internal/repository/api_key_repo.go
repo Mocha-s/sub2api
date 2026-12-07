@@ -13,6 +13,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	"github.com/Wei-Shaw/sub2api/ent/group"
+	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -43,7 +44,14 @@ func (r *apiKeyRepository) activeQuery() *dbent.APIKeyQuery {
 }
 
 func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) error {
-	builder := r.client.APIKey.Create().
+	if key.TeamID != nil {
+		return service.ErrTeamForbidden
+	}
+	return r.create(ctx, r.client, key)
+}
+
+func (r *apiKeyRepository) create(ctx context.Context, client *dbent.Client, key *service.APIKey) error {
+	builder := client.APIKey.Create().
 		SetUserID(key.UserID).
 		SetKey(key.Key).
 		SetName(key.Name).
@@ -57,6 +65,10 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		SetRateLimit1d(key.RateLimit1d).
 		SetRateLimit7d(key.RateLimit7d)
 
+	if key.TeamID != nil {
+		// Legacy readers compare key literally. HTTP headers cannot carry a newline and query credentials are trimmed.
+		builder.SetTeamID(*key.TeamID).SetTeamKeyHash(key.TeamKeyHash).SetTeamKeyPrefix(key.TeamKeyPrefix).SetKey("\nteam:" + key.TeamKeyHash + "\n")
+	}
 	if len(key.IPWhitelist) > 0 {
 		builder.SetIPWhitelist(key.IPWhitelist)
 	}
@@ -96,7 +108,7 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 //   - 适用于删除等只需 key 与用户 ID 的场景
 func (r *apiKeyRepository) GetKeyAndOwnerID(ctx context.Context, id int64) (string, int64, error) {
 	m, err := r.activeQuery().
-		Where(apikey.IDEQ(id)).
+		Where(apikey.IDEQ(id), apikey.TeamIDIsNil()).
 		Select(apikey.FieldKey, apikey.FieldUserID).
 		Only(ctx)
 	if err != nil {
@@ -110,7 +122,7 @@ func (r *apiKeyRepository) GetKeyAndOwnerID(ctx context.Context, id int64) (stri
 
 func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.APIKey, error) {
 	m, err := r.activeQuery().
-		Where(apikey.KeyEQ(key)).
+		Where(apikey.KeyEQ(key), apikey.TeamIDIsNil()).
 		WithUser(func(q *dbent.UserQuery) {
 			q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
 				gq.Select(group.FieldID)
@@ -128,10 +140,27 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
-	m, err := r.activeQuery().
-		Where(apikey.KeyEQ(key)).
+	return r.getForAuth(ctx, apikey.TeamIDIsNil(), apikey.KeyEQ(key))
+}
+
+func (r *apiKeyRepository) GetLegacyPersonalKeyForAuth(ctx context.Context, key, hash string) (*service.APIKey, error) {
+	return r.getForAuth(ctx, apikey.TeamIDIsNil(), apikey.KeyEQ(key), func(s *entsql.Selector) {
+		// 团队批量撤权后仍保留摘要，软删行也必须阻止同串凭据被认作个人 Key。
+		reserved := entsql.Select(apikey.FieldID).From(entsql.Table(apikey.Table)).
+			Where(entsql.And(entsql.NotNull(apikey.FieldTeamID), entsql.EQ(apikey.FieldTeamKeyHash, hash)))
+		s.Where(entsql.NotExists(reserved))
+	})
+}
+
+func (r *apiKeyRepository) GetByTeamHashForAuth(ctx context.Context, hash string) (*service.APIKey, error) {
+	return r.getForAuth(ctx, apikey.TeamIDNotNil(), apikey.TeamKeyHashEQ(hash))
+}
+
+func (r *apiKeyRepository) getForAuth(ctx context.Context, conditions ...predicate.APIKey) (*service.APIKey, error) {
+	m, err := r.activeQuery().Where(conditions...).
 		Select(
 			apikey.FieldID,
+			apikey.FieldTeamID, apikey.FieldTeamKeyPrefix,
 			apikey.FieldUserID,
 			apikey.FieldGroupID,
 			apikey.FieldName,
@@ -260,6 +289,14 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 	builder := client.APIKey.Update().
 		Where(apikey.IDEQ(key.ID), apikey.DeletedAtIsNil()).
 		SetUpdatedAt(now)
+	if key.TeamID != nil {
+		builder.Where(apikey.TeamIDEQ(*key.TeamID))
+		if fields.TeamCredential {
+			builder.SetTeamKeyHash(key.TeamKeyHash).SetTeamKeyPrefix(key.TeamKeyPrefix)
+		}
+	} else {
+		builder.Where(apikey.TeamIDIsNil())
+	}
 	if fields.Name {
 		builder.SetName(key.Name)
 	}
@@ -435,12 +472,17 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 }
 
 func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
-	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
+	q := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
 
+	return apiKeyListFiltered(q, filters)
+}
+
+func apiKeyListFiltered(q *dbent.APIKeyQuery, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
 	if filters.Search != "" {
 		q = q.Where(apikey.Or(
 			apikey.NameContainsFold(filters.Search),
 			apikey.KeyContainsFold(filters.Search),
+			apikey.TeamKeyPrefixContainsFold(filters.Search),
 		))
 	}
 	if filters.Status != "" {
@@ -458,7 +500,18 @@ func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service
 }
 
 func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, params pagination.PaginationParams, filters service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error) {
-	q := r.apiKeyListByUserIDQuery(userID, filters)
+	return r.listKeys(ctx, r.apiKeyListByUserIDQuery(userID, filters), params, true)
+}
+
+func (r *apiKeyRepository) ListByTeamID(ctx context.Context, teamID int64, userID *int64, params pagination.PaginationParams, filters service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error) {
+	q := r.activeQuery().Where(apikey.TeamIDEQ(teamID))
+	if userID != nil {
+		q.Where(apikey.UserIDEQ(*userID))
+	}
+	return r.listKeys(ctx, apiKeyListFiltered(q, filters), params, false)
+}
+
+func (r *apiKeyRepository) listKeys(ctx context.Context, q *dbent.APIKeyQuery, params pagination.PaginationParams, includeIPs bool) ([]service.APIKey, *pagination.PaginationResult, error) {
 
 	total, err := q.Count(ctx)
 	if err != nil {
@@ -482,8 +535,10 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	for i := range keys {
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
 	}
-	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
-		return nil, nil, err
+	if includeIPs {
+		if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	return outKeys, paginationResultFromTotal(int64(total), params), nil
@@ -603,7 +658,7 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 	}
 
 	ids, err := r.client.APIKey.Query().
-		Where(apikey.UserIDEQ(userID), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
+		Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
 		IDs(ctx)
 	if err != nil {
 		return nil, err
@@ -612,7 +667,7 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 }
 
 func (r *apiKeyRepository) CountByUserID(ctx context.Context, userID int64) (int64, error) {
-	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID)).Count(ctx)
+	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil()).Count(ctx)
 	return int64(count), err
 }
 
@@ -701,7 +756,7 @@ func apiKeyListOrder(params pagination.PaginationParams) []func(*entsql.Selector
 func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]service.APIKey, error) {
 	q := r.activeQuery()
 	if userID > 0 {
-		q = q.Where(apikey.UserIDEQ(userID))
+		q = q.Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
 	}
 
 	if keyword != "" {
@@ -733,7 +788,7 @@ func (r *apiKeyRepository) ClearGroupIDByGroupID(ctx context.Context, groupID in
 func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64) (int64, error) {
 	client := clientFromContext(ctx, r.client)
 	n, err := client.APIKey.Update().
-		Where(apikey.UserIDEQ(userID), apikey.GroupIDEQ(oldGroupID), apikey.DeletedAtIsNil()).
+		Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.GroupIDEQ(oldGroupID), apikey.DeletedAtIsNil()).
 		SetGroupID(newGroupID).
 		Save(ctx)
 	return int64(n), err
@@ -747,7 +802,7 @@ func (r *apiKeyRepository) CountByGroupID(ctx context.Context, groupID int64) (i
 
 func (r *apiKeyRepository) ListKeysByUserID(ctx context.Context, userID int64) ([]string, error) {
 	keys, err := r.activeQuery().
-		Where(apikey.UserIDEQ(userID)).
+		Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil()).
 		Select(apikey.FieldKey).
 		Strings(ctx)
 	if err != nil {
@@ -758,7 +813,7 @@ func (r *apiKeyRepository) ListKeysByUserID(ctx context.Context, userID int64) (
 
 func (r *apiKeyRepository) ListKeysByGroupID(ctx context.Context, groupID int64) ([]string, error) {
 	keys, err := r.activeQuery().
-		Where(apikey.GroupIDEQ(groupID)).
+		Where(apikey.GroupIDEQ(groupID), apikey.TeamIDIsNil()).
 		Select(apikey.FieldKey).
 		Strings(ctx)
 	if err != nil {
@@ -909,6 +964,9 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		Window5hStart: m.Window5hStart,
 		Window1dStart: m.Window1dStart,
 		Window7dStart: m.Window7dStart,
+	}
+	if m.TeamID != nil {
+		out.TeamID, out.TeamKeyPrefix, out.Key = m.TeamID, derefString(m.TeamKeyPrefix), ""
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)

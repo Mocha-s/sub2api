@@ -156,6 +156,11 @@ func (g *Group) IsActive() bool {
 	return g.Status == StatusActive
 }
 
+// TeamGatewayGroupAllowed 仅允许启用的余额分组用团队钱包结算。
+func TeamGatewayGroupAllowed(g *Group) bool {
+	return g != nil && g.IsActive() && g.SubscriptionType == SubscriptionTypeStandard
+}
+
 func (g *Group) IsSubscriptionType() bool {
 	return g.SubscriptionType == SubscriptionTypeSubscription
 }

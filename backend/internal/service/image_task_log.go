@@ -28,6 +28,7 @@ type ImageTaskLogResult struct {
 }
 
 type ImageTaskLogEntry struct {
+	TeamID                                                          *int64
 	DeadlineAt                                                      time.Time
 	TaskID, RequestID, RequestMode, Platform, Model, Prompt, Status string
 	UserID, APIKeyID                                                int64

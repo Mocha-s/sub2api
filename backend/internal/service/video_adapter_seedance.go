@@ -30,7 +30,7 @@ func (a *seedanceAPIV1VideoAdapter) ValidateCreate(ctx context.Context, account 
 		return err
 	}
 	if err := validateUnifiedVideoGenerationFields(ctx, body,
-		"size", "resolution", "ratio", "aspect_ratio", "duration", "seconds", "duration_seconds",
+		"size", "resolution", "ratio", "aspect_ratio", "duration", "seconds", "duration_seconds", "generate_audio",
 		"return_last_frame", "web_search", "content", "images", "videos", "audios",
 	); err != nil {
 		return err

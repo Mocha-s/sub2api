@@ -47,6 +47,33 @@ func (_u *UsageLogUpdate) SetNillableUserID(v *int64) *UsageLogUpdate {
 	return _u
 }
 
+// SetTeamID sets the "team_id" field.
+func (_u *UsageLogUpdate) SetTeamID(v int64) *UsageLogUpdate {
+	_u.mutation.ResetTeamID()
+	_u.mutation.SetTeamID(v)
+	return _u
+}
+
+// SetNillableTeamID sets the "team_id" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableTeamID(v *int64) *UsageLogUpdate {
+	if v != nil {
+		_u.SetTeamID(*v)
+	}
+	return _u
+}
+
+// AddTeamID adds value to the "team_id" field.
+func (_u *UsageLogUpdate) AddTeamID(v int64) *UsageLogUpdate {
+	_u.mutation.AddTeamID(v)
+	return _u
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (_u *UsageLogUpdate) ClearTeamID() *UsageLogUpdate {
+	_u.mutation.ClearTeamID()
+	return _u
+}
+
 // SetAPIKeyID sets the "api_key_id" field.
 func (_u *UsageLogUpdate) SetAPIKeyID(v int64) *UsageLogUpdate {
 	_u.mutation.SetAPIKeyID(v)
@@ -1258,6 +1285,15 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			}
 		}
 	}
+	if value, ok := _u.mutation.TeamID(); ok {
+		_spec.SetField(usagelog.FieldTeamID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedTeamID(); ok {
+		_spec.AddField(usagelog.FieldTeamID, field.TypeInt64, value)
+	}
+	if _u.mutation.TeamIDCleared() {
+		_spec.ClearField(usagelog.FieldTeamID, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.RequestID(); ok {
 		_spec.SetField(usagelog.FieldRequestID, field.TypeString, value)
 	}
@@ -1713,6 +1749,33 @@ func (_u *UsageLogUpdateOne) SetNillableUserID(v *int64) *UsageLogUpdateOne {
 	if v != nil {
 		_u.SetUserID(*v)
 	}
+	return _u
+}
+
+// SetTeamID sets the "team_id" field.
+func (_u *UsageLogUpdateOne) SetTeamID(v int64) *UsageLogUpdateOne {
+	_u.mutation.ResetTeamID()
+	_u.mutation.SetTeamID(v)
+	return _u
+}
+
+// SetNillableTeamID sets the "team_id" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableTeamID(v *int64) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetTeamID(*v)
+	}
+	return _u
+}
+
+// AddTeamID adds value to the "team_id" field.
+func (_u *UsageLogUpdateOne) AddTeamID(v int64) *UsageLogUpdateOne {
+	_u.mutation.AddTeamID(v)
+	return _u
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (_u *UsageLogUpdateOne) ClearTeamID() *UsageLogUpdateOne {
+	_u.mutation.ClearTeamID()
 	return _u
 }
 
@@ -2956,6 +3019,15 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 				ps[i](selector)
 			}
 		}
+	}
+	if value, ok := _u.mutation.TeamID(); ok {
+		_spec.SetField(usagelog.FieldTeamID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedTeamID(); ok {
+		_spec.AddField(usagelog.FieldTeamID, field.TypeInt64, value)
+	}
+	if _u.mutation.TeamIDCleared() {
+		_spec.ClearField(usagelog.FieldTeamID, field.TypeInt64)
 	}
 	if value, ok := _u.mutation.RequestID(); ok {
 		_spec.SetField(usagelog.FieldRequestID, field.TypeString, value)

@@ -202,7 +202,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	billingGroup, billingGroupID, dynamicManagedRate := customerBillingGroup(ctx, apiKey)
 	if billingGroupID != nil && billingGroup != nil {
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *billingGroupID, billingGroup.RateMultiplier)
+		multiplier = billingGroup.RateMultiplier
+		if apiKey.TeamID == nil {
+			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *billingGroupID, multiplier)
+		}
 	}
 	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。
 	// 高峰因子按请求级 PricingAt 现算（与利润门 D 同源同刻，跨峰谷请求不中途
@@ -365,7 +368,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		accountRateMultiplier = result.videoTaskQuote.AccountRateMultiplier
 	}
 	requestID := resolveUsageBillingRequestID(ctx, result.RequestID)
-	if result.OpenAIWSMode {
+	if result.OpenAIWSMode && apiKey.TeamID == nil {
 		if upstreamRequestID := strings.TrimSpace(result.RequestID); upstreamRequestID != "" {
 			requestID = upstreamRequestID
 		}
@@ -570,6 +573,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
 	}, s.billingDeps(), s.usageBillingRepo)
 
+	if apiKey.TeamID != nil {
+		return billingErr
+	}
 	if billingErr != nil {
 		usageLog.ActualCost = 0
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")

@@ -484,6 +484,26 @@ func (r *userRepository) Delete(ctx context.Context, id int64) error {
 
 // deleteUser 在给定 client（可能是外部事务 client）上删除用户及其身份关联记录，自身不开启/提交事务。
 func (r *userRepository) deleteUser(ctx context.Context, exec *dbent.Client, id int64) error {
+	// Creation and ownership transfer lock this same user before assigning responsibility.
+	if _, err := exec.User.Query().Where(dbuser.IDEQ(id)).ForUpdate().OnlyID(ctx); err != nil {
+		return translatePersistenceError(err, service.ErrUserNotFound, nil)
+	}
+	var liable bool
+	if err := scanSingleRow(ctx, exec, `SELECT EXISTS (
+		SELECT 1 FROM teams t WHERE t.owner_user_id=$1 AND (
+			t.deleted_at IS NULL OR t.balance <> 0 OR t.frozen_balance <> 0 OR EXISTS (
+				SELECT 1 FROM team_billing_admissions a WHERE a.team_id=t.id AND a.billed_request_id IS NULL
+			) OR EXISTS (
+				SELECT 1 FROM media_usage_refund_snapshots s JOIN media_usage_refund_events e ON e.snapshot_id=s.id
+				WHERE s.team_id=t.id AND e.state IN ('pending','failed') AND e.refund_ratio > 0 AND s.balance_cost > 0
+			)
+		)
+	)`, []any{id}, &liable); err != nil {
+		return fmt.Errorf("check team obligations before deleting user: %w", err)
+	}
+	if liable {
+		return service.ErrUserOwnsTeams
+	}
 	identityIDs, err := exec.AuthIdentity.Query().
 		Where(authidentity.UserIDEQ(id)).
 		IDs(ctx)

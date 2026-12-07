@@ -72,6 +72,73 @@ func (_u *APIKeyUpdate) SetNillableUserID(v *int64) *APIKeyUpdate {
 	return _u
 }
 
+// SetTeamID sets the "team_id" field.
+func (_u *APIKeyUpdate) SetTeamID(v int64) *APIKeyUpdate {
+	_u.mutation.ResetTeamID()
+	_u.mutation.SetTeamID(v)
+	return _u
+}
+
+// SetNillableTeamID sets the "team_id" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableTeamID(v *int64) *APIKeyUpdate {
+	if v != nil {
+		_u.SetTeamID(*v)
+	}
+	return _u
+}
+
+// AddTeamID adds value to the "team_id" field.
+func (_u *APIKeyUpdate) AddTeamID(v int64) *APIKeyUpdate {
+	_u.mutation.AddTeamID(v)
+	return _u
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (_u *APIKeyUpdate) ClearTeamID() *APIKeyUpdate {
+	_u.mutation.ClearTeamID()
+	return _u
+}
+
+// SetTeamKeyHash sets the "team_key_hash" field.
+func (_u *APIKeyUpdate) SetTeamKeyHash(v string) *APIKeyUpdate {
+	_u.mutation.SetTeamKeyHash(v)
+	return _u
+}
+
+// SetNillableTeamKeyHash sets the "team_key_hash" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableTeamKeyHash(v *string) *APIKeyUpdate {
+	if v != nil {
+		_u.SetTeamKeyHash(*v)
+	}
+	return _u
+}
+
+// ClearTeamKeyHash clears the value of the "team_key_hash" field.
+func (_u *APIKeyUpdate) ClearTeamKeyHash() *APIKeyUpdate {
+	_u.mutation.ClearTeamKeyHash()
+	return _u
+}
+
+// SetTeamKeyPrefix sets the "team_key_prefix" field.
+func (_u *APIKeyUpdate) SetTeamKeyPrefix(v string) *APIKeyUpdate {
+	_u.mutation.SetTeamKeyPrefix(v)
+	return _u
+}
+
+// SetNillableTeamKeyPrefix sets the "team_key_prefix" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableTeamKeyPrefix(v *string) *APIKeyUpdate {
+	if v != nil {
+		_u.SetTeamKeyPrefix(*v)
+	}
+	return _u
+}
+
+// ClearTeamKeyPrefix clears the value of the "team_key_prefix" field.
+func (_u *APIKeyUpdate) ClearTeamKeyPrefix() *APIKeyUpdate {
+	_u.mutation.ClearTeamKeyPrefix()
+	return _u
+}
+
 // SetKey sets the "key" field.
 func (_u *APIKeyUpdate) SetKey(v string) *APIKeyUpdate {
 	_u.mutation.SetKey(v)
@@ -545,6 +612,16 @@ func (_u *APIKeyUpdate) defaults() error {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *APIKeyUpdate) check() error {
+	if v, ok := _u.mutation.TeamKeyHash(); ok {
+		if err := apikey.TeamKeyHashValidator(v); err != nil {
+			return &ValidationError{Name: "team_key_hash", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_key_hash": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.TeamKeyPrefix(); ok {
+		if err := apikey.TeamKeyPrefixValidator(v); err != nil {
+			return &ValidationError{Name: "team_key_prefix", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_key_prefix": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Key(); ok {
 		if err := apikey.KeyValidator(v); err != nil {
 			return &ValidationError{Name: "key", err: fmt.Errorf(`ent: validator failed for field "APIKey.key": %w`, err)}
@@ -586,6 +663,27 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.DeletedAtCleared() {
 		_spec.ClearField(apikey.FieldDeletedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.TeamID(); ok {
+		_spec.SetField(apikey.FieldTeamID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedTeamID(); ok {
+		_spec.AddField(apikey.FieldTeamID, field.TypeInt64, value)
+	}
+	if _u.mutation.TeamIDCleared() {
+		_spec.ClearField(apikey.FieldTeamID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.TeamKeyHash(); ok {
+		_spec.SetField(apikey.FieldTeamKeyHash, field.TypeString, value)
+	}
+	if _u.mutation.TeamKeyHashCleared() {
+		_spec.ClearField(apikey.FieldTeamKeyHash, field.TypeString)
+	}
+	if value, ok := _u.mutation.TeamKeyPrefix(); ok {
+		_spec.SetField(apikey.FieldTeamKeyPrefix, field.TypeString, value)
+	}
+	if _u.mutation.TeamKeyPrefixCleared() {
+		_spec.ClearField(apikey.FieldTeamKeyPrefix, field.TypeString)
 	}
 	if value, ok := _u.mutation.Key(); ok {
 		_spec.SetField(apikey.FieldKey, field.TypeString, value)
@@ -856,6 +954,73 @@ func (_u *APIKeyUpdateOne) SetNillableUserID(v *int64) *APIKeyUpdateOne {
 	if v != nil {
 		_u.SetUserID(*v)
 	}
+	return _u
+}
+
+// SetTeamID sets the "team_id" field.
+func (_u *APIKeyUpdateOne) SetTeamID(v int64) *APIKeyUpdateOne {
+	_u.mutation.ResetTeamID()
+	_u.mutation.SetTeamID(v)
+	return _u
+}
+
+// SetNillableTeamID sets the "team_id" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableTeamID(v *int64) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetTeamID(*v)
+	}
+	return _u
+}
+
+// AddTeamID adds value to the "team_id" field.
+func (_u *APIKeyUpdateOne) AddTeamID(v int64) *APIKeyUpdateOne {
+	_u.mutation.AddTeamID(v)
+	return _u
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (_u *APIKeyUpdateOne) ClearTeamID() *APIKeyUpdateOne {
+	_u.mutation.ClearTeamID()
+	return _u
+}
+
+// SetTeamKeyHash sets the "team_key_hash" field.
+func (_u *APIKeyUpdateOne) SetTeamKeyHash(v string) *APIKeyUpdateOne {
+	_u.mutation.SetTeamKeyHash(v)
+	return _u
+}
+
+// SetNillableTeamKeyHash sets the "team_key_hash" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableTeamKeyHash(v *string) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetTeamKeyHash(*v)
+	}
+	return _u
+}
+
+// ClearTeamKeyHash clears the value of the "team_key_hash" field.
+func (_u *APIKeyUpdateOne) ClearTeamKeyHash() *APIKeyUpdateOne {
+	_u.mutation.ClearTeamKeyHash()
+	return _u
+}
+
+// SetTeamKeyPrefix sets the "team_key_prefix" field.
+func (_u *APIKeyUpdateOne) SetTeamKeyPrefix(v string) *APIKeyUpdateOne {
+	_u.mutation.SetTeamKeyPrefix(v)
+	return _u
+}
+
+// SetNillableTeamKeyPrefix sets the "team_key_prefix" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableTeamKeyPrefix(v *string) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetTeamKeyPrefix(*v)
+	}
+	return _u
+}
+
+// ClearTeamKeyPrefix clears the value of the "team_key_prefix" field.
+func (_u *APIKeyUpdateOne) ClearTeamKeyPrefix() *APIKeyUpdateOne {
+	_u.mutation.ClearTeamKeyPrefix()
 	return _u
 }
 
@@ -1345,6 +1510,16 @@ func (_u *APIKeyUpdateOne) defaults() error {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *APIKeyUpdateOne) check() error {
+	if v, ok := _u.mutation.TeamKeyHash(); ok {
+		if err := apikey.TeamKeyHashValidator(v); err != nil {
+			return &ValidationError{Name: "team_key_hash", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_key_hash": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.TeamKeyPrefix(); ok {
+		if err := apikey.TeamKeyPrefixValidator(v); err != nil {
+			return &ValidationError{Name: "team_key_prefix", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_key_prefix": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Key(); ok {
 		if err := apikey.KeyValidator(v); err != nil {
 			return &ValidationError{Name: "key", err: fmt.Errorf(`ent: validator failed for field "APIKey.key": %w`, err)}
@@ -1403,6 +1578,27 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if _u.mutation.DeletedAtCleared() {
 		_spec.ClearField(apikey.FieldDeletedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.TeamID(); ok {
+		_spec.SetField(apikey.FieldTeamID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedTeamID(); ok {
+		_spec.AddField(apikey.FieldTeamID, field.TypeInt64, value)
+	}
+	if _u.mutation.TeamIDCleared() {
+		_spec.ClearField(apikey.FieldTeamID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.TeamKeyHash(); ok {
+		_spec.SetField(apikey.FieldTeamKeyHash, field.TypeString, value)
+	}
+	if _u.mutation.TeamKeyHashCleared() {
+		_spec.ClearField(apikey.FieldTeamKeyHash, field.TypeString)
+	}
+	if value, ok := _u.mutation.TeamKeyPrefix(); ok {
+		_spec.SetField(apikey.FieldTeamKeyPrefix, field.TypeString, value)
+	}
+	if _u.mutation.TeamKeyPrefixCleared() {
+		_spec.ClearField(apikey.FieldTeamKeyPrefix, field.TypeString)
 	}
 	if value, ok := _u.mutation.Key(); ok {
 		_spec.SetField(apikey.FieldKey, field.TypeString, value)

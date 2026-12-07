@@ -242,6 +242,12 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 			// *_notx.sql：用于 CREATE/DROP INDEX CONCURRENTLY 场景，必须非事务执行。
 			// 逐条语句执行，避免将多条 CONCURRENTLY 语句放入同一个隐式事务块。
 			statements := splitSQLStatements(content)
+			if name == teamScopeIndexMigration || name == teamScopeIndexRepairMigration {
+				if err := applyTeamScopeIndexes(ctx, lockConn); err != nil {
+					return fmt.Errorf("apply migration %s: %w", name, err)
+				}
+				statements = nil // 258 和 264 逐层挂接索引，避免在活跃分区上递归构建。
+			}
 			for i, stmt := range statements {
 				trimmed := strings.TrimSpace(stmt)
 				if trimmed == "" {
@@ -260,7 +266,12 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 			continue
 		}
 
-		// 默认迁移在事务中执行，确保原子性：要么完全成功，要么完全回滚。
+		content, err = prepareTeamMediaDDL(ctx, lockConn, name, content)
+		if err != nil {
+			return fmt.Errorf("prepare migration %s: %w", name, err)
+		}
+
+		// 最后一个 DDL 步骤与迁移记录在同一事务提交。
 		tx, err := lockConn.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", name, err)

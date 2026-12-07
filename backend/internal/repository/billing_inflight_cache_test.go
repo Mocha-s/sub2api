@@ -32,6 +32,43 @@ func newInflightTestEnv(t *testing.T, enabled bool, ttlSeconds int) (*miniredis.
 	return mr, cache, svc
 }
 
+func TestTeamInflightIsIsolatedAndTracksUnpricedRequests(t *testing.T) {
+	_, cache, svc := newInflightTestEnv(t, false, 60)
+	ctx := context.Background()
+	const teamID = int64(42)
+	_, _, err := cache.ReserveInflightBalance(ctx, teamID, "personal", 1, 4, time.Minute)
+	require.NoError(t, err)
+	active, err := svc.HasActiveTeamInflightBalance(ctx, teamID)
+	require.NoError(t, err)
+	require.False(t, active)
+
+	pending, err := cache.ReserveTeamInflight(ctx, teamID, 7, 8, "one", 2, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, service.TeamInflightAmounts{}, pending)
+	pending, err = cache.ReserveTeamInflight(ctx, teamID, 7, 9, "two", 0, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, service.TeamInflightAmounts{Team: 2, Member: 2}, pending)
+	pending, err = cache.ReserveTeamInflight(ctx, teamID, 7, 8, "three", 1, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, service.TeamInflightAmounts{Team: 2, Member: 2, Key: 2}, pending)
+	exposure, err := svc.GetTeamInflightAmounts(ctx, teamID, 8, 9)
+	require.NoError(t, err)
+	require.Equal(t, service.TeamInflightAmounts{Team: 3}, exposure)
+	exposure, err = svc.GetTeamInflightAmounts(ctx, teamID, 7, 8)
+	require.NoError(t, err)
+	require.Equal(t, service.TeamInflightAmounts{Team: 3, Member: 3, Key: 3}, exposure)
+	require.NoError(t, cache.ReleaseTeamInflight(ctx, teamID, "one"))
+	require.NoError(t, cache.ReleaseTeamInflight(ctx, teamID, "three"))
+	active, err = svc.HasActiveTeamInflightBalance(ctx, teamID)
+	require.NoError(t, err)
+	require.True(t, active, "zero estimate must still block dissolution")
+	require.NoError(t, cache.ReleaseTeamInflight(ctx, teamID, "two"))
+	active, err = svc.HasActiveTeamInflightBalance(ctx, teamID)
+	require.NoError(t, err)
+	require.False(t, active)
+	require.Equal(t, int64(1), inflightCount(t, cache, teamID))
+}
+
 func inflightCount(t *testing.T, cache *billingCache, userID int64) int64 {
 	t.Helper()
 	zkey, _ := billingInflightKeys(userID)

@@ -16,6 +16,7 @@ type canvasHold struct {
 	service.VideoTaskBillingEffects
 	Platform        string
 	PlatformQuotaID *int64
+	TeamHold        *teamMediaHold
 }
 
 // A failed invalidation stays due after the retry delay. Compare the claim timestamp so
@@ -44,6 +45,7 @@ func (r *canvasVideoRepository) refreshCache(ctx context.Context, jobID string) 
 				claim.BillingType = service.BillingTypeSubscription
 			}
 			claim.Effects, claim.Platform = hold.VideoTaskBillingEffects, hold.Platform
+			claim.TeamFunded = hold.TeamHold != nil
 			err = r.invalidate(ctx, claim)
 		}
 	}
@@ -64,8 +66,16 @@ func canvasBillingType(task *settlementTaskRow) int8 {
 
 func (r *canvasVideoRepository) reserve(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, amount float64) ([]byte, error) {
 	bt := canvasBillingType(task)
+	amount = canvasFundingAmount(task, amount)
 	hold := canvasHold{VideoTaskBillingEffects: service.VideoTaskBillingEffects{ChargedAt: time.Now().UTC(), WindowSnapshot: map[string]string{}}}
-	if err := reserveFunding(ctx, tx, task, bt, amount, &hold.VideoTaskBillingEffects); err != nil {
+	var fundingErr error
+	if task.teamID.Valid {
+		teamHold, err := reserveTeamMedia(ctx, tx, task.teamID.Int64, task.userID, amount, hold.WindowSnapshot)
+		hold.TeamHold, fundingErr = &teamHold, err
+	} else {
+		fundingErr = reserveFunding(ctx, tx, task, bt, amount, &hold.VideoTaskBillingEffects)
+	}
+	if err := fundingErr; err != nil {
 		if errors.Is(err, service.ErrVideoTaskInsufficientBalance) {
 			return nil, service.ErrInsufficientBalance
 		}
@@ -74,9 +84,26 @@ func (r *canvasVideoRepository) reserve(ctx context.Context, tx *sql.Tx, task *s
 		}
 		return nil, err
 	}
+	if bt == service.BillingTypeBalance {
+		hold.BalanceCost = amount
+	} else {
+		hold.SubscriptionCost = amount
+	}
+	if err := reserveMediaKeyQuota(ctx, tx, task, amount, &hold); err != nil {
+		return nil, err
+	}
+	if bt == service.BillingTypeBalance && !task.teamID.Valid {
+		if err := r.reservePlatform(ctx, tx, task, amount, &hold); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(hold)
+}
+
+func reserveMediaKeyQuota(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, amount float64, hold *canvasHold) error {
 	var quota, rate bool
 	if err := tx.QueryRowContext(ctx, `SELECT quota>0,rate_limit_5h>0 OR rate_limit_1d>0 OR rate_limit_7d>0 FROM api_keys WHERE id=$1 FOR UPDATE`, task.apiKeyID).Scan(&quota, &rate); err != nil {
-		return nil, err
+		return err
 	}
 	if quota {
 		hold.APIKeyQuotaCost = amount
@@ -84,35 +111,25 @@ func (r *canvasVideoRepository) reserve(ctx context.Context, tx *sql.Tx, task *s
 	if rate {
 		hold.APIKeyRateLimitCost = amount
 	}
-	if bt == service.BillingTypeBalance {
-		hold.BalanceCost = amount
-	} else {
-		hold.SubscriptionCost = amount
-	}
 	// Apply ordinary quota counters up front, so other admissions see the hold. A failed limit check rolls them all back.
 	if err := applyCaptureEffects(ctx, tx, task, &settlementRow{}, &hold.VideoTaskBillingEffects, &captureAppliedDimensions{}, 0); err != nil {
-		return nil, err
+		return err
 	}
 	var quotaOK, hOK, dOK, wOK bool
 	if err := tx.QueryRowContext(ctx, `SELECT quota<=0 OR quota_used<=quota,rate_limit_5h<=0 OR usage_5h<=rate_limit_5h,rate_limit_1d<=0 OR usage_1d<=rate_limit_1d,rate_limit_7d<=0 OR usage_7d<=rate_limit_7d FROM api_keys WHERE id=$1`, task.apiKeyID).Scan(&quotaOK, &hOK, &dOK, &wOK); err != nil {
-		return nil, err
+		return err
 	}
 	switch {
 	case !quotaOK:
-		return nil, service.ErrAPIKeyQuotaExhausted
+		return service.ErrAPIKeyQuotaExhausted
 	case !hOK:
-		return nil, service.ErrAPIKeyRateLimit5hExceeded
+		return service.ErrAPIKeyRateLimit5hExceeded
 	case !dOK:
-		return nil, service.ErrAPIKeyRateLimit1dExceeded
+		return service.ErrAPIKeyRateLimit1dExceeded
 	case !wOK:
-		return nil, service.ErrAPIKeyRateLimit7dExceeded
+		return service.ErrAPIKeyRateLimit7dExceeded
 	}
-	if bt == service.BillingTypeBalance {
-		if err := r.reservePlatform(ctx, tx, task, amount, &hold); err != nil {
-			return nil, err
-		}
-	}
-	return json.Marshal(hold)
+	return nil
 }
 
 func (r *canvasVideoRepository) reservePlatform(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, amount float64, hold *canvasHold) error {
@@ -152,7 +169,7 @@ func (r *canvasVideoRepository) reservePlatform(ctx context.Context, tx *sql.Tx,
 
 func canvasSettle(ctx context.Context, tx *sql.Tx, c *service.CanvasVideoClaim, success bool, cost *float64) error {
 	s := c.Scope
-	t := settlementTaskRow{userID: s.UserID, apiKeyID: s.APIKeyID, groupID: s.SalesGroupID, accountID: c.Candidate.AccountID}
+	t := settlementTaskRow{teamID: sqlNullInt(s.TeamID), userID: s.UserID, apiKeyID: s.APIKeyID, groupID: s.SalesGroupID, accountID: c.Candidate.AccountID}
 	var amount float64
 	var model string
 	var raw []byte
@@ -163,15 +180,32 @@ func canvasSettle(ctx context.Context, tx *sql.Tx, c *service.CanvasVideoClaim, 
 	if err := json.Unmarshal(raw, &hold); err != nil {
 		return err
 	}
+	amount = canvasFundingAmount(&t, amount)
 	bt := canvasBillingType(&t)
-	if !success {
-		if err := reverseReservation(ctx, tx, &t, &settlementRow{billingType: bt}, amount, hold.VideoTaskBillingEffects); err != nil {
+	if t.teamID.Valid != (hold.TeamHold != nil) || t.teamID.Valid && bt != service.BillingTypeBalance {
+		return service.ErrVideoTaskSettlementIntegrity
+	}
+	if t.teamID.Valid {
+		var actual float64
+		var chargeID string
+		if success {
+			actual = amount
+			chargeID = service.VideoTaskChargeRequestID(c.JobID)
+		}
+		if err := settleTeamMediaHold(ctx, tx, t.teamID.Int64, t.userID, t.apiKeyID, *hold.TeamHold, hold.WindowSnapshot, amount, actual, chargeID); err != nil {
 			return err
+		}
+	}
+	if !success {
+		if !t.teamID.Valid {
+			if err := reverseReservation(ctx, tx, &t, &settlementRow{billingType: bt}, amount, hold.VideoTaskBillingEffects); err != nil {
+				return err
+			}
 		}
 		// Funding has already been returned above; reverse only the quota dimensions, against their original windows.
 		return reverseCapturedEffects(ctx, tx, &t, &settlementRow{}, hold.VideoTaskBillingEffects, &authoritativeCaptureSnapshot{Identity: captureSettlementIdentity{PlatformQuotaID: hold.PlatformQuotaID}}, "")
 	}
-	if bt == service.BillingTypeBalance {
+	if bt == service.BillingTypeBalance && !t.teamID.Valid {
 		res, err := tx.ExecContext(ctx, `UPDATE users SET frozen_balance=frozen_balance-$1,updated_at=now() WHERE id=$2 AND frozen_balance >= $1`, amount, t.userID)
 		if err != nil {
 			return err
@@ -199,7 +233,7 @@ func canvasSettle(ctx context.Context, tx *sql.Tx, c *service.CanvasVideoClaim, 
 	mode := string(source.BillingMode)
 	url := "/v1/videos"
 	upstream := c.Candidate.UpstreamModel
-	usage := &service.UsageLog{UserID: s.UserID, APIKeyID: s.APIKeyID, GroupID: &s.SalesGroupID, ChannelID: &s.ChannelID, AccountID: t.accountID, SubscriptionID: nullIntPtr(t.subscriptionID), RequestID: service.VideoTaskChargeRequestID(c.JobID), Model: model, RequestedModel: model, UpstreamModel: &upstream, InboundEndpoint: &url, UpstreamEndpoint: &url, BillingMode: &mode, BillingType: bt, RateMultiplier: 1, AccountRateMultiplier: float64Ptr(1), TotalCost: amount, ActualCost: amount, AccountStatsCost: &stats, VideoCount: source.Effective.VideoCount, RequestType: service.RequestTypeSync, CreatedAt: time.Now().UTC()}
+	usage := &service.UsageLog{UserID: s.UserID, TeamID: s.TeamID, APIKeyID: s.APIKeyID, GroupID: &s.SalesGroupID, ChannelID: &s.ChannelID, AccountID: t.accountID, SubscriptionID: nullIntPtr(t.subscriptionID), RequestID: service.VideoTaskChargeRequestID(c.JobID), Model: model, RequestedModel: model, UpstreamModel: &upstream, InboundEndpoint: &url, UpstreamEndpoint: &url, BillingMode: &mode, BillingType: bt, RateMultiplier: 1, AccountRateMultiplier: float64Ptr(1), TotalCost: amount, ActualCost: amount, AccountStatsCost: &stats, VideoCount: source.Effective.VideoCount, RequestType: service.RequestTypeSync, CreatedAt: time.Now().UTC()}
 	if source.Effective.Seconds > 0 {
 		usage.VideoDurationSeconds = &source.Effective.Seconds
 	}
@@ -213,11 +247,30 @@ func canvasSettle(ctx context.Context, tx *sql.Tx, c *service.CanvasVideoClaim, 
 	if !ok {
 		return service.ErrVideoTaskSettlementIntegrity
 	}
-	// A refund must reverse the windows debited at reservation, not windows current when the provider eventually succeeded.
+	return saveMediaHoldCharge(ctx, tx, usage, hold, accountQuota, stats)
+}
+
+// Refunds use the windows debited at reservation, even when capture happens much later.
+func saveMediaHoldCharge(ctx context.Context, tx *sql.Tx, usage *service.UsageLog, hold canvasHold, accountQuota, stats float64) error {
+	var memberID, quotaEpoch *int64
+	if hold.TeamHold != nil {
+		memberID, quotaEpoch = &hold.TeamHold.MemberID, &hold.TeamHold.Epoch
+		hold.WindowSnapshot["team_usage_date"] = usage.CreatedAt.In(timezone.Location()).Format(time.DateOnly)
+		if err := recordTeamMediaUsage(ctx, tx, *usage.TeamID, usage.UserID, usage.CreatedAt, usage.TotalCost, usage.ActualCost); err != nil {
+			return err
+		}
+	}
 	windows, err := json.Marshal(hold.WindowSnapshot)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO media_usage_refund_snapshots(request_id,api_key_id,user_id,account_id,group_id,subscription_id,platform,billing_type,total_cost,actual_cost,balance_cost,subscription_cost,api_key_quota_cost,api_key_rate_limit_cost,account_quota_cost,platform_quota_cost,account_stats_cost,window_snapshot) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, usage.RequestID, s.APIKeyID, s.UserID, t.accountID, s.SalesGroupID, usage.SubscriptionID, hold.Platform, bt, amount, hold.BalanceCost, hold.SubscriptionCost, hold.APIKeyQuotaCost, hold.APIKeyRateLimitCost, accountQuota, hold.PlatformQuotaCost, stats, windows)
+	_, err = tx.ExecContext(ctx, `INSERT INTO media_usage_refund_snapshots(request_id,api_key_id,user_id,account_id,group_id,subscription_id,platform,billing_type,total_cost,actual_cost,balance_cost,subscription_cost,api_key_quota_cost,api_key_rate_limit_cost,account_quota_cost,platform_quota_cost,account_stats_cost,window_snapshot,team_id,team_member_id,team_member_quota_epoch) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`, usage.RequestID, usage.APIKeyID, usage.UserID, usage.AccountID, usage.GroupID, usage.SubscriptionID, hold.Platform, usage.BillingType, usage.TotalCost, usage.ActualCost, hold.BalanceCost, hold.SubscriptionCost, hold.APIKeyQuotaCost, hold.APIKeyRateLimitCost, accountQuota, hold.PlatformQuotaCost, stats, windows, usage.TeamID, memberID, quotaEpoch)
 	return err
+}
+
+func canvasFundingAmount(task *settlementTaskRow, amount float64) float64 {
+	if task.teamID.Valid {
+		return service.QuantizeUsageBillingAmount(amount)
+	}
+	return amount
 }

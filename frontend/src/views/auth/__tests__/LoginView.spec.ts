@@ -2,9 +2,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginView from '@/views/auth/LoginView.vue'
 
-const { getPublicSettingsMock, pushMock } = vi.hoisted(() => ({
+const { getPublicSettingsMock, pushMock, query, login, loginWithPasskey, login2FA } = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
-  pushMock: vi.fn()
+  pushMock: vi.fn(),
+  query: {} as { redirect?: string }, login: vi.fn(), loginWithPasskey: vi.fn(), login2FA: vi.fn()
 }))
 
 const publicSettings = {
@@ -33,7 +34,7 @@ const publicSettings = {
 vi.mock('vue-router', () => ({
   useRouter: () => ({
     push: pushMock,
-    currentRoute: { value: { query: {} } }
+    currentRoute: { value: { query } }
   })
 }))
 
@@ -50,9 +51,7 @@ vi.mock('vue-i18n', () => ({
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
-    login: vi.fn(),
-    loginWithPasskey: vi.fn(),
-    login2FA: vi.fn()
+    login, loginWithPasskey, login2FA
   }),
   useAppStore: () => ({
     showError: vi.fn(),
@@ -64,7 +63,7 @@ vi.mock('@/stores', () => ({
 vi.mock('@/api/auth', () => ({
   buildOAuthLoginStartURL: vi.fn(),
   getPublicSettings: (...args: unknown[]) => getPublicSettingsMock(...args),
-  isTotp2FARequired: vi.fn(() => false),
+  isTotp2FARequired: (res?: { temp_token?: string }) => !!res?.temp_token,
   isWeChatWebOAuthEnabled: vi.fn(() => false),
   startOAuthLogin: vi.fn()
 }))
@@ -81,7 +80,7 @@ function mountLogin() {
         LoginAgreementPrompt: true,
         OidcOAuthSection: true,
         RouterLink: { template: '<a><slot /></a>' },
-        TotpLoginModal: true,
+        TotpLoginModal: { name: 'TotpLoginModal', template: '<div />', methods: { setVerifying: vi.fn() } },
         TurnstileWidget: true,
         WechatOAuthSection: true,
         transition: false
@@ -94,7 +93,37 @@ describe('LoginView registration entry', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
     pushMock.mockReset()
+    login.mockReset()
+    delete query.redirect
     getPublicSettingsMock.mockResolvedValue(publicSettings)
+  })
+
+  it.each(['password', 'passkey', 'totp'])('returns to the invite preview after %s sign-in', async (method) => {
+    query.redirect = '/teams/invite/example'
+    vi.stubGlobal('PublicKeyCredential', class {})
+    getPublicSettingsMock.mockResolvedValue({ ...publicSettings, passkey_enabled: true })
+    try {
+      const wrapper = mountLogin()
+      await flushPromises()
+      if (method === 'passkey') {
+        await wrapper.findAll('button').find(button => button.text().includes('auth.passkeySignIn'))!.trigger('click')
+        expect(loginWithPasskey).toHaveBeenCalled()
+      } else {
+        if (method === 'totp') login.mockResolvedValueOnce({ temp_token: 'temporary' })
+        await wrapper.get('#email').setValue('user@example.test')
+        await wrapper.get('#password').setValue('sample-password')
+        await wrapper.get('form').trigger('submit.prevent')
+        await flushPromises()
+        if (method === 'totp') {
+          expect(pushMock).not.toHaveBeenCalled()
+          wrapper.getComponent({ name: 'TotpLoginModal' }).vm.$emit('verify', '123456')
+          expect(login2FA).toHaveBeenCalledWith('temporary', '123456')
+        }
+      }
+      await flushPromises()
+      expect(pushMock).toHaveBeenCalledWith(query.redirect)
+      wrapper.unmount()
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('shows the registration entry when registration is enabled', async () => {

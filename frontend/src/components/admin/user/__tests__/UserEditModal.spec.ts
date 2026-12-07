@@ -3,12 +3,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import UserEditModal from '../UserEditModal.vue'
 
-const { update, updateUserAttributeValues, showSuccess, showError } = vi.hoisted(() => ({
+const { update, updateUserAttributeValues, showSuccess, showError, listUserTeams } = vi.hoisted(() => ({
   update: vi.fn(),
   updateUserAttributeValues: vi.fn(),
   showSuccess: vi.fn(),
-  showError: vi.fn()
+  showError: vi.fn(), listUserTeams: vi.fn()
 }))
+
+vi.mock('@/api/admin/teams', () => ({ adminTeamsAPI: { listUserTeams } }))
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
@@ -55,11 +57,26 @@ const mountModal = (concurrency: number) => mount(UserEditModal, {
 
 describe('UserEditModal concurrency', () => {
   beforeEach(() => {
+    listUserTeams.mockReset().mockResolvedValue([])
     update.mockReset()
     updateUserAttributeValues.mockReset()
     showSuccess.mockReset()
     showError.mockReset()
     update.mockResolvedValue({})
+  })
+
+  it('discards memberships from a previously selected user', async () => {
+    let finish!: (value: unknown) => void
+    listUserTeams.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountModal(1)
+    await wrapper.setProps({ user: { ...wrapper.props('user')!, id: 8 } })
+    await flushPromises()
+    finish([{ team_id: 7, team_name: 'Previous user team' }])
+    await flushPromises()
+    expect(listUserTeams).toHaveBeenLastCalledWith(8)
+    expect(wrapper.text()).toContain('admin.teams.userTeams.empty')
+    expect(wrapper.text()).not.toContain('Previous user team')
+    wrapper.unmount()
   })
 
   // Regression coverage for issue #5977: the gateway treats concurrency <= 0 as

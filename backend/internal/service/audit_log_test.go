@@ -31,6 +31,13 @@ func TestMaskAuditCredential(t *testing.T) {
 	}
 }
 
+func TestRedactAuditBody_TeamVerificationKeepsTransferDetails(t *testing.T) {
+	out := RedactAuditBody([]byte(`{"amount":5,"ref_id":"transfer-1","verification":{"method":"passkey","credential":{"response":{"signature":"fixture-signature"}}}}`), "application/json")
+	if strings.Contains(out, "fixture-signature") || !strings.Contains(out, `"amount":5`) || !strings.Contains(out, `"ref_id":"transfer-1"`) {
+		t.Fatalf("意外的团队划转审计记录: %s", out)
+	}
+}
+
 func TestRedactAuditBody_JSONRedactsSecrets(t *testing.T) {
 	raw := []byte(`{
 		"name": "acc1",

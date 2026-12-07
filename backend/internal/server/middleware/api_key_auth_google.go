@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -131,7 +133,14 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
+		if apiKey.TeamID != nil {
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.TeamID, *apiKey.TeamID))
+		}
 		// 简易模式：跳过余额和订阅检查
+		if apiKey.TeamID != nil && (cfg.RunMode == config.RunModeSimple || !service.TeamGatewayGroupAllowed(apiKey.Group) || !hasActiveTeamPrincipal(apiKey)) {
+			abortWithGoogleError(c, 403, "Team keys require an active wallet group in standard mode")
+			return
+		}
 		if cfg.RunMode == config.RunModeSimple {
 			c.Set(string(ContextKeyAPIKey), apiKey)
 			c.Set(string(ContextKeyUser), AuthSubject{
@@ -200,7 +209,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 
 			c.Set(string(ContextKeySubscription), subscription)
 		} else {
-			if (apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite) && apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+			if gatewayWalletBalanceTooLow(apiKey, cfg) {
 				abortWithGoogleError(c, 403, "Insufficient account balance")
 				return
 			}

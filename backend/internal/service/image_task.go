@@ -35,6 +35,7 @@ var (
 type ImageTaskRecord struct {
 	ID            string          `json:"id"`
 	UserID        int64           `json:"user_id"`
+	TeamID        *int64          `json:"team_id,omitempty"`
 	APIKeyID      int64           `json:"api_key_id"`
 	GroupID       int64           `json:"group_id,omitempty"`
 	SourceGroupID int64           `json:"source_group_id,omitempty"`
@@ -64,6 +65,7 @@ type ImageTask struct {
 }
 
 type ImageTaskOwner struct {
+	TeamID        *int64
 	UserID        int64
 	APIKeyID      int64
 	GroupID       int64
@@ -165,6 +167,7 @@ func (s *ImageTaskService) Create(ctx context.Context, owner ImageTaskOwner) (*I
 	task := &ImageTaskRecord{
 		ID:            "imgtask_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
 		UserID:        owner.UserID,
+		TeamID:        owner.TeamID,
 		APIKeyID:      owner.APIKeyID,
 		GroupID:       owner.GroupID,
 		SourceGroupID: owner.SourceGroupID,
@@ -201,7 +204,7 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 		}
 		return nil, ErrImageTaskUnavailable.WithCause(err)
 	}
-	if task == nil || task.UserID != owner.UserID || task.APIKeyID != owner.APIKeyID || time.Now().Unix() >= task.ExpiresAt ||
+	if task == nil || task.UserID != owner.UserID || task.APIKeyID != owner.APIKeyID || valueOrZero(task.TeamID) != valueOrZero(owner.TeamID) || time.Now().Unix() >= task.ExpiresAt ||
 		(task.CompletedAt != nil && time.Now().Unix() >= *task.CompletedAt+int64(MediaRetention/time.Second)) {
 		// Do not reveal whether a random task ID exists for another caller.
 		return nil, ErrImageTaskNotFound

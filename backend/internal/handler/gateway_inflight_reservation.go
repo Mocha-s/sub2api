@@ -75,6 +75,24 @@ func reserveInflightBalanceCtx(
 	subscription *service.UserSubscription,
 	req service.InflightEstimateRequest,
 ) (context.Context, func(), error) {
+	if apiKey != nil && apiKey.TeamID != nil {
+		if billing == nil || subscription != nil || !service.TeamGatewayGroupAllowed(apiKey.Group) {
+			return ctx, inflightNoop, service.ErrBillingServiceUnavailable
+		}
+		var estimate float64
+		var priced bool
+		if estimator != nil {
+			estimate, priced = estimator.EstimateInflightReservation(ctx, apiKey, req)
+		}
+		if !priced && billing.InflightReservationFailClosedOnUnpriced() {
+			return ctx, inflightNoop, service.ErrTeamInsufficientBalance
+		}
+		r, err := billing.ReserveTeamRequest(ctx, apiKey, estimate)
+		if err != nil {
+			return ctx, inflightNoop, err
+		}
+		return service.WithInflightReservation(ctx, r), r.HandlerDone, nil
+	}
 	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
 		return ctx, inflightNoop, nil
 	}

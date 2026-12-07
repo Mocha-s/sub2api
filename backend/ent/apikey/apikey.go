@@ -23,6 +23,12 @@ const (
 	FieldDeletedAt = "deleted_at"
 	// FieldUserID holds the string denoting the user_id field in the database.
 	FieldUserID = "user_id"
+	// FieldTeamID holds the string denoting the team_id field in the database.
+	FieldTeamID = "team_id"
+	// FieldTeamKeyHash holds the string denoting the team_key_hash field in the database.
+	FieldTeamKeyHash = "team_key_hash"
+	// FieldTeamKeyPrefix holds the string denoting the team_key_prefix field in the database.
+	FieldTeamKeyPrefix = "team_key_prefix"
 	// FieldKey holds the string denoting the key field in the database.
 	FieldKey = "key"
 	// FieldName holds the string denoting the name field in the database.
@@ -99,6 +105,9 @@ var Columns = []string{
 	FieldUpdatedAt,
 	FieldDeletedAt,
 	FieldUserID,
+	FieldTeamID,
+	FieldTeamKeyHash,
+	FieldTeamKeyPrefix,
 	FieldKey,
 	FieldName,
 	FieldGroupID,
@@ -144,6 +153,10 @@ var (
 	DefaultUpdatedAt func() time.Time
 	// UpdateDefaultUpdatedAt holds the default value on update for the "updated_at" field.
 	UpdateDefaultUpdatedAt func() time.Time
+	// TeamKeyHashValidator is a validator for the "team_key_hash" field. It is called by the builders before save.
+	TeamKeyHashValidator func(string) error
+	// TeamKeyPrefixValidator is a validator for the "team_key_prefix" field. It is called by the builders before save.
+	TeamKeyPrefixValidator func(string) error
 	// KeyValidator is a validator for the "key" field. It is called by the builders before save.
 	KeyValidator func(string) error
 	// NameValidator is a validator for the "name" field. It is called by the builders before save.
@@ -196,6 +209,21 @@ func ByDeletedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByUserID orders the results by the user_id field.
 func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUserID, opts...).ToFunc()
+}
+
+// ByTeamID orders the results by the team_id field.
+func ByTeamID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldTeamID, opts...).ToFunc()
+}
+
+// ByTeamKeyHash orders the results by the team_key_hash field.
+func ByTeamKeyHash(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldTeamKeyHash, opts...).ToFunc()
+}
+
+// ByTeamKeyPrefix orders the results by the team_key_prefix field.
+func ByTeamKeyPrefix(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldTeamKeyPrefix, opts...).ToFunc()
 }
 
 // ByKey orders the results by the key field.

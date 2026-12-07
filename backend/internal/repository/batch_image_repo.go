@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
 
@@ -17,12 +18,17 @@ type batchImageSQLExecutor interface {
 }
 
 type batchImageRepository struct {
-	db  *sql.DB
-	sql batchImageSQLExecutor
+	db       *sql.DB
+	sql      batchImageSQLExecutor
+	exposure teamMediaExposure
 }
 
 func NewBatchImageRepository(db *sql.DB) service.BatchImageRepository {
 	return &batchImageRepository{db: db, sql: db}
+}
+
+func ProvideBatchImageRepository(db *sql.DB, billing *service.BillingCacheService) service.BatchImageRepository {
+	return &batchImageRepository{db: db, sql: db, exposure: billing}
 }
 
 func (r *batchImageRepository) CreateBatchImageJob(ctx context.Context, params service.CreateBatchImageJobParams) (*service.BatchImageJob, error) {
@@ -43,6 +49,9 @@ func (r *batchImageRepository) CreateBatchImageJob(ctx context.Context, params s
 		params.Currency = "USD"
 	}
 
+	if params.TeamID != nil {
+		return r.createTeamBatch(ctx, params)
+	}
 	job, err := createBatchImageJobWithSQL(ctx, r.sql, params)
 	if err != nil {
 		return nil, translatePersistenceError(err, nil, service.ErrBatchImageJobExists)
@@ -166,33 +175,32 @@ WHERE batch_id = $1
 }
 
 func (r *batchImageRepository) FailStaleUnsubmittedBatchImageJob(ctx context.Context, batchID string, cutoff time.Time, code, message string) (bool, error) {
-	now := time.Now()
-	res, err := r.sql.ExecContext(ctx, `
-UPDATE batch_image_jobs
-SET status = 'failed',
-    last_error_code = $2,
-    last_error_message = $3,
-    finished_at = CASE WHEN finished_at IS NULL THEN $4 ELSE finished_at END,
-    updated_at = $4,
-    version = version + 1
-WHERE batch_id = $1
-  AND status IN ('created', 'uploading')
-  AND provider_job_name IS NULL
-  AND updated_at <= $5`, batchID, code, message, now, cutoff)
-	if err != nil {
-		return false, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if affected == 0 {
-		return false, nil
-	}
-	return true, appendBatchImageEventWithSQL(ctx, r.sql, batchID, "billing_hold_recovery_failed_unsubmitted", map[string]any{
-		"batch_id":   batchID,
-		"error_code": code,
+	return r.batchTx(ctx, func(q batchImageSQLExecutor) (bool, error) {
+		now := time.Now()
+		var teamID *int64
+		err := q.QueryRowContext(ctx, `UPDATE batch_image_jobs SET status='failed',last_error_code=$2,last_error_message=$3,
+			finished_at=COALESCE(finished_at,$4),updated_at=$4,version=version+1
+			WHERE batch_id=$1 AND status IN ('created','uploading') AND provider_job_name IS NULL AND updated_at<=$5 RETURNING team_id`, batchID, code, message, now, cutoff).Scan(&teamID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if teamID != nil {
+			if err := finishTeamBatch(ctx, q, batchID, nil); err != nil {
+				return false, err
+			}
+		}
+		return true, appendBatchImageEventWithSQL(ctx, q, batchID, "billing_hold_recovery_failed_unsubmitted", map[string]any{"batch_id": batchID, "error_code": code})
 	})
+}
+
+func (r *batchImageRepository) batchTx(ctx context.Context, run func(batchImageSQLExecutor) (bool, error)) (bool, error) {
+	if r.db == nil {
+		return run(r.sql)
+	}
+	return canvasTx(ctx, r.db, func(tx *sql.Tx) (bool, error) { return run(tx) })
 }
 
 func (r *batchImageRepository) UpdateBatchImageJobProviderOutputRef(ctx context.Context, batchID, providerOutputRef string) error {
@@ -254,28 +262,29 @@ WHERE batch_id = $1`, params.BatchID, params.ProviderJobName, params.ProviderInp
 }
 
 func (r *batchImageRepository) RecordBatchImageJobSubmitFailure(ctx context.Context, batchID, code, message string, markFailed bool) error {
-	now := time.Now()
-	statusSQL := "status"
-	if markFailed {
-		statusSQL = "'failed'"
-	}
-	_, err := r.sql.ExecContext(ctx, `
-UPDATE batch_image_jobs
-SET status = `+statusSQL+`,
-    last_error_code = $2,
-    last_error_message = $3,
-    finished_at = CASE WHEN `+statusSQL+` = 'failed' AND finished_at IS NULL THEN $4 ELSE finished_at END,
-    updated_at = $4,
-    version = version + 1
-WHERE batch_id = $1`, batchID, code, message, now)
-	if err != nil {
-		return err
-	}
-	eventType := "submit_failed"
-	if !markFailed {
-		eventType = "queue_failed"
-	}
-	return appendBatchImageEventWithSQL(ctx, r.sql, batchID, eventType, map[string]any{"error_code": code})
+	_, err := r.batchTx(ctx, func(q batchImageSQLExecutor) (bool, error) {
+		var teamID *int64
+		err := q.QueryRowContext(ctx, `UPDATE batch_image_jobs SET status=CASE WHEN $4 THEN 'failed' ELSE status END,
+            last_error_code=$2,last_error_message=$3,finished_at=CASE WHEN $4 THEN COALESCE(finished_at,now()) ELSE finished_at END,updated_at=now(),version=version+1
+            WHERE batch_id=$1 AND (team_id IS NULL OR status NOT IN ('completed','failed','cancelled','output_deleted')) RETURNING team_id`, batchID, code, message, markFailed).Scan(&teamID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		kind := "queue_failed"
+		if markFailed {
+			kind = "submit_failed"
+			if teamID != nil {
+				if err := finishTeamBatch(ctx, q, batchID, nil); err != nil {
+					return false, err
+				}
+			}
+		}
+		return true, appendBatchImageEventWithSQL(ctx, q, batchID, kind, map[string]any{"error_code": code})
+	})
+	return err
 }
 
 func (r *batchImageRepository) MarkBatchImageJobSettled(ctx context.Context, params service.MarkBatchImageJobSettledParams) error {
@@ -304,7 +313,8 @@ func (r *batchImageRepository) markBatchImageJobSettledWithSQL(ctx context.Conte
 	}
 	outputExpiresAt := params.OutputExpiresAt
 
-	res, err := sqlq.ExecContext(ctx, `
+	var teamID *int64
+	err := sqlq.QueryRowContext(ctx, `
 UPDATE batch_image_jobs
 SET status = 'completed',
     actual_cost = $2,
@@ -316,15 +326,8 @@ SET status = 'completed',
     version = version + 1
 WHERE batch_id = $1
   AND status = 'settling'
-  AND (manifest_hash IS NULL OR manifest_hash = '' OR manifest_hash = $3)`, params.BatchID, params.ActualCost, params.ManifestHash, now, outputExpiresAt)
-	if err != nil {
-		return err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
+  AND (manifest_hash IS NULL OR manifest_hash = '' OR manifest_hash = $3) RETURNING team_id`, params.BatchID, params.ActualCost, params.ManifestHash, now, outputExpiresAt).Scan(&teamID)
+	if errors.Is(err, sql.ErrNoRows) {
 		job, getErr := scanBatchImageJob(sqlq.QueryRowContext(ctx, batchImageJobSelectSQL+" WHERE batch_id = $1", params.BatchID))
 		if getErr != nil {
 			return translatePersistenceError(getErr, service.ErrBatchImageJobNotFound, nil)
@@ -336,6 +339,14 @@ WHERE batch_id = $1
 			return service.ErrBatchImageSettlementInvalidStatus
 		}
 		return service.ErrBatchImageSettlementManifestConflict
+	}
+	if err != nil {
+		return err
+	}
+	if teamID != nil {
+		if err := finishTeamBatch(ctx, sqlq, params.BatchID, &params); err != nil {
+			return err
+		}
 	}
 	return appendBatchImageEventWithSQL(ctx, sqlq, params.BatchID, "settlement_completed", params.EventPayload)
 }
@@ -360,7 +371,8 @@ RETURNING retry_count`, batchID, code, message, time.Now()).Scan(&retryCount)
 
 func (r *batchImageRepository) transitionBatchImageJobStatusWithSQL(ctx context.Context, sqlq batchImageSQLExecutor, batchID, toStatus string, opts service.BatchImageTransitionOptions) error {
 	var current string
-	if err := sqlq.QueryRowContext(ctx, `SELECT status FROM batch_image_jobs WHERE batch_id = $1 FOR UPDATE`, batchID).Scan(&current); err != nil {
+	var teamID *int64
+	if err := sqlq.QueryRowContext(ctx, `SELECT status,team_id FROM batch_image_jobs WHERE batch_id = $1 FOR UPDATE`, batchID).Scan(&current, &teamID); err != nil {
 		return translatePersistenceError(err, service.ErrBatchImageJobNotFound, nil)
 	}
 	if !service.CanTransitionBatchImageJob(current, toStatus) {
@@ -389,6 +401,11 @@ WHERE batch_id = $1`, batchID, toStatus, now, opts.ErrorCode, opts.ErrorMessage)
 		return err
 	}
 
+	if teamID != nil && (toStatus == service.BatchImageJobStatusFailed || toStatus == service.BatchImageJobStatusCancelled) {
+		if err := finishTeamBatch(ctx, sqlq, batchID, nil); err != nil {
+			return err
+		}
+	}
 	if opts.EventType != "" {
 		return appendBatchImageEventWithSQL(ctx, sqlq, batchID, opts.EventType, opts.EventPayload)
 	}
@@ -615,7 +632,7 @@ func (r *batchImageRepository) ListStaleUnsubmittedBatchImageJobs(ctx context.Co
 	rows, err := r.sql.QueryContext(ctx, batchImageJobSelectSQL+`
  WHERE status IN ('created', 'uploading')
    AND provider_job_name IS NULL
-   AND COALESCE(hold_amount, estimated_cost, 0) > 0
+   AND (COALESCE(hold_amount, estimated_cost, 0) > 0 OR team_id IS NOT NULL)
    AND updated_at <= $1
  ORDER BY updated_at ASC, id ASC
  LIMIT $2`, cutoff, limit)
@@ -754,7 +771,7 @@ INSERT INTO batch_image_jobs (
     batch_discount_multiplier, hold_multiplier, billable_unit_price, hold_unit_price,
     pricing_snapshot_version,
     currency, hold_id,
-    idempotency_key, request_hash, manifest_hash, retry_count, session_id, output_expires_at
+    idempotency_key, request_hash, manifest_hash, retry_count, session_id, output_expires_at, team_id, group_id
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9,
     $10, $11, $12, $13, $14,
@@ -764,7 +781,7 @@ INSERT INTO batch_image_jobs (
     $25, $26, $27, $28,
     $29,
     $30, $31,
-    $32, $33, $34, $35, $36, $37
+    $32, $33, $34, $35, $36, $37, $38, $39
 )
 RETURNING `+batchImageJobColumns,
 		params.BatchID, params.UserID, params.APIKeyID, params.AccountID, params.Provider, params.Model, params.TaskName, params.ParentBatchID, params.Status,
@@ -775,7 +792,7 @@ RETURNING `+batchImageJobColumns,
 		params.BatchDiscountMultiplier, params.HoldMultiplier, params.BillableUnitPrice, params.HoldUnitPrice,
 		params.PricingSnapshotVersion,
 		params.Currency, params.HoldID,
-		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt,
+		params.IdempotencyKey, params.RequestHash, params.ManifestHash, params.RetryCount, params.SessionID, params.OutputExpiresAt, params.TeamID, params.GroupID,
 	))
 }
 
@@ -831,7 +848,7 @@ currency, hold_id,
 idempotency_key, request_hash, manifest_hash,
 retry_count, version, session_id, output_expires_at, input_deleted_at, output_deleted_at, downloaded_at, user_deleted_at,
 last_error_code, last_error_message,
-created_at, updated_at, submitted_at, started_at, finished_at, settled_at`
+created_at, updated_at, submitted_at, started_at, finished_at, settled_at, team_id, group_id`
 
 const batchImageJobSelectSQL = `SELECT ` + batchImageJobColumns + ` FROM batch_image_jobs`
 
@@ -859,7 +876,7 @@ func scanBatchImageJob(row rowScanner) (*service.BatchImageJob, error) {
 		&idempotencyKey, &requestHash, &manifestHash,
 		&job.RetryCount, &job.Version, &sessionID, &outputExpiresAt, &inputDeletedAt, &outputDeletedAt, &downloadedAt, &userDeletedAt,
 		&lastErrorCode, &lastErrorMessage,
-		&job.CreatedAt, &job.UpdatedAt, &submittedAt, &startedAt, &finishedAt, &settledAt,
+		&job.CreatedAt, &job.UpdatedAt, &submittedAt, &startedAt, &finishedAt, &settledAt, &job.TeamID, &job.GroupID,
 	)
 	if err != nil {
 		return nil, err

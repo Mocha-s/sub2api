@@ -165,7 +165,12 @@ func exclusiveMediaGateway(h *handler.GatewayHandler, videos *handler.VideoTaskH
 				return
 			}
 		}
-		if catalog.SalesGroup.IsSubscriptionType() {
+		if key.TeamID != nil {
+			if !service.TeamGatewayGroupAllowed(catalog.SalesGroup) || !service.TeamGatewayGroupAllowed(offer.SourceGroup) {
+				deny()
+				return
+			}
+		} else if catalog.SalesGroup.IsSubscriptionType() {
 			if subscriptions == nil || !installCompositeTargetSubscription(c, service.ExclusiveSalesKey(key, catalog.SalesGroup), subscriptions) {
 				if !c.IsAborted() {
 					deny()

@@ -323,6 +323,9 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 		routingGroupID, routingChannelID = &groupID, &offer.SourceChannelID
 		salesGroupID = offer.SalesGroup.ID
 	}
+	if params.APIKey.TeamID != nil && (quote == nil || s.settlement == nil) {
+		return nil, ErrVideoTaskTeamSettlementRequired
+	}
 	var reserveCommand *VideoTaskSettlementReserveCommand
 	if quote != nil {
 		if s.settlement == nil {
@@ -388,6 +391,8 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 				code = "VIDEO_TASK_INSUFFICIENT_BALANCE"
 			case errors.Is(err, ErrVideoTaskSubscriptionIneligible):
 				code = "VIDEO_TASK_SUBSCRIPTION_INELIGIBLE"
+			case params.APIKey.TeamID != nil && videoTaskTeamAdmissionRejected(err):
+				code = "VIDEO_TASK_TEAM_ADMISSION_REJECTED"
 			case offer != nil && errors.Is(err, ErrVideoTaskSettlementRelationInvalid):
 				code = "VIDEO_TASK_ROUTING_INVALID"
 				err = errors.Join(ErrExclusiveMediaUnavailable, err)
@@ -1270,6 +1275,7 @@ func (s *VideoTaskService) videoTaskReplayResult(ctx context.Context, existing *
 		if s.settlement == nil {
 			return nil, ErrVideoTaskSettlementRetriable
 		}
+		ctx = context.WithValue(ctx, videoTaskReplayKeyContextKey{}, params.APIKey)
 		if _, err := s.settlement.Reconcile(ctx, existing); err != nil {
 			if errors.Is(err, ErrVideoTaskAdmissionRecovered) {
 				return s.resumePristineVideoTask(ctx, existing, params)
@@ -1284,12 +1290,23 @@ func (s *VideoTaskService) videoTaskReplayResult(ctx context.Context, existing *
 	return &VideoTaskCreateResult{Task: existing, ResponseBody: responseBody, Header: http.Header{}}, nil
 }
 
+func videoTaskTeamAdmissionRejected(err error) bool {
+	for _, rejected := range []error{ErrTeamForbidden, ErrTeamsDisabled, ErrTeamNotFound, ErrTeamDisabled, ErrTeamNotMember,
+		ErrTeamInsufficientBalance, ErrTeamBudgetExceeded, ErrTeamMemberQuotaExceeded, ErrAPIKeyQuotaExhausted,
+		ErrAPIKeyRateLimit5hExceeded, ErrAPIKeyRateLimit1dExceeded, ErrAPIKeyRateLimit7dExceeded, ErrVideoTaskSettlementRelationInvalid} {
+		if errors.Is(err, rejected) {
+			return true
+		}
+	}
+	return false
+}
+
 func videoTaskIsInterruptedAdmissionOrphan(task *VideoTask) bool {
 	if task == nil || task.Status != VideoTaskStatusFailed || strings.TrimSpace(task.ProviderTaskID) != "" || task.SubmittedAt != nil {
 		return false
 	}
 	switch videoTaskMetadataString(task.Metadata, "reconciliation_error_code") {
-	case VideoTaskAdmissionInterruptedCode, "VIDEO_TASK_INSUFFICIENT_BALANCE", "VIDEO_TASK_SUBSCRIPTION_INELIGIBLE", "VIDEO_TASK_ROUTING_INVALID":
+	case VideoTaskAdmissionInterruptedCode, "VIDEO_TASK_INSUFFICIENT_BALANCE", "VIDEO_TASK_SUBSCRIPTION_INELIGIBLE", "VIDEO_TASK_ROUTING_INVALID", "VIDEO_TASK_TEAM_ADMISSION_REJECTED":
 	default:
 		return false
 	}

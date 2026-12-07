@@ -40,6 +40,7 @@
 </template>
 
 <script setup lang="ts">
+import { internalRedirectPath } from '@/utils/url'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import type { OAuthLoginStart } from '@/api/auth'
@@ -61,7 +62,7 @@ const route = useRoute()
 const { t } = useI18n()
 
 function startLogin(): void {
-  const redirectTo = (route.query.redirect as string) || '/dashboard'
+  const redirectTo = internalRedirectPath(route.query.redirect) || '/dashboard'
   storeOAuthAffiliateCode(resolveAffiliateReferralCode(props.affCode, route.query.aff, route.query.aff_code))
   const params: Record<string, string> = { redirect: redirectTo }
   const promoCode = props.promoCode?.trim()

@@ -136,6 +136,9 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		return nil, err
 	}
 	actualCost := float64(job.SuccessCount) * unitPrice
+	if job.TeamID != nil {
+		actualCost = QuantizeUsageBillingAmount(actualCost)
+	}
 	result.ActualCost = actualCost
 	holdAmount := job.EstimatedCost
 	if job.HoldAmount != nil {
@@ -177,7 +180,9 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 	}); err != nil {
 		return nil, err
 	}
-	s.recordUsageLog(ctx, job, actualCost, result.RequestID, now)
+	if job.TeamID == nil {
+		s.recordUsageLog(ctx, job, actualCost, result.RequestID, now)
+	}
 
 	return result, nil
 }
@@ -253,12 +258,17 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 	if s == nil || s.UsageLogRepo == nil || job == nil || job.APIKeyID == nil || job.AccountID == nil {
 		return
 	}
+	writeUsageLogBestEffort(ctx, s.UsageLogRepo, job.SettlementUsageLog(actualCost, requestID, createdAt), "service.batch_image_settlement")
+}
+
+func (job *BatchImageJob) SettlementUsageLog(actualCost float64, requestID string, createdAt time.Time) *UsageLog {
 	billingMode := string(BillingModeImage)
 	accountRateMultiplier := job.AccountRateMultiplier
 	inboundEndpoint := "/v1/images/batches"
 	upstreamEndpoint := "vertex:batchPredictionJobs"
 	imageSize := "1K"
-	usageLog := &UsageLog{
+	return &UsageLog{
+		TeamID: job.TeamID, GroupID: job.GroupID,
 		UserID:                job.UserID,
 		APIKeyID:              *job.APIKeyID,
 		AccountID:             *job.AccountID,
@@ -280,7 +290,6 @@ func (s *BatchImageSettlementService) recordUsageLog(ctx context.Context, job *B
 		SessionID:             job.SessionID,
 		CreatedAt:             createdAt,
 	}
-	writeUsageLogBestEffort(ctx, s.UsageLogRepo, usageLog, "service.batch_image_settlement")
 }
 
 func (s *BatchImageSettlementService) invalidateAuthCache(ctx context.Context, userID int64) {

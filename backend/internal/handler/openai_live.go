@@ -25,6 +25,10 @@ func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
+	if apiKey.TeamID != nil {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Team wallets do not support Live calls")
+		return
+	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "User context not found")
@@ -202,6 +206,10 @@ func (h *OpenAIGatewayHandler) LiveSideband(c *gin.Context) {
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
+		return
+	}
+	if apiKey.TeamID != nil {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Team wallets do not support Live calls")
 		return
 	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)

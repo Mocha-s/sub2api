@@ -252,7 +252,7 @@ func (w *CanvasVideoWorker) Content(ctx context.Context, s CanvasVideoScope, id 
 	if err != nil {
 		return nil, err
 	}
-	if c == nil || c.Scope != s || c.JobID != id || c.ProviderID == "" {
+	if c == nil || !c.Scope.samePayerScope(s) || c.JobID != id || c.ProviderID == "" {
 		return nil, ErrCanvasVideoNotFound
 	}
 	a, err := w.frozenAccount(ctx, c, false)

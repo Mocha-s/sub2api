@@ -1,3 +1,4 @@
+import teams from './teams'
 import overview from './overview'
 import channels from './channels'
 import accounts from './accounts'
@@ -18,4 +19,5 @@ export default {
   ...audit,
   ...promptAudit,
   ...plugins,
+  ...teams,
 }

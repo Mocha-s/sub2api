@@ -172,7 +172,7 @@ func (h *TaskLogHandler) batchImageDownload(c *gin.Context, userID int64) {
 		return
 	}
 	// 别人的任务、已被用户删除的任务一律报「不存在」，不泄露任务是否存在。
-	if job.APIKeyID == nil || (userID > 0 && (job.UserID != userID || job.UserDeletedAt != nil)) {
+	if job.APIKeyID == nil || (userID > 0 && (job.UserID != userID || job.TeamID != nil || job.UserDeletedAt != nil)) {
 		batchImageError(c, service.ErrBatchImageJobNotFound)
 		return
 	}

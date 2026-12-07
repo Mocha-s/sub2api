@@ -5,9 +5,11 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -42,6 +44,59 @@ func canvasQuoteFixture(t *testing.T, subscription bool) *service.CanvasVideoQuo
 	policy := json.RawMessage(`{"families":[{"family":"seedance-2.0","balanced_min_success_rate":90,"economy_max_usd":3,"billing_mode":"per_request","sales_pricing":{"tiers":[{"tier_label":"480p","price_usd":1.25,"reference_price_usd":1.25},{"tier_label":"720p","price_usd":1.25,"reference_price_usd":1.25},{"tier_label":"1080p","price_usd":1.25,"reference_price_usd":1.25}]}}]}`)
 	exec(`UPDATE channels SET source_group_id=$2,features_config=jsonb_build_object('canvas_video',$3::jsonb) WHERE id=$1`, saleID, src.ID, []byte(policy))
 	return &service.CanvasVideoQuote{ID: "cq_" + uuid.NewString(), Scope: service.CanvasVideoScope{UserID: f.userID, APIKeyID: f.apiKeyID, SalesGroupID: f.groupID, ChannelID: saleID}, SourceGroupID: src.ID, SourceChannelID: srcID, Family: "seedance-2.0", Policy: policy, Model: "canvas-model", Strategy: "fixed", Fingerprint: "frozen-fingerprint", Price: 1.25, ExpiresAt: time.Now().Add(time.Minute), Candidates: []service.CanvasVideoCandidate{{AccountID: f.accountID, Platform: service.PlatformOpenAI, Adapter: "openai", SourceModel: "source-video", MappedModel: "mapped-video", UpstreamModel: "upstream-video", Payload: json.RawMessage(`{"prompt":"hello"}`), Quote: service.VideoTaskQuote{BillingModel: "source-video", BillingMode: service.BillingModePerRequest, RateMultiplier: 1, AccountRateMultiplier: 1, UnitPriceUSD: .5, GrossCostUSD: .5, ActualCostUSD: .5, AccountCostUSD: .5, AccountBaseCostUSD: .5, AccountUnitPriceUSD: .5, Effective: service.VideoTaskEffectiveParams{VideoCount: 1}}}}}
+}
+
+func TestCanvasVideoTeamFundingAndRefundAfterKeyRevocation(t *testing.T) {
+	ctx := context.Background()
+	q := canvasQuoteFixture(t, false)
+	team, _, err := NewTeamRepository(integrationDB).CreateTeamAtomic(ctx, service.TeamCreateInput{OwnerUserID: q.Scope.UserID, Name: "Canvas team", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2})
+	require.NoError(t, err)
+	q.Scope.TeamID = &team.ID
+	q.Scope.TeamKeyHash = strings.Repeat("c", 64)
+	_, err = integrationDB.Exec(`INSERT INTO settings(key,value) VALUES($1,'true') ON CONFLICT(key) DO UPDATE SET value='true'`, service.SettingKeyTeamsEnabled)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = integrationDB.Exec(`DELETE FROM settings WHERE key=$1`, service.SettingKeyTeamsEnabled)
+	})
+	_, err = integrationDB.Exec(`UPDATE teams SET balance=4 WHERE id=$1`, team.ID)
+	require.NoError(t, err)
+	_, err = integrationDB.Exec(`UPDATE api_keys SET team_id=$1,team_key_hash=$3,team_key_prefix='team_canvas',key='team_canvas_'||id WHERE id=$2`, team.ID, q.Scope.APIKeyID, q.Scope.TeamKeyHash)
+	require.NoError(t, err)
+	billingCache := service.NewBillingCacheService(NewBillingCache(testRedis(t)), nil, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(billingCache.Stop)
+	r := &canvasVideoRepository{db: integrationDB, exposure: billingCache}
+	require.NoError(t, r.SaveQuote(ctx, q))
+	j, err := r.CreateJob(ctx, q.Scope, q.ID, "team-order", q.Fingerprint)
+	require.NoError(t, err)
+	assertUserMoney(t, q.Scope.UserID, 20, 0)
+	balance := func(want, frozen float64) {
+		t.Helper()
+		var b, f float64
+		require.NoError(t, integrationDB.QueryRow(`SELECT balance,frozen_balance FROM teams WHERE id=$1`, team.ID).Scan(&b, &f))
+		require.Equal(t, want, b)
+		require.Equal(t, frozen, f)
+	}
+	balance(2.75, 1.25)
+	_, err = integrationDB.Exec(`UPDATE api_keys SET deleted_at=now() WHERE id=$1`, q.Scope.APIKeyID)
+	require.NoError(t, err)
+	claim, err := r.Claim(ctx, "team-order", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.Equal(t, j.ID, claim.JobID)
+	require.NoError(t, r.Advance(ctx, claim, "team-order", service.CanvasVideoOutcome{State: "succeeded", ProviderID: "team-accepted"}))
+	balance(2.75, 0)
+	refund := &service.MediaUsageRefundCommand{RequestID: service.VideoTaskChargeRequestID(j.ID), APIKeyID: q.Scope.APIKeyID, Scope: "video", RequestedUnits: 2, DeliveredUnits: 1}
+	billing := NewUsageBillingRepository(nil, integrationDB)
+	result, err := billing.RefundMediaUsage(ctx, refund)
+	require.NoError(t, err)
+	require.True(t, result.Applied)
+	require.Equal(t, q.Scope.TeamID, result.TeamID)
+	balance(3.375, 0)
+	result, err = billing.RefundMediaUsage(ctx, refund)
+	require.NoError(t, err)
+	require.False(t, result.Applied)
+	balance(3.375, 0)
+	assertUserMoney(t, q.Scope.UserID, 20, 0)
 }
 
 func TestCanvasVideoRetriesCommittedCacheInvalidation(t *testing.T) {

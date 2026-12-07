@@ -27,6 +27,8 @@ type MediaUsageRefundCommand struct {
 type MediaUsageRefundResult struct {
 	Applied           bool
 	UserID            int64
+	TeamID            *int64
+	PayerUserID       *int64
 	APIKeyID          int64
 	GroupID           *int64
 	SubscriptionID    *int64
@@ -42,13 +44,14 @@ type MediaUsageRefundRepository interface {
 
 type MediaUsageRefundWorker struct {
 	repo   MediaUsageRefundRepository
+	cache  *BillingCacheService
 	cancel context.CancelFunc
 	done   chan struct{}
 	mu     sync.Mutex
 }
 
-func NewMediaUsageRefundWorker(repo MediaUsageRefundRepository) *MediaUsageRefundWorker {
-	return &MediaUsageRefundWorker{repo: repo}
+func NewMediaUsageRefundWorker(repo MediaUsageRefundRepository, cache *BillingCacheService) *MediaUsageRefundWorker {
+	return &MediaUsageRefundWorker{repo: repo, cache: cache}
 }
 
 func (w *MediaUsageRefundWorker) Start() {
@@ -105,9 +108,12 @@ func (w *MediaUsageRefundWorker) process(ctx context.Context) {
 		return
 	}
 	for i := range commands {
-		if _, err := w.repo.RefundMediaUsage(ctx, &commands[i]); err != nil {
+		result, err := w.repo.RefundMediaUsage(ctx, &commands[i])
+		if err != nil {
 			slog.Error("media_refund_reconcile_failed", "request_id", commands[i].RequestID, "api_key_id", commands[i].APIKeyID, "scope", commands[i].Scope, "error", err)
+			continue
 		}
+		invalidateMediaRefundCaches(ctx, w.cache, result)
 	}
 }
 
@@ -115,8 +121,14 @@ func invalidateMediaRefundCaches(ctx context.Context, cache *BillingCacheService
 	if cache == nil || result == nil || !result.Applied {
 		return
 	}
-	if result.UserID > 0 {
-		_ = cache.InvalidateUserBalance(ctx, result.UserID)
+	payerID := int64(0)
+	if result.TeamID == nil {
+		payerID = result.UserID
+	} else if result.PayerUserID != nil {
+		payerID = *result.PayerUserID
+	}
+	if payerID > 0 {
+		_ = cache.InvalidateUserBalance(ctx, payerID)
 	}
 	if result.SubscriptionID != nil && result.GroupID != nil {
 		_ = cache.InvalidateSubscription(ctx, result.UserID, *result.GroupID)
