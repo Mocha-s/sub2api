@@ -516,7 +516,8 @@ func TestBindAccountsToGroupWaitingBehindGuardedDeleteCannotCommit(t *testing.T)
 // --- List / ListWithFilters ---
 
 func (s *GroupRepoSuite) TestList() {
-	baseGroups, basePage, err := s.repo.List(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10})
+	params := pagination.PaginationParams{Page: 1, PageSize: 2, SortBy: "id", SortOrder: "desc"}
+	_, basePage, err := s.repo.List(s.ctx, params)
 	s.Require().NoError(err, "List base")
 
 	s.Require().NoError(s.repo.Create(s.ctx, &service.Group{
@@ -536,21 +537,17 @@ func (s *GroupRepoSuite) TestList() {
 		SubscriptionType: service.SubscriptionTypeStandard,
 	}))
 
-	groups, page, err := s.repo.List(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10})
+	groups, page, err := s.repo.List(s.ctx, params)
 	s.Require().NoError(err, "List")
-	s.Require().Len(groups, len(baseGroups)+2)
+	s.Require().Len(groups, 2)
+	s.Require().Equal("g2", groups[0].Name)
+	s.Require().Equal("g1", groups[1].Name)
 	s.Require().Equal(basePage.Total+2, page.Total)
 }
 
 func (s *GroupRepoSuite) TestListWithFilters_Platform() {
-	baseGroups, _, err := s.repo.ListWithFilters(
-		s.ctx,
-		pagination.PaginationParams{Page: 1, PageSize: 10},
-		service.PlatformOpenAI,
-		"",
-		"",
-		nil,
-	)
+	params := pagination.PaginationParams{Page: 1, PageSize: 1, SortBy: "id", SortOrder: "desc"}
+	_, basePage, err := s.repo.ListWithFilters(s.ctx, params, service.PlatformOpenAI, "", "", nil)
 	s.Require().NoError(err, "ListWithFilters base")
 
 	s.Require().NoError(s.repo.Create(s.ctx, &service.Group{
@@ -570,13 +567,12 @@ func (s *GroupRepoSuite) TestListWithFilters_Platform() {
 		SubscriptionType: service.SubscriptionTypeStandard,
 	}))
 
-	groups, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, service.PlatformOpenAI, "", "", nil)
+	groups, page, err := s.repo.ListWithFilters(s.ctx, params, service.PlatformOpenAI, "", "", nil)
 	s.Require().NoError(err)
-	s.Require().Len(groups, len(baseGroups)+1)
-	// Verify all groups are OpenAI platform
-	for _, g := range groups {
-		s.Require().Equal(service.PlatformOpenAI, g.Platform)
-	}
+	s.Require().Equal(basePage.Total+1, page.Total)
+	s.Require().Len(groups, 1)
+	s.Require().Equal("g2", groups[0].Name)
+	s.Require().Equal(service.PlatformOpenAI, groups[0].Platform)
 }
 
 func (s *GroupRepoSuite) TestListWithFilters_Status() {
@@ -604,8 +600,9 @@ func (s *GroupRepoSuite) TestListWithFilters_Status() {
 }
 
 func (s *GroupRepoSuite) TestListWithFilters_IsExclusive() {
+	prefix := s.T().Name() + "-"
 	s.Require().NoError(s.repo.Create(s.ctx, &service.Group{
-		Name:             "g1",
+		Name:             prefix + "shared",
 		Platform:         service.PlatformAnthropic,
 		RateMultiplier:   1.0,
 		IsExclusive:      false,
@@ -613,7 +610,7 @@ func (s *GroupRepoSuite) TestListWithFilters_IsExclusive() {
 		SubscriptionType: service.SubscriptionTypeStandard,
 	}))
 	s.Require().NoError(s.repo.Create(s.ctx, &service.Group{
-		Name:             "g2",
+		Name:             prefix + "exclusive",
 		Platform:         service.PlatformAnthropic,
 		RateMultiplier:   1.0,
 		IsExclusive:      true,
@@ -622,7 +619,7 @@ func (s *GroupRepoSuite) TestListWithFilters_IsExclusive() {
 	}))
 
 	isExclusive := true
-	groups, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", "", &isExclusive)
+	groups, _, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "", "", prefix, &isExclusive)
 	s.Require().NoError(err)
 	s.Require().Len(groups, 1)
 	s.Require().True(groups[0].IsExclusive)
@@ -809,8 +806,9 @@ func (s *GroupRepoSuite) TestUpdateSortOrders_MissingGroupNoPartialUpdate() {
 }
 
 func (s *GroupRepoSuite) TestListWithFilters_AccountCount() {
+	prefix := s.T().Name() + "-"
 	g1 := &service.Group{
-		Name:             "g1",
+		Name:             prefix + "shared",
 		Platform:         service.PlatformAnthropic,
 		RateMultiplier:   1.0,
 		IsExclusive:      false,
@@ -818,7 +816,7 @@ func (s *GroupRepoSuite) TestListWithFilters_AccountCount() {
 		SubscriptionType: service.SubscriptionTypeStandard,
 	}
 	g2 := &service.Group{
-		Name:             "g2",
+		Name:             prefix + "exclusive",
 		Platform:         service.PlatformAnthropic,
 		RateMultiplier:   1.0,
 		IsExclusive:      true,
@@ -842,7 +840,7 @@ func (s *GroupRepoSuite) TestListWithFilters_AccountCount() {
 	s.Require().NoError(err)
 
 	isExclusive := true
-	groups, page, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, service.PlatformAnthropic, service.StatusActive, "", &isExclusive)
+	groups, page, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, service.PlatformAnthropic, service.StatusActive, prefix, &isExclusive)
 	s.Require().NoError(err, "ListWithFilters")
 	s.Require().Equal(int64(1), page.Total)
 	s.Require().Len(groups, 1)
@@ -904,6 +902,8 @@ func (s *GroupRepoSuite) TestListBindableWithFiltersAppliesFilterBeforePaginatio
 }
 
 func (s *GroupRepoSuite) TestListActiveByPlatform() {
+	before, err := s.repo.ListActiveByPlatform(s.ctx, service.PlatformAnthropic)
+	s.Require().NoError(err)
 	s.Require().NoError(s.repo.Create(s.ctx, &service.Group{
 		Name:             "g1",
 		Platform:         service.PlatformAnthropic,
@@ -931,14 +931,13 @@ func (s *GroupRepoSuite) TestListActiveByPlatform() {
 
 	groups, err := s.repo.ListActiveByPlatform(s.ctx, service.PlatformAnthropic)
 	s.Require().NoError(err, "ListActiveByPlatform")
-	// 1 default anthropic group + 1 test active anthropic group = 2 total
-	s.Require().Len(groups, 2)
-	// Verify our test group is in the results
+	s.Require().Len(groups, len(before)+1)
 	var found bool
 	for _, g := range groups {
+		s.Require().Equal(service.PlatformAnthropic, g.Platform)
+		s.Require().Equal(service.StatusActive, g.Status)
 		if g.Name == "g1" {
 			found = true
-			break
 		}
 	}
 	s.Require().True(found, "g1 group should be in results")
