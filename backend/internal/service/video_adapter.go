@@ -137,6 +137,9 @@ func resolveVideoAdapterName(account *Account, task *VideoTask) (string, error) 
 		name = strings.TrimSpace(account.GetCredential(VideoAdapterMetadataKey))
 	}
 	if name == "" {
+		if account != nil && upstreamStatusHost(account.GetCredential("base_url")) == "cangyuansuanli.cn" {
+			return VideoAdapterCangyuanReferenceURLs, nil
+		}
 		return VideoAdapterJimengOpenAIVideos, nil
 	}
 	switch name {

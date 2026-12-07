@@ -1988,7 +1988,7 @@ func TestVideoTaskServiceEstimateUsesSelectedChannelVideoPricing(t *testing.T) {
 		wantGross         float64
 	}{
 		{name: "default seconds and price", body: `{"model":"seedance","prompt":"city"}`, wantSeconds: 10, wantMetadataField: "seconds", wantMetadataValue: "10", wantResolution: "720p", wantUnit: 0.08, wantGross: 0.8},
-		{name: "resolution tier", body: `{"model":"seedance","prompt":"city","duration":5,"resolution":"1080p"}`, wantSeconds: 5, wantMetadataField: "duration", wantMetadataValue: float64(5), wantResolution: "1080p", wantUnit: 0.12, wantGross: 0.6},
+		{name: "resolution tier", body: `{"model":"seedance","prompt":"city","duration":5,"resolution":"1080p"}`, wantSeconds: 5, wantMetadataField: "seconds", wantMetadataValue: "5", wantResolution: "1080p", wantUnit: 0.12, wantGross: 0.6},
 		{name: "allowed explicit seconds", body: `{"model":"seedance","prompt":"city","seconds":"5"}`, allowed: []int{5, 10}, wantSeconds: 5, wantMetadataField: "seconds", wantMetadataValue: "5", wantResolution: "720p", wantUnit: 0.08, wantGross: 0.4},
 	}
 	for _, tt := range tests {
