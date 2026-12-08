@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	gocache "github.com/patrickmn/go-cache"
 )
 
 // PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
@@ -32,6 +34,9 @@ type PlazaModel struct {
 	TimePricing *TimePricingSchedule
 	// Status 上游可用状态；无数据为 nil。
 	Status *UpstreamModelStatus
+	// RateMultiplier 该模型固定的实付倍率，覆盖分组/用户专属倍率；nil 表示按分组口径。
+	// 仅聚合分组命中托管账号的目标分组时给出（见 plazaManagedTargetRate）。
+	RateMultiplier *float64
 }
 
 // PlazaGroup 模型广场中以分组为顶层的条目。
@@ -83,6 +88,10 @@ type ModelPlazaService struct {
 	billingService *BillingService
 	resolver       *ModelPricingResolver
 	statusService  *UpstreamModelStatusService
+
+	compositeRoutes   *CompositeRouteResolver
+	compositeAccounts plazaAccountLister
+	compositeCache    *gocache.Cache
 }
 
 // NewModelPlazaService 创建模型广场服务。
@@ -237,12 +246,8 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	}
 
 	officialMemo := make(map[string]*PlazaOfficialPricing)
-	out := make([]PlazaGroup, 0, len(order))
 	for _, gid := range order {
 		pg := byGroup[gid]
-		if len(pg.Models) == 0 {
-			continue
-		}
 		sort.SliceStable(pg.Models, func(i, j int) bool {
 			if pg.Models[i].Name != pg.Models[j].Name {
 				return pg.Models[i].Name < pg.Models[j].Name
@@ -263,6 +268,18 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 				m.OfficialPricing = s.lookupOfficialPricing(ctx, m.Name, officialMemo)
 			}
 			m.Status = s.statusService.StatusFor(gid, m.Platform, m.Name)
+		}
+	}
+
+	// 聚合分组要用目标分组已合成好的展示价，所以在所有分组填充完后再展开。
+	out := make([]PlazaGroup, 0, len(order))
+	for _, gid := range order {
+		pg := byGroup[gid]
+		if models, ok := s.compositePlazaModels(ctx, groupEnt[gid], byGroup); ok {
+			pg.Models = models
+		}
+		if len(pg.Models) == 0 {
+			continue
 		}
 		out = append(out, *pg)
 	}
