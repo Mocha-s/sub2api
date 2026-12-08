@@ -75,6 +75,8 @@ export interface PlazaModel {
   /** 仅配置了分时倍率的模型返回。 */
   time_pricing?: PlazaTimePricing
   status?: PlazaModelStatus
+  /** 该模型固定实付倍率(聚合分组托管账号),覆盖分组/专属倍率,不覆盖生图/视频独立倍率。 */
+  rate_multiplier?: number
   recommended?: boolean
   best_value?: boolean
 }

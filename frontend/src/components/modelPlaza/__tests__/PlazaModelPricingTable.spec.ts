@@ -577,6 +577,29 @@ describe('PlazaModelPricingTable', () => {
     expect(wrapper.text()).toContain('Anthropic')
     expect(wrapper.text()).toContain('OpenAI')
   })
+
+  it('模型自带倍率(聚合分组托管账号)覆盖分组/专属倍率,其余模型仍按专属倍率', () => {
+    const managed = tokenModel({ name: 'managed', rate_multiplier: 0.3 })
+    const plain = tokenModel({ name: 'plain' })
+    const wrapper = mountTable([managed, plain], 1, 0.8)
+    const rows = wrapper.findAll('tbody tr')
+    // managed:3 × 0.3 = 0.9,倍率列只显示 0.3x,不划线
+    expect(rows[0].text()).toContain('$0.90')
+    expect(rows[0].find('.line-through').exists()).toBe(false)
+    expect(rows[0].findAll('td').at(-1)!.text()).toBe('0.3x')
+    // plain:按专属倍率 3 × 0.8 = 2.4,划线原倍率
+    expect(rows[1].text()).toContain('$2.40')
+    expect(rows[1].find('.line-through').text()).toBe('1x')
+  })
+
+  it('模型自带倍率不覆盖生图独立倍率', () => {
+    const model = tokenModel({ name: 'img', rate_multiplier: 0.3, official_pricing: null })
+    model.pricing!.billing_mode = 'image'
+    model.pricing!.per_request_price = 0.02
+    const wrapper = mountTable([model], 0.1, null, { imageRateIndependent: true, imageRateMultiplier: 1 })
+    expect(wrapper.findAll('tbody tr td').at(-1)!.text()).toBe('1x')
+    expect(wrapper.text()).toContain('$0.02')
+  })
 })
 
 describe('PlazaModelPricingTable 长上下文阶梯', () => {

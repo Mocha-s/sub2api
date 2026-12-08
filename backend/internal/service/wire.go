@@ -24,6 +24,23 @@ func ProvideCompositeRouteResolver(routeRepo CompositeModelRouteRepository, targ
 	return resolver
 }
 
+// ProvideModelPlazaService 注入聚合分组展开能力；compositeResolver 与网关共用同一实例，
+// 以继承网关设置的账号模型归属解析，保证广场归属与真实路由一致。
+func ProvideModelPlazaService(
+	channelRepo ChannelRepository,
+	groupRepo GroupRepository,
+	pricingService *PricingService,
+	billingService *BillingService,
+	resolver *ModelPricingResolver,
+	statusService *UpstreamModelStatusService,
+	compositeResolver *CompositeRouteResolver,
+	accountRepo AccountRepository,
+) *ModelPlazaService {
+	svc := NewModelPlazaService(channelRepo, groupRepo, pricingService, billingService, resolver, statusService)
+	svc.SetCompositeSupport(compositeResolver, accountRepo)
+	return svc
+}
+
 func ProvideGrokOAuthService(proxyRepo ProxyRepository, oauthClient GrokOAuthClient, cfg *config.Config, redisClient *redis.Client) *GrokOAuthService {
 	svc := NewGrokOAuthService(proxyRepo, oauthClient, cfg)
 	// wire.go is depguard-exempt for redis; construct the Redis session store here.
@@ -1027,7 +1044,7 @@ var ProviderSet = wire.NewSet(
 	ProvideChannelService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),
 	NewModelPricingResolver,
-	NewModelPlazaService,
+	ProvideModelPlazaService,
 	NewContentModerationService,
 	NewAffiliateService,
 	ProvidePaymentConfigService,

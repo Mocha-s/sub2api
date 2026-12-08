@@ -107,6 +107,9 @@ func plazaComparablePrices(g *modelPlazaGroup, m *modelPlazaModel) (string, []fl
 	if g.UserRateMultiplier != nil {
 		rate = *g.UserRateMultiplier
 	}
+	if m.RateMultiplier != nil {
+		rate = *m.RateMultiplier
+	}
 	switch mode {
 	case service.BillingModeVideo, service.BillingModeVideoReference:
 		if g.VideoRateIndependent {

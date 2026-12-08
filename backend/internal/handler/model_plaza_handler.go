@@ -77,9 +77,12 @@ type modelPlazaModel struct {
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
 	Status      *modelPlazaModelStatus `json:"status,omitempty"`
-	Recommended bool                   `json:"recommended,omitempty"`
-	BestValue   bool                   `json:"best_value,omitempty"`
-	rankRate    float64                // 原始成功率，未知为 -1；不改变公开状态字段的精度。
+	// RateMultiplier 该模型固定的实付倍率（聚合分组命中托管账号的目标分组），
+	// 覆盖分组/用户专属倍率，但不覆盖生图/视频独立倍率；省略表示按分组口径。
+	RateMultiplier *float64 `json:"rate_multiplier,omitempty"`
+	Recommended    bool     `json:"recommended,omitempty"`
+	BestValue      bool     `json:"best_value,omitempty"`
+	rankRate       float64  // 原始成功率，未知为 -1；不改变公开状态字段的精度。
 }
 
 // modelPlazaModelStatus 上游可用状态；不含上游身份。成功率为 0–100 的整数。
@@ -270,6 +273,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 			LongContextBasis: string(m.LongContextBasis),
 			TimePricing:      toModelPlazaTimePricing(m.TimePricing),
 			Status:           toModelPlazaModelStatus(m.Status),
+			RateMultiplier:   m.RateMultiplier,
 		})
 	}
 	dto := modelPlazaGroup{
