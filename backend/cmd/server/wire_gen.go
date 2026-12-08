@@ -270,7 +270,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	videoTaskSettlementRepository := repository.ProvideVideoTaskSettlementRepository(db, billingCacheService)
 	videoTaskSettlementService := service.NewVideoTaskSettlementService(videoTaskSettlementRepository, videoTaskRepository, usageLogRepository, billingCacheService, apiKeyAuthCacheInvalidator, dashboardAggregationService, dashboardStatsCache)
 	videoTaskService := service.NewVideoTaskService(videoTaskRepository, accountRepository, openAIGatewayService, videoTaskSettlementService, imageStorageSettingService)
-	upstreamModelStatusService, err := service.ProvideUpstreamModelStatusService(configConfig, channelService, accountRepository, compositeGroupTargetRepository, compositeModelRouteRepository)
+	localRouteStatusReader := repository.NewLocalRouteStatusRepository(db)
+	upstreamModelStatusService, err := service.ProvideUpstreamModelStatusService(configConfig, channelService, accountRepository, compositeGroupTargetRepository, compositeModelRouteRepository, localRouteStatusReader)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +315,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	coordinator := securityaudit.NewCoordinator(legacyEngine, promptService)
 	geminiCachedContentRepository := repository.NewGeminiCachedContentRepository(db)
 	geminiCachedContentService := service.ProvideGeminiCachedContentService(geminiCachedContentRepository, geminiMessagesCompatService, configConfig)
-	gatewayHandler := handler.ProvideGatewayHandler(imageTaskLogService, gatewayService, openAIGatewayService, geminiMessagesCompatService, antigravityGatewayService, userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool, errorPassthroughService, contentModerationService, userMessageQueueService, configConfig, settingService, coordinator, geminiCachedContentService)
+	gatewayHandler := handler.ProvideGatewayHandler(imageTaskLogService, gatewayService, openAIGatewayService, geminiMessagesCompatService, antigravityGatewayService, userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool, errorPassthroughService, contentModerationService, userMessageQueueService, configConfig, settingService, coordinator, geminiCachedContentService, opsService)
 	openAIGatewayHandler := handler.ProvideOpenAIGatewayHandler(imageTaskLogService, openAIGatewayService, pluginManager, concurrencyService, billingCacheService, apiKeyService, usageRecordWorkerPool, errorPassthroughService, contentModerationService, opsService, grokQuotaService, configConfig, coordinator, compositeRouteResolver)
 	canvasVideoRepository := repository.ProvideCanvasVideoRepository(db, videoTaskSettlementService, configConfig, billingCacheService)
 	canvasVideoService := service.NewCanvasVideoService(canvasVideoRepository, canvasVideoPolicyService)
@@ -374,7 +375,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	proxyExpiryService := service.ProvideProxyExpiryService(proxyRepository)
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository, settingRepository, notificationEmailService, leaderLockCache, db)
 	batchImageWorkerRuntime := service.ProvideBatchImageWorkerRuntime(batchImageRepository, accountRepository, batchImageQueue, usageBillingRepository, usageLogRepository, batchImageModelPricingResolver, apiKeyAuthCacheInvalidator, configConfig)
-	videoTaskPoller := service.ProvideVideoTaskPoller(videoTaskRepository, accountRepository, openAIGatewayService, videoTaskSettlementService)
+	videoTaskPoller := service.ProvideVideoTaskPoller(videoTaskRepository, accountRepository, openAIGatewayService, videoTaskSettlementService, opsService)
 	videoTaskSettlementReconciler := service.ProvideVideoTaskSettlementReconciler(videoTaskSettlementRepository, videoTaskSettlementService)
 	mediaUsageRefundWorker := service.ProvideMediaUsageRefundWorker(usageBillingRepository, billingCacheService)
 	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, configConfig)

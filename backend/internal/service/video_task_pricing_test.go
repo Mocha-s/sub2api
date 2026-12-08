@@ -738,3 +738,42 @@ func TestApplyEffectiveVideoDuration(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"model":"seedance","seconds":"15","prompt":"city"}`, string(got))
 }
+
+func TestHasReferenceVideosRecognizesAdapterFields(t *testing.T) {
+	for _, body := range []string{
+		`{"referenceVideos":["v.mp4"]}`,
+		`{"videos":["https://x/ref.mp4"]}`,
+		`{"videos":[{"url":"https://x/ref.mp4"}]}`,
+		`{"reference_videos":["https://x/ref.mp4"]}`,
+		`{"video_url":"https://x/ref.mp4"}`,
+		`{"input_video":"https://x/ref.mp4"}`,
+		`{"video":"https://x/ref.mp4"}`,
+		`{"content":[{"type":"text","text":"p"},{"type":"video_url","video_url":{"url":"https://x/ref.mp4"},"role":"reference_video"}]}`,
+		`{"content":[{"type":"file","role":"reference_video","url":"https://x/ref.mp4"}]}`,
+	} {
+		payload, err := decodeVideoPricingPayload([]byte(body))
+		require.NoError(t, err)
+		require.True(t, hasReferenceVideos(payload), body)
+	}
+	for _, body := range []string{
+		`{}`, `{"referenceVideos":"v.mp4"}`, `{"referenceVideos":[]}`, `{"videos":[]}`, `{"videos":[""]}`,
+		`{"video_url":"  "}`, `{"video":true}`, `{"videos":{}}`,
+		`{"images":["https://x/a.png"]}`,
+		`{"content":[{"type":"image_url","image_url":{"url":"https://x/a.png"},"role":"first_frame"}]}`,
+	} {
+		payload, err := decodeVideoPricingPayload([]byte(body))
+		require.NoError(t, err)
+		require.False(t, hasReferenceVideos(payload), body)
+	}
+
+	// 统一协议 videos 字段必须按参考视频计价，且不加 video_extra_seconds。
+	pricing := &ChannelModelPricing{
+		BillingMode: BillingModeVideoReference, VideoDefaultSeconds: testPtrInt(5), VideoAllowedSeconds: []int{5},
+		VideoExtraSeconds: 2, VideoPricePerSecond: testPtrFloat64(0.2), VideoReferencePricePerSecond: testPtrFloat64(0.6),
+	}
+	quote, err := ResolveVideoTaskQuote([]byte(`{"seconds":5,"videos":["https://x/ref.mp4"]}`), "video", pricing, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, 5, quote.Effective.Seconds)
+	require.Equal(t, 0.6, quote.UnitPriceUSD)
+	require.InDelta(t, 3.0, quote.GrossCostUSD, 1e-9)
+}

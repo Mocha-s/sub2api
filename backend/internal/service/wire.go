@@ -76,8 +76,11 @@ func ProvideEmailQueueService(emailService *EmailService) *EmailQueueService {
 	return NewEmailQueueService(emailService, 3)
 }
 
-func ProvideVideoTaskPoller(repo VideoTaskRepository, accountRepo AccountRepository, openai *OpenAIGatewayService, settlement *VideoTaskSettlementService) *VideoTaskPoller {
+func ProvideVideoTaskPoller(repo VideoTaskRepository, accountRepo AccountRepository, openai *OpenAIGatewayService, settlement *VideoTaskSettlementService, ops *OpsService) *VideoTaskPoller {
 	poller := NewVideoTaskPoller(repo, accountRepo, NewAccountVideoTaskProvider(openai, nil), settlement)
+	if ops != nil {
+		poller.ops = ops
+	}
 	poller.Start()
 	return poller
 }

@@ -455,14 +455,17 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				return
 			}
 			if result != nil && result.RequestedImageCount > result.DeliveredImageCount {
-				if _, refundErr := h.gatewayService.RefundMediaUsage(ctx, &service.MediaUsageRefundCommand{
-					RequestID: service.ResolveUsageBillingRequestID(ctx, result.RequestID),
+				requestID := service.ResolveUsageBillingRequestID(ctx, result.RequestID)
+				refund, refundErr := h.gatewayService.RefundMediaUsage(ctx, &service.MediaUsageRefundCommand{
+					RequestID: requestID,
 					APIKeyID:  apiKey.ID, Scope: "image",
 					RequestedUnits: result.RequestedImageCount, DeliveredUnits: result.DeliveredImageCount,
 					Reason: "image output missing after successful upstream response",
-				}); refundErr != nil {
+				})
+				if refundErr != nil {
 					logger.L().With(zap.String("component", "handler.openai_gateway.images"), zap.Int64("api_key_id", apiKey.ID), zap.String("model", clientRequestModel)).Error("openai.images.auto_refund_failed", zap.Error(refundErr))
 				}
+				recordImageOutputMissing(h.opsService, requestID, apiKey, account, clientRequestModel, result.UpstreamModel, result.RequestedImageCount, result.DeliveredImageCount, refund, refundErr)
 			}
 		})
 

@@ -117,6 +117,10 @@ type VideoTaskCreateEnvelope struct {
 	RawBody     []byte
 }
 
+var videoMIMEByExtension = map[string]string{
+	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo",
+}
+
 func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, string, error) {
 	mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(contentType))
 	if err != nil || !strings.EqualFold(mediaType, "multipart/form-data") {
@@ -129,6 +133,7 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
 	fields := make(map[string]string)
 	images := make([]string, 0, 4)
+	var videos []string
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -152,11 +157,21 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 		if fileName != "" || strings.HasPrefix(lowerType, "video/") || strings.HasPrefix(lowerType, "image/") {
 			if partType == "" || partType == "application/octet-stream" {
 				partType = mime.TypeByExtension(filepath.Ext(fileName))
+				if partType == "" {
+					// 精简镜像没有 /etc/mime.types，Go 内置表不含常见视频扩展名。
+					partType = videoMIMEByExtension[strings.ToLower(filepath.Ext(fileName))]
+				}
 			}
 			if partType == "" {
 				partType = "application/octet-stream"
 			}
-			images = append(images, "data:"+partType+";base64,"+base64.StdEncoding.EncodeToString(data))
+			uri := "data:" + partType + ";base64," + base64.StdEncoding.EncodeToString(data)
+			// 视频文件是参考视频，放进 videos 才能被上游识别并按参考视频计价。
+			if strings.HasPrefix(strings.ToLower(partType), "video/") {
+				videos = append(videos, uri)
+			} else {
+				images = append(images, uri)
+			}
 			continue
 		}
 		if name != "" {
@@ -189,6 +204,9 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 	}
 	if len(images) > 0 {
 		payload["images"] = images
+	}
+	if len(videos) > 0 {
+		payload["videos"] = videos
 	}
 	normalized, err := json.Marshal(payload)
 	if err != nil {

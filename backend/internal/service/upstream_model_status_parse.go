@@ -17,6 +17,8 @@ const (
 	upstreamStatusMinSamples   = 5
 	upstreamStatusHistoryLimit = 20
 	upstreamStatusDayMinutes   = 24 * 60
+	// 沧元每个模型只回最近 ≤20 条任务；只取 24 小时会让低频模型只剩 1–7 条，7 天内足够新又不会拿几周前的结果冒充现状。
+	upstreamStatusTaskHistoryWindow = 7 * 24 * time.Hour
 )
 
 // UpstreamModelStatus 是三家上游状态接口归一后的单模型记录。SuccessRate 为 0–100。
@@ -315,7 +317,7 @@ func parseCangyuanStatus(monitors, history []byte, now time.Time) (map[string]up
 			return nil, errors.New("沧元：视频历史快照未就绪")
 		}
 		updated := upstreamStatusTime(resp.Data.GeneratedAt, now)
-		cutoff := now.Add(-24 * time.Hour).Unix()
+		cutoff := now.Add(-upstreamStatusTaskHistoryWindow).Unix()
 		for name, m := range resp.Data.Models {
 			key := strings.ToLower(strings.TrimSpace(name))
 			if noEvidence[key] || key == "" {
@@ -349,7 +351,7 @@ func parseCangyuanStatus(monitors, history []byte, now time.Time) (map[string]up
 			}
 			rate := float64(successes) / float64(len(tasks)) * 100
 			if !seen {
-				rec.Level, rec.WindowMinutes = upstreamLevelFromRate(rate), upstreamStatusDayMinutes
+				rec.Level, rec.WindowMinutes = upstreamLevelFromRate(rate), int(upstreamStatusTaskHistoryWindow/time.Minute)
 			}
 			if !seen || updated.Before(rec.UpdatedAt) {
 				rec.UpdatedAt = updated
