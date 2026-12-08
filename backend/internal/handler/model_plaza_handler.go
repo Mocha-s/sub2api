@@ -191,10 +191,17 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
-	if apiKey, ok := middleware.GetAPIKeyFromContext(c); ok && apiKey.TeamID != nil {
-		// 团队 Key 只展示其绑定分组，且按分组默认倍率计费（不套个人专属倍率）。
-		visible = filterPlazaTeamKeyGroups(visible, apiKey.GroupID)
-		userRates = nil
+	if apiKey, ok := middleware.GetAPIKeyFromContext(c); ok {
+		switch {
+		case apiKey.TeamID != nil:
+			// 团队 Key 只展示其绑定分组，且按分组默认倍率计费（不套个人专属倍率）。
+			visible = filterPlazaTeamKeyGroups(visible, apiKey.GroupID)
+			userRates = nil
+		case apiKey.GroupID != nil:
+			// 个人 Key 只在绑定分组计费：只展示该分组（用户专属倍率照常），否则同一模型
+			// 出现在多个分组、价格各异，调用方无从判断按哪个计费。
+			visible = filterPlazaBoundGroup(visible, *apiKey.GroupID)
+		}
 	}
 
 	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
@@ -229,6 +236,17 @@ func filterPlazaVisibleGroups(
 		visible = append(visible, g)
 	}
 	return visible
+}
+
+// filterPlazaBoundGroup 只保留个人 Key 绑定的那一个分组；不可见时返回空，不借用其他分组的价格。
+func filterPlazaBoundGroup(groups []service.PlazaGroup, groupID int64) []service.PlazaGroup {
+	out := groups[:0:0]
+	for _, g := range groups {
+		if g.ID == groupID {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // filterPlazaTeamKeyGroups 只保留团队 Key 当前绑定、且网关可服务（标准钱包分组）的那一个分组。
