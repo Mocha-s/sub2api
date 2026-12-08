@@ -919,7 +919,8 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 	// but they are always client-visible blocked requests that belong in admin + user error
 	// lists.  Without the exemption the entire streaming-path cyber sink would be invisible.
 	if !opsFilterIncludesRecoveredProviderRows(filter, phaseFilter) {
-		clauses = append(clauses, "(COALESCE(e.status_code, 0) >= 400 OR e.error_type = 'cyber_policy')")
+		// 自动退款的媒体失败（客户端收到 200）同样要在错误列表可见。
+		clauses = append(clauses, "(COALESCE(e.status_code, 0) >= 400 OR e.error_type IN ('cyber_policy', 'image_output_missing', 'video_task_failed'))")
 	}
 
 	if filter.StartTime != nil && !filter.StartTime.IsZero() {

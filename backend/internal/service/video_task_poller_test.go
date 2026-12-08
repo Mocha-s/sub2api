@@ -151,7 +151,12 @@ func TestVideoTaskPollerExpiresTaskPastLocalDeadlineWithoutProviderFetch(t *test
 
 	poller := newVideoTaskPoller(repo, &pollerAccountRepositoryFake{accounts: map[int64]*Account{99: {ID: 99}}}, provider, hook)
 	poller.now = func() time.Time { return now }
+	ops := &videoFailureRecorderFake{}
+	poller.ops = ops
 	require.NoError(t, poller.PollOnce(context.Background(), "worker-1", now))
+	require.Len(t, ops.entries, 1)
+	require.Equal(t, "platform", ops.entries[0].ErrorOwner, "本地轮询超时归因本站")
+	require.Equal(t, "gateway_local", ops.entries[0].ErrorSource)
 
 	update, ok := repo.updates["task_expired"]
 	require.True(t, ok)
@@ -319,6 +324,8 @@ func TestVideoTaskPollerReconcilesFailedTaskOnlyAfterLeasedUpdateApplies(t *test
 			repo := &pollerVideoTaskRepositoryFake{claimed: []*VideoTask{{PublicTaskID: "task_1", AccountID: 9, Status: VideoTaskStatusQueued}}, leaseLost: tt.leaseLost}
 			hook := &reconcileHookFake{}
 			poller := newVideoTaskPoller(repo, &pollerAccountRepositoryFake{accounts: map[int64]*Account{9: {ID: 9}}}, &pollerVideoTaskProviderFake{results: map[string]*VideoProviderFetchResult{"task_1": {Status: VideoTaskStatusFailed, ErrorMessage: "failed"}}}, hook)
+			ops := &videoFailureRecorderFake{}
+			poller.ops = ops
 
 			if err := poller.PollOnce(context.Background(), "worker", time.Now()); err != nil {
 				t.Fatalf("PollOnce returned error: %v", err)
@@ -326,8 +333,26 @@ func TestVideoTaskPollerReconcilesFailedTaskOnlyAfterLeasedUpdateApplies(t *test
 			if hook.calls != tt.wantCalls {
 				t.Fatalf("reconcile calls = %d, want %d", hook.calls, tt.wantCalls)
 			}
+			// 失败只在落定生效时记录一次错误日志，丢失租约不重复记录。
+			require.Len(t, ops.entries, tt.wantCalls)
+			if tt.wantCalls > 0 {
+				e := ops.entries[0]
+				require.Equal(t, OpsErrorTypeVideoTaskFailed, e.ErrorType)
+				require.Equal(t, "video:task_1:charge", e.RequestID)
+				require.Equal(t, 200, e.StatusCode)
+				require.Equal(t, "provider", e.ErrorOwner)
+				require.Contains(t, e.ErrorMessage, "failed")
+				require.Equal(t, int64(9), *e.AccountID)
+			}
 		})
 	}
+}
+
+type videoFailureRecorderFake struct{ entries []*OpsInsertErrorLogInput }
+
+func (f *videoFailureRecorderFake) RecordError(_ context.Context, e *OpsInsertErrorLogInput) error {
+	f.entries = append(f.entries, e)
+	return nil
 }
 
 func TestVideoTaskPollerPollOnceSkipsTaskWhoseExpiredLeaseWasReclaimedBeforeItsTurn(t *testing.T) {

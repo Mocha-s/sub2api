@@ -221,3 +221,40 @@ func TestRewriteOpenAIVideoTaskIDAddsCanonicalIDWhenUpstreamOmitsIt(t *testing.T
 		t.Fatalf("rewritten body = %#v", got)
 	}
 }
+
+func TestNormalizeVideoTaskRequestBodyPutsVideoFilesInVideos(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "m"); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct{ name, file, data string }{{"input_reference", "ref.mkv", "VID"}, {"input_reference", "frame.png", "IMG"}} {
+		part, err := writer.CreateFormFile(f.name, f.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte(f.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	contentType := writer.FormDataContentType()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	normalized, _, err := NormalizeVideoTaskRequestBody(body.Bytes(), contentType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(normalized, &payload); err != nil {
+		t.Fatal(err)
+	}
+	videos, _ := payload["videos"].([]any)
+	images, _ := payload["images"].([]any)
+	if len(videos) != 1 || len(images) != 1 || videos[0] != "data:video/x-matroska;base64,VklE" || images[0] != "data:image/png;base64,SU1H" {
+		t.Fatalf("videos=%v images=%v", videos, images)
+	}
+	if !hasReferenceVideos(payload) {
+		t.Fatal("multipart video file must be priced as a reference video")
+	}
+}

@@ -51,15 +51,18 @@ type UpstreamModelStatusService struct {
 	// records 只有后台循环读写；请求只读原子发布后不再修改的 view。
 	records map[string]map[string]upstreamStatusRecord
 	view    atomic.Pointer[upstreamStatusView]
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	// 本站调用统计独立按分钟刷新，在 StatusFor 读取时与上游状态合并。
+	localReader LocalRouteStatusReader
+	localSnap   atomic.Pointer[localRouteSnapshot]
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
 }
 
 func newUpstreamModelStatusService(c config.UpstreamStatusConfig, channels *ChannelService, accounts AccountRepository, targets CompositeGroupTargetRepository) *UpstreamModelStatusService {
 	return &UpstreamModelStatusService{cfg: c, channels: channels, accounts: accounts, targets: targets, records: make(map[string]map[string]upstreamStatusRecord)}
 }
 
-func ProvideUpstreamModelStatusService(cfg *config.Config, channels *ChannelService, accounts AccountRepository, targets CompositeGroupTargetRepository, routes CompositeModelRouteRepository) (*UpstreamModelStatusService, error) {
+func ProvideUpstreamModelStatusService(cfg *config.Config, channels *ChannelService, accounts AccountRepository, targets CompositeGroupTargetRepository, routes CompositeModelRouteRepository, local LocalRouteStatusReader) (*UpstreamModelStatusService, error) {
 	c := cfg.UpstreamStatus
 	if c.Aicost.BaseURL == "" && c.MegaAI.BaseURL == "" && c.Cangyuan.BaseURL == "" {
 		return nil, nil
@@ -74,6 +77,11 @@ func ProvideUpstreamModelStatusService(cfg *config.Config, channels *ChannelServ
 	s.client = &http.Client{Transport: pooled.Transport, Timeout: pooled.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	if local != nil {
+		s.localReader = local
+		s.wg.Add(1)
+		go s.runLocalRouteStatus(ctx)
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -113,29 +121,36 @@ func (s *UpstreamModelStatusService) StatusFor(groupID int64, platform, model st
 		return nil
 	}
 	model = strings.ToLower(strings.TrimSpace(model))
+	now := time.Now()
 	view := s.view.Load()
+	up, renamed := upstreamStatusFor(view, groupID, platform, model, now)
+	loc, at := s.localStat(view, groupID, model, renamed, now)
+	return mergeLocalRouteStatus(up, loc, at)
+}
+
+// upstreamStatusFor 返回上游状态，以及该模型是否为显式改名的聚合路由。
+func upstreamStatusFor(view *upstreamStatusView, groupID int64, platform, model string, now time.Time) (*UpstreamModelStatus, bool) {
 	if view == nil {
-		return nil
+		return nil, false
 	}
 	// 显式改名的聚合路由不沿用目标分组的同名模型，以免把另一条线路的状态显示给用户。
 	for _, r := range view.renamed[groupID] {
 		if (r.MatchType == CompositeRouteMatchExact && strings.EqualFold(r.PublicModel, model)) || (r.MatchType == CompositeRouteMatchPrefix && strings.HasPrefix(model, strings.ToLower(r.PublicModel))) {
-			return nil
+			return nil, true
 		}
 	}
-	now := time.Now()
 	fresh := func(gid int64) *UpstreamModelStatus {
 		return mergeUpstreamStatuses(view.byModel[upstreamStatusKey{gid, platform, model}], now)
 	}
 	if st := fresh(groupID); st != nil {
-		return st
+		return st, false
 	}
 	for _, gid := range view.compositeTargets[groupID] {
 		if st := fresh(gid); st != nil {
-			return st
+			return st, false
 		}
 	}
-	return nil
+	return nil, false
 }
 
 func (s *UpstreamModelStatusService) videoRouteSuccessRate(host, model string) float64 {

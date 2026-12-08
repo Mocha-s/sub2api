@@ -95,7 +95,7 @@ func TestParseMegaStatus(t *testing.T) {
 func TestParseCangyuanStatus(t *testing.T) {
 	now := time.Unix(1795734352, 0)
 	recent := now.Unix() - 3600
-	old := now.Unix() - 48*3600
+	old := now.Unix() - 8*24*3600
 	monitors := []byte(`{"success":true,"data":{"health":[
 	 {"kind":"model","name":"Omni-Fast","health_status":"available","evidence_state":"carried","pace":{"ms":76000}},
 	 {"kind":"model","name":"img","health_status":"degraded","evidence_state":"fresh","pace":{"kind":"generation","statistic":"p50","ms":12500},
@@ -124,6 +124,7 @@ func TestParseCangyuanStatus(t *testing.T) {
 	 "few":{"tasks":` + tasks(4, 0, recent) + `},
 	 "few-monitored":{"tasks":` + tasks(2, 1, recent) + `},
 	 "stale":{"tasks":` + tasks(9, 1, old) + `},
+	 "twodays":{"tasks":` + tasks(5, 0, now.Unix()-48*3600) + `},
 	 "zero":{"tasks":` + tasks(0, 5, recent) + `},
 	 "onlyhist":{"tasks":` + tasks(3, 2, recent) + `}}}}`)
 
@@ -147,14 +148,15 @@ func TestParseCangyuanStatus(t *testing.T) {
 	require.NotContains(t, got, "unk")
 	require.NotContains(t, got, "video", "group 条目忽略")
 	require.NotContains(t, got, "few", "不足 5 单且无 monitors")
-	require.NotContains(t, got, "stale", "超出 24 小时")
+	require.NotContains(t, got, "stale", "超出 7 天")
+	require.Len(t, got["twodays"].History.States, 5, "7 天内的低频任务不应被 24 小时截断")
 	require.Equal(t, UpstreamStatusDegraded, got["onlyhist"].Level, "无 monitors 时按阈值定档: 60%")
 
 	// 无令牌: 只有 history
 	got, err = parseCangyuanStatus(nil, history, now)
 	require.NoError(t, err)
 	require.Equal(t, UpstreamStatusOK, got["omni-fast"].Level)
-	require.Len(t, got, 4)
+	require.Len(t, got, 5)
 	zero := got["zero"]
 	require.Equal(t, 0.0, *zero.SuccessRate)
 	require.Equal(t, &UpstreamStatusHistory{"tasks", []string{"down", "down", "down", "down", "down"}}, zero.History)

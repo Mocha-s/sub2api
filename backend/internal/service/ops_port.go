@@ -61,6 +61,12 @@ type OpsRepository interface {
 	GetLatestDailyBucketDate(ctx context.Context) (time.Time, bool, error)
 }
 
+// 自动退款的媒体失败：客户端收到 200，列表按类型豁免 status>=400 过滤，错误率统计不计入。
+const (
+	OpsErrorTypeImageOutputMissing = "image_output_missing"
+	OpsErrorTypeVideoTaskFailed    = "video_task_failed"
+)
+
 type OpsInsertErrorLogInput struct {
 	RequestID       string
 	ClientRequestID string

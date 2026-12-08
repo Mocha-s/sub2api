@@ -300,14 +300,47 @@ func videoTaskBillingSeconds(pricing *ChannelModelPricing, seconds int, referenc
 	return seconds, nil
 }
 
-// hasReferenceVideos 检测请求体是否携带了 referenceVideos 且不为空。
+// referenceVideoFields 与适配器实际转发的参考视频字段一致：MegaAi 原生、统一协议 videos 及沧元别名。
+var referenceVideoFields = []string{"referenceVideos", "videos", "reference_videos", "video", "video_url", "input_video"}
+
+// hasReferenceVideos 检测请求体是否携带参考视频（任一字段非空，或 content 中有视频片段）。
 func hasReferenceVideos(payload map[string]any) bool {
-	v, ok := payload["referenceVideos"]
-	if !ok {
-		return false
+	for _, key := range referenceVideoFields {
+		v := payload[key]
+		// MegaAi 原生 referenceVideos 只接受数组；其余别名可能是单个 URL 字符串。
+		if _, isString := v.(string); isString && key == "referenceVideos" {
+			continue
+		}
+		if nonEmptyVideoReference(v) {
+			return true
+		}
 	}
-	arr, ok := v.([]any)
-	return ok && len(arr) > 0
+	parts, _ := payload["content"].([]any)
+	for _, part := range parts {
+		m, _ := part.(map[string]any)
+		kind, _ := m["type"].(string)
+		role, _ := m["role"].(string)
+		if strings.Contains(strings.ToLower(kind), "video") || strings.Contains(strings.ToLower(role), "video") {
+			return true
+		}
+	}
+	return false
+}
+
+func nonEmptyVideoReference(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x) != ""
+	case []any:
+		for _, item := range x {
+			if nonEmptyVideoReference(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		return len(x) > 0
+	}
+	return false
 }
 
 func resolvePerRequestVideoTaskQuote(body []byte, billingModel string, pricing *ChannelModelPricing, rateMultiplier, accountRateMultiplier float64) (VideoTaskQuote, error) {

@@ -60,6 +60,7 @@ type GatewayHandler struct {
 	maxAccountSwitchesGemini   int
 	imageLimiter               *imageConcurrencyLimiter
 	imageLogs                  *service.ImageTaskLogService
+	opsService                 *service.OpsService
 	cfg                        *config.Config
 	settingService             *service.SettingService
 }

@@ -78,8 +78,9 @@ func TestBuildOpsErrorLogsWhere_ModelFuzzy(t *testing.T) {
 func TestBuildOpsErrorLogsWhere_CyberPolicyStatusExemption(t *testing.T) {
 	// Default filter (no phase) must include the cyber_policy exemption.
 	where, _ := buildOpsErrorLogsWhere(&service.OpsErrorLogFilter{})
-	if !strings.Contains(where, "e.error_type = 'cyber_policy'") {
-		t.Fatalf("default filter must exempt cyber_policy from status >= 400 guard\nfull: %s", where)
+	// 自动退款的媒体失败（客户端同样收到 200）与 cyber_policy 一并豁免。
+	if !strings.Contains(where, "e.error_type IN ('cyber_policy', 'image_output_missing', 'video_task_failed')") {
+		t.Fatalf("default filter must exempt cyber_policy and refunded media failures from status >= 400 guard\nfull: %s", where)
 	}
 	if !strings.Contains(where, "COALESCE(e.status_code, 0) >= 400") {
 		t.Fatalf("default filter must still include the status >= 400 guard for non-cyber rows\nfull: %s", where)
