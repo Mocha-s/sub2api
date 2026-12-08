@@ -188,6 +188,11 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
+	if apiKey, ok := middleware.GetAPIKeyFromContext(c); ok && apiKey.TeamID != nil {
+		// 团队 Key 只展示其绑定分组，且按分组默认倍率计费（不套个人专属倍率）。
+		visible = filterPlazaTeamKeyGroups(visible, apiKey.GroupID)
+		userRates = nil
+	}
 
 	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
@@ -221,6 +226,17 @@ func filterPlazaVisibleGroups(
 		visible = append(visible, g)
 	}
 	return visible
+}
+
+// filterPlazaTeamKeyGroups 只保留团队 Key 当前绑定、且网关可服务（标准钱包分组）的那一个分组。
+func filterPlazaTeamKeyGroups(groups []service.PlazaGroup, groupID *int64) []service.PlazaGroup {
+	out := groups[:0:0]
+	for _, g := range groups {
+		if groupID != nil && g.ID == *groupID && g.SubscriptionType == service.SubscriptionTypeStandard {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // toLocalizedModelPlazaGroups 转换可见分组，并把名称与描述换成请求首选语言的版本。

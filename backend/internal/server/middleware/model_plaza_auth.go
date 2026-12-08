@@ -37,7 +37,9 @@ func NewModelPlazaOptionalAuth(apiKeyService plazaAPIKeyReader, optionalJWT Opti
 		// key 已在此消费：摘掉 Authorization，避免下游把 sk- 当坏 JWT 严格校验。
 		c.Request.Header.Del("Authorization")
 		if apiKeyService != nil && looksLikeAPIKey(key) {
-			if _, user, err := apiKeyService.ValidateKey(c.Request.Context(), key); err == nil && user != nil {
+			if apiKey, user, err := apiKeyService.ValidateKey(c.Request.Context(), key); err == nil && user != nil {
+				// 记下 Key 本身，handler 据 TeamID 切换团队 Key 的可见性与倍率口径。
+				c.Set(string(ContextKeyAPIKey), apiKey)
 				c.Set(string(ContextKeyUser), AuthSubject{UserID: user.ID, Concurrency: user.Concurrency})
 				c.Set(string(ContextKeyUserRole), user.Role)
 			}
@@ -72,14 +74,15 @@ func isJWTSyntax(token string) bool {
 }
 
 // looksLikeAPIKey 便宜的形态预检，避免把明显不是 key 的字符串打到认证缓存/DB。
-// 字符集与 service.ValidateCustomKey 一致（key = 前缀 + alnum，见 APIKeyService.GenerateKey）。
+// 字符集与 service.ValidateCustomKey 一致（key = 前缀 + alnum，见 APIKeyService.GenerateKey），
+// 另放行团队 Key 前缀 sk-team. 中的点。
 func looksLikeAPIKey(s string) bool {
 	if len(s) < 16 {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
 		switch ch := s[i]; {
-		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '_', ch == '-':
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '_', ch == '-', ch == '.':
 		default:
 			return false
 		}

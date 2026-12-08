@@ -16,9 +16,10 @@ import (
 )
 
 type stubPlazaKeyReader struct {
-	user  *service.User
-	err   error
-	calls []string
+	user   *service.User
+	teamID *int64
+	err    error
+	calls  []string
 }
 
 func (s *stubPlazaKeyReader) ValidateKey(_ context.Context, key string) (*service.APIKey, *service.User, error) {
@@ -26,7 +27,7 @@ func (s *stubPlazaKeyReader) ValidateKey(_ context.Context, key string) (*servic
 	if s.err != nil {
 		return nil, nil, s.err
 	}
-	return &service.APIKey{ID: 1, UserID: s.user.ID}, s.user, nil
+	return &service.APIKey{ID: 1, UserID: s.user.ID, TeamID: s.teamID}, s.user, nil
 }
 
 // newPlazaAuthEnv 组装广场认证链：新中间件 → handler 回写「是否带 AuthSubject」。
@@ -136,4 +137,25 @@ func TestPlazaAuth_NoCredentialIsAnonymous(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"authed":false`)
 	require.Equal(t, 1, *jwtCalls)
 	require.Empty(t, reader.calls)
+}
+
+func TestPlazaAuth_TeamKeyBecomesUserWithTeamScope(t *testing.T) {
+	teamID := int64(3)
+	reader := &stubPlazaKeyReader{user: &service.User{ID: 11, Role: "user"}, teamID: &teamID}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(NewModelPlazaOptionalAuth(reader, OptionalJWTAuthMiddleware(func(c *gin.Context) { c.Next() })))
+	r.GET("/plaza", func(c *gin.Context) {
+		subject, _ := GetAuthSubjectFromContext(c)
+		key, ok := GetAPIKeyFromContext(c)
+		require.True(t, ok)
+		c.JSON(http.StatusOK, gin.H{"user_id": subject.UserID, "team_id": *key.TeamID})
+	})
+	team := "sk-team.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-t"
+
+	w := doPlazaRequest(r, map[string]string{"Authorization": "Bearer " + team})
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.JSONEq(t, `{"user_id":11,"team_id":3}`, w.Body.String())
+	require.Equal(t, []string{team}, reader.calls)
 }
