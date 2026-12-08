@@ -76,6 +76,20 @@ func TestFilterPlazaVisibleGroups_RestrictionDoesNotAffectAnonymous(t *testing.T
 	require.ElementsMatch(t, []int64{1, 3}, ids)
 }
 
+func TestFilterPlazaTeamKeyGroups_OnlyBoundStandardGroup(t *testing.T) {
+	visible := filterPlazaVisibleGroups(plazaGroups(), map[int64]struct{}{2: {}, 3: {}}, false)
+	id := func(v int64) *int64 { return &v }
+
+	got := filterPlazaTeamKeyGroups(visible, id(1))
+	require.Len(t, got, 1)
+	require.Equal(t, int64(1), got[0].ID)
+	// 订阅分组团队网关不服务；未授权、未绑定都不展示。
+	require.Empty(t, filterPlazaTeamKeyGroups(visible, id(3)))
+	require.Empty(t, filterPlazaTeamKeyGroups(visible, id(4)))
+	require.Empty(t, filterPlazaTeamKeyGroups(visible, nil))
+	require.Len(t, visible, 3, "过滤不得改写入参")
+}
+
 func TestModelPlazaHandler_NilSettingServiceFailsClosed404(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := &ModelPlazaHandler{} // settingService == nil → fail-closed

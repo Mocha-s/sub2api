@@ -110,8 +110,11 @@ func TestTeamAPIKeyLifecycleUsesSeparateCredentialAndScope(t *testing.T) {
 	authenticated, err = keys.GetByKey(ctx, legacy)
 	require.NoError(t, err)
 	require.Equal(t, &team.ID, authenticated.TeamID)
-	_, _, err = keys.ValidateKey(ctx, legacy)
-	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	// 模型广场经 ValidateKey 识别团队 Key：返回团队作用域与成员身份。
+	validated, member, err := keys.ValidateKey(ctx, legacy)
+	require.NoError(t, err)
+	require.Equal(t, &team.ID, validated.TeamID)
+	require.Equal(t, actor.ID, member.ID)
 	require.NoError(t, settings.Set(ctx, service.SettingKeyTeamsEnabled, "false"))
 	_, err = keys.GetByKey(ctx, legacy)
 	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)

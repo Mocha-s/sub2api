@@ -998,16 +998,14 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	return nil
 }
 
-// ValidateKey 验证API Key是否有效（用于认证中间件）
+// ValidateKey 验证 API Key 是否有效（模型广场可选认证使用）。
+// 团队 Key 由 GetByKey 校验团队功能开启、团队与成员均为 active 后才返回；调用方
+// 需按 TeamID 区分团队视图（仅标准分组、无个人专属倍率）。
 func (s *APIKeyService) ValidateKey(ctx context.Context, key string) (*APIKey, *User, error) {
 	// 获取API Key
 	apiKey, err := s.GetByKey(ctx, key)
 	if err != nil {
 		return nil, nil, err
-	}
-
-	if apiKey.TeamID != nil {
-		return nil, nil, ErrAPIKeyNotFound
 	}
 
 	// 检查API Key状态
