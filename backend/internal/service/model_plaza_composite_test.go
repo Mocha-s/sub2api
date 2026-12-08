@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -109,4 +110,34 @@ func TestListPlazaGroups_CompositeWithoutTargetsKeepsDirectChannels(t *testing.T
 	require.NoError(t, err)
 	require.Len(t, out, 1)
 	require.Equal(t, []string{"gpt-5.5"}, []string{out[0].Models[0].Name})
+}
+
+func TestPlazaManagedTargetRate_RoundsFloatNoise(t *testing.T) {
+	a := plazaManagedAccount(1, 0.151)
+	a.Credentials[pricingMarkupFactorCredentialKey] = 3.0
+	b := plazaManagedAccount(2, 0.453)
+	got := plazaManagedTargetRate([]Account{a, b})
+	require.NotNil(t, got, "噪声不应让同一倍率被判为不一致")
+	require.Equal(t, 0.453, *got)
+}
+
+func TestListPlazaGroups_CompositeKeepsUpstreamStatus(t *testing.T) {
+	svc := newCompositePlazaService(false, plazaAccountsStub{})
+	status := &UpstreamModelStatusService{}
+	status.view.Store(&upstreamStatusView{byModel: map[upstreamStatusKey][]UpstreamModelStatus{
+		{20, PlatformOpenAI, "gpt-5.5"}: {{Level: UpstreamStatusOK, UpdatedAt: time.Now()}},
+	}})
+	svc.statusService = status
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, plazaGroupByID(t, out, 20).Models[0].Status, "普通分组状态不受影响")
+	var gpt *PlazaModel
+	for i, m := range plazaGroupByID(t, out, 10).Models {
+		if m.Name == "gpt-5.5" {
+			gpt = &plazaGroupByID(t, out, 10).Models[i]
+		}
+	}
+	require.NotNil(t, gpt)
+	require.NotNil(t, gpt.Status, "聚合分组沿用命中目标分组的线路状态")
 }

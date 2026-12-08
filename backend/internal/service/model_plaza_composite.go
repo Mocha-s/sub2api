@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"time"
 
@@ -166,7 +167,8 @@ func plazaManagedTargetRate(accounts []Account) *float64 {
 		if !a.UsesManagedBillingRate() {
 			return nil
 		}
-		r := effectiveRequestRateMultiplier(a, 0)
+		// 倍率×加价系数有浮点噪声（0.151×3 = 0.45299999999999996），展示前取 6 位。
+		r := math.Round(effectiveRequestRateMultiplier(a, 0)*1e6) / 1e6
 		if rate != nil && *rate != r {
 			return nil
 		}
