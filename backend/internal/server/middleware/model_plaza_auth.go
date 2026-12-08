@@ -21,9 +21,10 @@ type plazaAPIKeyReader interface {
 //   - 无凭据 → 匿名放行；
 //   - JWT 形态的 Bearer token → 交给 OptionalJWT 严格校验（坏 token 仍 401，前端
 //     refresh-token 流程不变）；
-//   - API key 形态的凭据（Bearer / x-api-key / x-goog-api-key）→ 认到用户即以该用户
-//     身份展示（专属分组与专属倍率），无效 / 过期 / 用户停用则降级匿名，不因坏 key
-//     阻断公开数据。
+//   - API key 形态的凭据（Bearer / x-api-key / x-goog-api-key）→ 认到用户后只展示
+//     该 Key 绑定的分组（个人 Key 套用户专属倍率，团队 Key 用分组默认倍率；未绑定
+//     分组的个人 Key 展示用户全部可见分组），无效 / 过期 / 用户停用则降级匿名，
+//     不因坏 key 阻断公开数据。
 //
 // 匿名能否读取由广场自身的 model_plaza_require_auth 开关在 handler 判定。
 func NewModelPlazaOptionalAuth(apiKeyService plazaAPIKeyReader, optionalJWT OptionalJWTAuthMiddleware) gin.HandlerFunc {

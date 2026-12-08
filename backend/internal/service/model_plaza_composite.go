@@ -19,16 +19,16 @@ type plazaAccountLister interface {
 	ListModelAvailabilityCandidates(ctx context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]Account, error)
 }
 
+// rate 是该模型的固定实付倍率（nil 表示回落到聚合分组/用户专属倍率）。
 type plazaCompositeRoute struct {
 	targetID int64
 	upstream string
+	rate     *float64
 }
 
-// plazaCompositeResolution 一个聚合分组的展示路由：公开模型 → 命中的目标分组，
-// 以及各目标分组下模型的固定实付倍率（nil 表示回落到聚合分组/用户专属倍率）。
+// plazaCompositeResolution 一个聚合分组的展示路由：公开模型 → 命中的目标分组。
 type plazaCompositeResolution struct {
 	routes map[string]plazaCompositeRoute
-	rates  map[int64]*float64
 }
 
 // SetCompositeSupport 注入聚合分组展开所需的路由解析器与账号仓储；未注入时
@@ -61,7 +61,7 @@ func (s *ModelPlazaService) compositePlazaModels(ctx context.Context, g *Group, 
 				continue
 			}
 			m.Name = name
-			m.RateMultiplier = res.rates[route.targetID]
+			m.RateMultiplier = route.rate
 			models = append(models, m)
 			break
 		}
@@ -108,7 +108,7 @@ func (s *ModelPlazaService) compositeResolution(ctx context.Context, g *Group, b
 	if len(targetPlatforms) == 0 {
 		return nil, nil // 没配目标分组：沿用直挂渠道口径。
 	}
-	res := &plazaCompositeResolution{routes: map[string]plazaCompositeRoute{}, rates: map[int64]*float64{}}
+	res := &plazaCompositeResolution{routes: map[string]plazaCompositeRoute{}}
 	for name, endpoint := range candidates {
 		d, err := s.compositeRoutes.Resolve(ctx, g.ID, name, endpoint)
 		if err != nil {
@@ -124,16 +124,28 @@ func (s *ModelPlazaService) compositeResolution(ctx context.Context, g *Group, b
 		res.routes[name] = plazaCompositeRoute{targetID: *d.TargetGroupID, upstream: upstream}
 	}
 	if g.DynamicRateBillingEnabled && s.compositeAccounts != nil {
-		for _, route := range res.routes {
-			if _, done := res.rates[route.targetID]; done {
-				continue
-			}
+		byTarget := map[int64][]Account{}
+		for name, route := range res.routes {
 			targetID := route.targetID
-			accounts, err := s.compositeAccounts.ListModelAvailabilityCandidates(ctx, &targetID, []string{targetPlatforms[targetID]}, false)
-			if err != nil {
-				return nil, err
+			accounts, listed := byTarget[targetID]
+			if !listed {
+				var err error
+				accounts, err = s.compositeAccounts.ListModelAvailabilityCandidates(ctx, &targetID, []string{targetPlatforms[targetID]}, false)
+				if err != nil {
+					return nil, err
+				}
+				byTarget[targetID] = accounts
 			}
-			res.rates[targetID] = plazaManagedTargetRate(accounts)
+			// 只看能服务该模型的账号：同一目标分组里各账号倍率可以不同，
+			// 但调度只会把这个模型派给映射认领它的账号。
+			serving := make([]Account, 0, len(accounts))
+			for i := range accounts {
+				if accounts[i].IsModelSupported(route.upstream) {
+					serving = append(serving, accounts[i])
+				}
+			}
+			route.rate = plazaManagedTargetRate(serving)
+			res.routes[name] = route
 		}
 	}
 	if s.compositeCache != nil {
@@ -158,7 +170,7 @@ func plazaRouteEndpoint(p *ChannelModelPricing) string {
 
 // plazaManagedTargetRate 聚合分组开启动态倍率时，命中 API 定价同步托管账号的请求按
 // 账号倍率×加价系数计费（effectiveRequestRateMultiplier），否则按聚合分组倍率。
-// 广场无法预知选中哪个账号：仅当目标分组的候选账号全部托管且倍率一致时给出该倍率，
+// 广场无法预知选中哪个账号：仅当服务该模型的候选账号全部托管且倍率一致时给出该倍率，
 // 否则返回 nil 让展示回落到聚合分组倍率。
 func plazaManagedTargetRate(accounts []Account) *float64 {
 	var rate *float64

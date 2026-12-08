@@ -90,6 +90,16 @@ func TestFilterPlazaTeamKeyGroups_OnlyBoundStandardGroup(t *testing.T) {
 	require.Len(t, visible, 3, "过滤不得改写入参")
 }
 
+func TestFilterPlazaBoundGroup_PersonalKeyOnlyBoundGroup(t *testing.T) {
+	visible := filterPlazaVisibleGroups(plazaGroups(), map[int64]struct{}{2: {}, 3: {}}, false)
+
+	got := filterPlazaBoundGroup(visible, 3)
+	require.Len(t, got, 1)
+	require.Equal(t, int64(3), got[0].ID, "订阅分组也保留：个人 Key 绑定订阅分组时按它计费")
+	require.Empty(t, filterPlazaBoundGroup(visible, 4), "绑定分组不可见时不借用其他分组的价格")
+	require.Len(t, visible, 3, "过滤不得改写入参")
+}
+
 func TestModelPlazaHandler_NilSettingServiceFailsClosed404(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := &ModelPlazaHandler{} // settingService == nil → fail-closed

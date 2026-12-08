@@ -99,6 +99,26 @@ func TestListPlazaGroups_CompositeManagedRateFallsBack(t *testing.T) {
 	}
 }
 
+// 生产组 28：账号倍率各异，但每个模型只由映射认领它的账号服务，计费按该账号倍率。
+func TestListPlazaGroups_CompositeManagedRateUsesAccountsServingTheModel(t *testing.T) {
+	serving := plazaManagedAccount(1, 0.3)
+	serving.Credentials["model_mapping"] = map[string]any{"gpt-5.5": "gpt-5.5"}
+	other := plazaManagedAccount(2, 0.4)
+	other.Credentials["model_mapping"] = map[string]any{"seedance-x": "seedance-x"}
+	svc := newCompositePlazaService(true, plazaAccountsStub{20: {serving, other}})
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	for _, m := range plazaGroupByID(t, out, 10).Models {
+		if m.Name == "gpt-5.5" {
+			require.NotNil(t, m.RateMultiplier)
+			require.InDelta(t, 0.3, *m.RateMultiplier, 1e-12)
+			return
+		}
+	}
+	t.Fatal("gpt-5.5 not listed")
+}
+
 func TestListPlazaGroups_CompositeWithoutTargetsKeepsDirectChannels(t *testing.T) {
 	groups := []Group{{ID: 10, Name: "composite", Platform: PlatformComposite, RateMultiplier: 1, Status: StatusActive}}
 	svc := newPlazaService([]Channel{plazaPricedChannel(1, "direct", []int64{10}, PlatformOpenAI, "gpt-5.5")}, groups, nil)
