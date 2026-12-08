@@ -169,8 +169,10 @@ func TestUpstreamModelStatusService_MegaLegacyRoute(t *testing.T) {
 	s := newUpstreamModelStatusService(config.UpstreamStatusConfig{}, channels, accounts, nil)
 	rows, err := parseMegaStatus([]byte(`{"success":true,"data":{"window_hours":12,"models":{"T2-seedance-2.5":{"status":"outage","has_valid_data":true,"collection_complete":true,"success_rate":0}}}}`), time.Now())
 	require.NoError(t, err)
+	require.False(t, s.hasRecords())
 	s.records["megaviews.top"] = rows
-	s.rebuild(t.Context())
+	require.True(t, s.hasRecords())
+	require.Equal(t, 1, s.rebuild(t.Context()), "返回匹配到状态的模型数，供零匹配补跑判断")
 	got := s.StatusFor(group.ID, PlatformOpenAI, public)
 	require.NotNil(t, got, "Mega 的旧 API 域名必须关联同一份状态快照")
 	require.Equal(t, UpstreamStatusDown, got.Level)
@@ -178,7 +180,7 @@ func TestUpstreamModelStatusService_MegaLegacyRoute(t *testing.T) {
 	require.Zero(t, *got.SuccessRate)
 
 	accounts.accounts[0].Credentials["base_url"] = "https://unrelated.megabyai.cc/v1"
-	s.rebuild(t.Context())
+	require.Zero(t, s.rebuild(t.Context()))
 	require.Nil(t, s.StatusFor(group.ID, PlatformOpenAI, public), "未核实的同域主机不能借用 Mega 快照")
 }
 

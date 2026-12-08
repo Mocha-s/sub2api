@@ -22,6 +22,7 @@ import (
 
 const (
 	upstreamStatusMaxAge       = 2 * time.Hour
+	upstreamStatusRetryDelay   = 15 * time.Second
 	upstreamStatusMaxBodyBytes = 4 << 20
 )
 
@@ -81,8 +82,14 @@ func ProvideUpstreamModelStatusService(cfg *config.Config, channels *ChannelServ
 		defer t.Stop()
 		for ctx.Err() == nil {
 			s.fetchAll(ctx, time.Now())
-			if ctx.Err() == nil {
-				s.rebuild(ctx)
+			if ctx.Err() == nil && s.rebuild(ctx) == 0 && s.hasRecords() {
+				// 重启后首轮重建曾出现有快照却零匹配，要等满一个周期（默认 5 分钟）
+				// 广场才有线路状态；短暂等待后补一次，根因见 resolved 日志的分阶段计数。
+				select {
+				case <-ctx.Done():
+				case <-time.After(upstreamStatusRetryDelay):
+					s.rebuild(ctx)
+				}
 			}
 			select {
 			case <-ctx.Done():
@@ -295,21 +302,31 @@ func (s *UpstreamModelStatusService) fetchSite(ctx context.Context, base, domain
 	}
 }
 
-func (s *UpstreamModelStatusService) rebuild(ctx context.Context) {
+func (s *UpstreamModelStatusService) hasRecords() bool {
+	for _, recs := range s.records {
+		if len(recs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// rebuild 返回匹配到状态的模型数；失败返回 -1（保留上一版视图）。
+func (s *UpstreamModelStatusService) rebuild(ctx context.Context) int {
 	accounts, err := s.accounts.ListActive(ctx)
 	if err != nil {
 		slog.Warn("upstream_model_status_rebuild_failed", "error", err)
-		return
+		return -1
 	}
 	cache, err := s.channels.loadCache(ctx)
 	if err != nil {
 		slog.Warn("upstream_model_status_rebuild_failed", "error", err)
-		return
+		return -1
 	}
 	groups, err := s.channels.groupRepo.ListActive(ctx)
 	if err != nil {
 		slog.Warn("upstream_model_status_rebuild_failed", "error", err)
-		return
+		return -1
 	}
 	activeGroups := make(map[int64]*Group, len(groups))
 	for i := range groups {
@@ -323,11 +340,15 @@ func (s *UpstreamModelStatusService) rebuild(ctx context.Context) {
 		}
 	}
 	view := &upstreamStatusView{byHost: maps.Clone(s.records), byModel: make(map[upstreamStatusKey][]UpstreamModelStatus), compositeTargets: make(map[int64][]int64), renamed: make(map[int64][]CompositeModelRoute)}
+	// 分阶段计数用于定位零匹配：哪一层输入为空、或账号上游域名与快照对不上。
+	refModels, refHosts := 0, map[string]int{}
 	for gid, platforms := range cache.upstreamRefs(eligible, activeGroups, s.channels.pricingService) {
 		for platform, models := range platforms {
 			for model, refs := range models {
+				refModels++
 				var found []UpstreamModelStatus
 				for _, ref := range refs {
+					refHosts[ref.Host]++
 					if st := s.lookup(ref); st != nil {
 						found = append(found, *st)
 					}
@@ -345,12 +366,12 @@ func (s *UpstreamModelStatusService) rebuild(ctx context.Context) {
 		targets, err := s.targets.ListByCompositeGroup(ctx, gid, false)
 		if err != nil {
 			slog.Warn("upstream_model_status_targets_failed", "group_id", gid, "error", err)
-			return
+			return -1
 		}
 		routes, err := s.routes.ListByGroup(ctx, gid, false)
 		if err != nil {
 			slog.Warn("upstream_model_status_routes_failed", "group_id", gid, "error", err)
-			return
+			return -1
 		}
 		for _, r := range routes {
 			if r.Enabled && r.UpstreamModel != "" && (r.MatchType == CompositeRouteMatchPrefix || r.UpstreamModel != r.PublicModel) {
@@ -364,5 +385,12 @@ func (s *UpstreamModelStatusService) rebuild(ctx context.Context) {
 		}
 	}
 	s.view.Store(view)
-	slog.Info("upstream_model_status_resolved", "matched_models", len(view.byModel))
+	recordCounts := map[string]int{}
+	for host, recs := range s.records {
+		recordCounts[host] = len(recs)
+	}
+	slog.Info("upstream_model_status_resolved", "matched_models", len(view.byModel),
+		"accounts", len(accounts), "eligible_accounts", len(eligible), "active_groups", len(groups),
+		"channels", len(cache.byID), "ref_models", refModels, "ref_hosts", refHosts, "records", recordCounts)
+	return len(view.byModel)
 }
