@@ -306,12 +306,18 @@ func (s *UpstreamModelStatusService) fetchSite(ctx context.Context, base, domain
 		}
 		var monitors []byte
 		if site.AccessToken != "" {
-			monitors, err = get("/api/channel-monitors", true)
-			if err != nil {
-				return nil, err
+			if monitors, err = get("/api/channel-monitors", true); err != nil {
+				monitors = nil
+				slog.Warn("upstream_model_status_monitors_failed", "upstream", domain, "error", err)
 			}
 		}
-		return parseCangyuanStatus(monitors, history, now)
+		recs, err := parseCangyuanStatus(monitors, history, now)
+		if err != nil && monitors != nil {
+			// 监控接口出错（如令牌失效回 success:false）不连带丢掉匿名可读的视频历史。
+			slog.Warn("upstream_model_status_monitors_failed", "upstream", domain, "error", err)
+			return parseCangyuanStatus(nil, history, now)
+		}
+		return recs, err
 	default:
 		return nil, errors.New("未知上游状态来源")
 	}

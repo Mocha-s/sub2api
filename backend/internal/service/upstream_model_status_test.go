@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,4 +207,27 @@ func TestUpstreamModelStatusService_StatusFor(t *testing.T) {
 	var nilSvc *UpstreamModelStatusService
 	require.Nil(t, nilSvc.StatusFor(19, PlatformOpenAI, "vid"))
 	nilSvc.Stop()
+}
+
+// 沧元访问令牌失效（接口 200 + success:false）时，仍用匿名可读的视频历史，不把整站状态清空。
+func TestUpstreamModelStatusService_CangyuanBadTokenKeepsVideoHistory(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s := newUpstreamModelStatusService(config.UpstreamStatusConfig{
+		Cangyuan: config.UpstreamStatusSiteConfig{BaseURL: "https://ai.cangyuansuanli.cn", AccessToken: "expired", UserID: 8},
+	}, nil, nil, nil)
+	s.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch req.URL.Path {
+		case "/api/pricing/video-history":
+			task := `{"submit_time":1799996400,"finish_time":1799996582,"status":"SUCCESS"}`
+			_, _ = w.WriteString(`{"data":{"ready":true,"models":{"vid":{"tasks":[` + strings.Repeat(task+",", 4) + task + `]}}}}`)
+		case "/api/channel-monitors":
+			_, _ = w.WriteString(`{"success":false,"message":"Unauthorized, invalid access token"}`)
+		}
+		return w.Result(), nil
+	})}
+	s.fetchAll(t.Context(), now)
+	rec, ok := s.records["cangyuansuanli.cn"]["vid"]
+	require.True(t, ok)
+	require.Equal(t, "tasks", rec.History.Kind)
 }
