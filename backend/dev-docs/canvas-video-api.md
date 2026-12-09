@@ -297,10 +297,13 @@ GET /v1/videos/{parent_task_id}
   "id": "task_canvas_01J...",
   "object": "video",
   "model": "seedance-2.5-reliable",
-  "status": "queued",
+  "status": "in_progress",
+  "progress": 36,
   "created_at": 1795953600
 }
 ```
+
+`progress` 是当前线路最近上报的整数百分比（0–100）。尚无进度时返回 0，内部换线后从新线路的进度开始，`completed` 固定返回 100。
 
 Canvas 只需要处理：
 

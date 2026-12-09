@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -45,7 +46,7 @@ func (r *imageTaskLogRepository) Get(ctx context.Context, id string, userID int6
 	var results []byte
 	err := r.db.QueryRowContext(ctx, `SELECT task_id,user_id,
  CASE WHEN status='processing' AND deadline_at<=NOW() THEN 'expired' ELSE status END,
-  COALESCE(results->$3::int,'null'::jsonb) FROM image_task_logs WHERE task_id=$1 AND ($2::bigint=0 OR (user_id=$2 AND team_id IS NULL))
+  COALESCE(results->$3::int,'null'::jsonb) FROM image_task_logs x WHERE task_id=$1 AND ($2::bigint=0 OR `+fmt.Sprintf(taskLogViewerScopeSQL, 2)+`)
   AND COALESCE(finished_at,deadline_at) > NOW()-INTERVAL '72 hours'`, id, userID, index).Scan(&e.TaskID, &e.UserID, &e.Status, &results)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrImageTaskNotFound

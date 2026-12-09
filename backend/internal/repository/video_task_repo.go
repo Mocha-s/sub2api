@@ -560,6 +560,13 @@ func videoTaskEntToService(row *dbent.VideoTask) *service.VideoTask {
 	for key, value := range row.ResultMetadata {
 		metadata[key] = value
 	}
+	// Prefer normalized columns when populated, while preserving legacy metadata-only progress.
+	if row.Progress != 0 {
+		metadata["progress"] = row.Progress
+	}
+	if resultURL := strings.TrimSpace(stringValue(row.ResultURL)); resultURL != "" {
+		metadata["result_url"] = resultURL
+	}
 	return &service.VideoTask{
 		ID:               row.ID,
 		PublicTaskID:     row.PublicTaskID,

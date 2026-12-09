@@ -347,7 +347,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	batchImageCleanupService := service.ProvideBatchImageCleanupService(batchImageRepository, accountRepository, configConfig)
 	batchImageHandler := handler.ProvideBatchImageHandler(batchImagePublicService, batchImageDownloadService, batchImageCleanupService, openAIGatewayHandler)
 	taskLogRepository := repository.NewTaskLogRepository(db)
-	taskLogHandler := handler.NewTaskLogHandler(taskLogRepository, videoTaskService, batchImageRepository, batchImageDownloadService, imageTaskLogService)
+	taskLogHandler := handler.NewTaskLogHandler(taskLogRepository, videoTaskService, batchImageRepository, batchImageDownloadService, imageTaskLogService, canvasVideoWorker)
 	handlerTeamHandler := handler.NewTeamHandler(teamService, usageService, userService, totpService, passkeyService)
 	teamAPIKeyService := service.NewTeamAPIKeyService(apiKeyService, teamService)
 	teamAPIKeyHandler := handler.NewTeamAPIKeyHandler(teamAPIKeyService, handlerTeamHandler)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -65,6 +66,7 @@ func TestCanvasVideoTeamFundingAndRefundAfterKeyRevocation(t *testing.T) {
 	billingCache := service.NewBillingCacheService(NewBillingCache(testRedis(t)), nil, nil, nil, nil, nil, &config.Config{}, nil)
 	t.Cleanup(billingCache.Stop)
 	r := &canvasVideoRepository{db: integrationDB, exposure: billingCache}
+	q.Candidates = append(q.Candidates, q.Candidates[0])
 	require.NoError(t, r.SaveQuote(ctx, q))
 	j, err := r.CreateJob(ctx, q.Scope, q.ID, "team-order", q.Fingerprint)
 	require.NoError(t, err)
@@ -77,12 +79,43 @@ func TestCanvasVideoTeamFundingAndRefundAfterKeyRevocation(t *testing.T) {
 		require.Equal(t, frozen, f)
 	}
 	balance(2.75, 1.25)
+	logs := NewTaskLogRepository(integrationDB)
+	list := func(status string) []service.TaskLog {
+		t.Helper()
+		rows, page, err := logs.List(ctx, pagination.PaginationParams{Page: 1, PageSize: 5}, service.TaskLogFilter{
+			ViewerID: q.Scope.UserID, Type: service.TaskLogTypeVideo, TaskID: j.ID, Status: status,
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, len(rows), page.Total)
+		return rows
+	}
+	rows := list(service.TaskLogStatusQueued)
+	require.Len(t, rows, 1)
+	require.Equal(t, q.Model, rows[0].Model)
+	require.Equal(t, "hello", rows[0].Prompt)
+	require.Zero(t, rows[0].Progress)
+	require.False(t, rows[0].HasResult)
 	_, err = integrationDB.Exec(`UPDATE api_keys SET deleted_at=now() WHERE id=$1`, q.Scope.APIKeyID)
 	require.NoError(t, err)
 	claim, err := r.Claim(ctx, "team-order", time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	require.Equal(t, j.ID, claim.JobID)
+	require.NoError(t, r.Advance(ctx, claim, "team-order", service.CanvasVideoOutcome{State: "failed", ErrorCode: "upstream_capacity"}))
+	rows = list(service.TaskLogStatusQueued)
+	require.Len(t, rows, 1)
+	require.Empty(t, rows[0].ErrorCode)
+	claim, err = r.Claim(ctx, "team-order", time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, 2, claim.Attempt)
+	progress := 54
+	require.NoError(t, r.Advance(ctx, claim, "team-order", service.CanvasVideoOutcome{State: "accepted", ProviderID: "team-accepted", Progress: &progress}))
+	rows = list(service.TaskLogStatusRunning)
+	require.Len(t, rows, 1)
+	require.Equal(t, progress, rows[0].Progress)
+	require.Nil(t, rows[0].FinishedAt)
+	claim, err = r.Claim(ctx, "team-order", time.Minute)
+	require.NoError(t, err)
 	require.NoError(t, r.Advance(ctx, claim, "team-order", service.CanvasVideoOutcome{State: "succeeded", ProviderID: "team-accepted"}))
 	balance(2.75, 0)
 	refund := &service.MediaUsageRefundCommand{RequestID: service.VideoTaskChargeRequestID(j.ID), APIKeyID: q.Scope.APIKeyID, Scope: "video", RequestedUnits: 2, DeliveredUnits: 1}
@@ -97,6 +130,16 @@ func TestCanvasVideoTeamFundingAndRefundAfterKeyRevocation(t *testing.T) {
 	require.False(t, result.Applied)
 	balance(3.375, 0)
 	assertUserMoney(t, q.Scope.UserID, 20, 0)
+	rows = list(service.TaskLogStatusSucceeded)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].HasResult)
+	require.Equal(t, 100, rows[0].Progress)
+	require.NotNil(t, rows[0].FinishedAt)
+	require.Empty(t, rows[0].ResultURL)
+	require.Equal(t, .625, rows[0].CostUSD)
+	_, err = integrationDB.Exec(`UPDATE canvas_video_attempts SET updated_at=now()-interval '72 hours' WHERE job_id=$1 AND attempt=2`, j.ID)
+	require.NoError(t, err)
+	require.Empty(t, list(""))
 }
 
 func TestCanvasVideoRetriesCommittedCacheInvalidation(t *testing.T) {

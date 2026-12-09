@@ -3019,5 +3019,6 @@ func mergeMaps(base map[string]any, update map[string]any) map[string]any {
 func TestVideoTaskProviderSuccessRequiresOutputReference(t *testing.T) {
 	require.False(t, videoTaskHasOutputReference([]byte(`{"status":"completed","data":{}}`), nil))
 	require.True(t, videoTaskHasOutputReference([]byte(`{"status":"completed","result":{"video_url":"https://cdn.example/video.mp4"}}`), nil))
+	require.True(t, videoTaskHasOutputReference(nil, map[string]any{"result_url": "https://cdn.example/video.mp4"}))
 	require.True(t, videoTaskHasOutputReference(nil, map[string]any{"video_url": "https://cdn.example/video.mp4"}))
 }

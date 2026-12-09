@@ -616,7 +616,7 @@ func videoTaskPublicData(task *service.VideoTask) gin.H {
 	if task.Status.Terminal() {
 		progress = 100
 	}
-	if value, ok := task.Metadata["progress"]; ok {
+	if value, ok := task.Metadata["progress"]; ok && task.Status != service.VideoTaskStatusCompleted {
 		progress = value
 	}
 	data := gin.H{
@@ -772,7 +772,7 @@ func videoTaskServiceError(c *gin.Context, err error) {
 		videoTaskErrorResponse(c, http.StatusForbidden, "permission_error", service.ErrVideoTaskSubscriptionIneligible.Error())
 	case errors.Is(err, service.ErrExclusiveMediaUnavailable):
 		videoTaskErrorResponse(c, http.StatusNotFound, "not_found_error", "Media model is unavailable for this group")
-	case errors.Is(err, service.ErrVideoTaskNotFound):
+	case errors.Is(err, service.ErrVideoTaskNotFound), errors.Is(err, service.ErrCanvasVideoNotFound):
 		videoTaskErrorResponse(c, http.StatusNotFound, "not_found_error", videoTaskErrorMessage(err))
 	case errors.Is(err, service.ErrVideoGenerationPermissionDenied):
 		videoTaskErrorResponse(c, http.StatusForbidden, "permission_error", videoTaskErrorMessage(err))

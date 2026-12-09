@@ -18,14 +18,20 @@ import (
 )
 
 type taskLogRepoFake struct {
-	filter service.TaskLogFilter
-	params pagination.PaginationParams
-	rows   []service.TaskLog
+	submitter int64
+	filter    service.TaskLogFilter
+	params    pagination.PaginationParams
+	rows      []service.TaskLog
 }
 
 func (f *taskLogRepoFake) List(_ context.Context, params pagination.PaginationParams, filter service.TaskLogFilter) ([]service.TaskLog, *pagination.PaginationResult, error) {
 	f.filter, f.params = filter, params
 	return f.rows, &pagination.PaginationResult{Total: int64(len(f.rows))}, nil
+}
+
+func (f *taskLogRepoFake) VisibleSubmitter(_ context.Context, viewerID int64, taskType, taskID string) (int64, error) {
+	f.filter = service.TaskLogFilter{ViewerID: viewerID, Type: taskType, TaskID: taskID}
+	return f.submitter, nil
 }
 
 type taskLogVideoFake struct {
@@ -36,8 +42,9 @@ func (f *taskLogVideoFake) Content(_ context.Context, p service.VideoTaskContent
 	f.params = p
 	return nil, service.ErrVideoTaskNotFound
 }
-func (f *taskLogVideoFake) AdminContent(ctx context.Context, p service.VideoTaskContentParams) (*service.VideoContentStream, error) {
-	return f.Content(ctx, p)
+func (f *taskLogVideoFake) AdminContent(_ context.Context, p service.VideoTaskContentParams) (*service.VideoContentStream, error) {
+	f.params = p
+	return nil, service.ErrVideoTaskNotFound
 }
 
 type taskLogBatchRepoFake struct {
@@ -89,7 +96,7 @@ func TestTaskLogHandlerListIsScopedAndRedacted(t *testing.T) {
 
 	item := taskLogFirstItem(t, taskLogRequest(h, 7, "/task-logs?user_id=9&page_size=500&status=running", nil))
 
-	require.Equal(t, int64(7), repo.filter.UserID) // user_id 参数对用户端无效
+	require.Equal(t, int64(7), repo.filter.ViewerID) // user_id 参数对用户端无效
 	require.True(t, repo.filter.ExcludeUserDeleted)
 	require.Equal(t, "running", repo.filter.Status)
 	require.Equal(t, 100, repo.params.PageSize)
@@ -118,12 +125,14 @@ func TestTaskLogHandlerListRejectsBadTime(t *testing.T) {
 
 func TestTaskLogHandlerVideoContentUsesCallerAndForwardsOnlyRange(t *testing.T) {
 	videos := &taskLogVideoFake{}
-	h := &TaskLogHandler{videos: videos}
+	repo := &taskLogRepoFake{submitter: 12}
+	h := &TaskLogHandler{videos: videos, repo: repo}
 
 	w := taskLogRequest(h, 7, "/task-logs/video/task_1/content", map[string]string{"Authorization": "Bearer jwt", "Range": "bytes=0-1"})
 
 	require.Equal(t, http.StatusNotFound, w.Code)
-	require.Equal(t, int64(7), videos.params.UserID)
+	require.Equal(t, service.TaskLogFilter{ViewerID: 7, Type: "video", TaskID: "task_1"}, repo.filter)
+	require.Equal(t, int64(12), videos.params.UserID)
 	require.Equal(t, "task_1", videos.params.PublicTaskID)
 	require.Equal(t, "bytes=0-1", videos.params.Header.Get("Range"))
 	require.Empty(t, videos.params.Header.Get("Authorization"))
@@ -131,7 +140,7 @@ func TestTaskLogHandlerVideoContentUsesCallerAndForwardsOnlyRange(t *testing.T) 
 
 func TestTaskLogHandlerBatchImageDownloadRejectsOtherUsersJob(t *testing.T) {
 	keyID := int64(3)
-	h := &TaskLogHandler{batches: &taskLogBatchRepoFake{job: &service.BatchImageJob{BatchID: "batch_1", UserID: 8, APIKeyID: &keyID}}}
+	h := &TaskLogHandler{repo: &taskLogRepoFake{}, batches: &taskLogBatchRepoFake{job: &service.BatchImageJob{BatchID: "batch_1", UserID: 8, APIKeyID: &keyID}}}
 
 	w := taskLogRequest(h, 7, "/task-logs/batch-image/batch_1/download", nil)
 

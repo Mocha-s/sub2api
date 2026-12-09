@@ -37,7 +37,7 @@ const taskLogUnionSQL = `(
 		(t.status='completed') AS has_result, COALESCE(NULLIF(BTRIM(t.result_url),''),t.result_metadata->>'result_url','') AS result_url,
 		COALESCE(s.state,'') AS settlement_state,
 		COALESCE(s.actual_cost_usd,0)::float8 AS actual_cost_usd, COALESCE(s.refunded_cost_usd,0)::float8 AS refunded_cost_usd,
-		t.user_id AS user_id, t.user_deleted_at AS user_deleted_at, ''::text AS request_mode,NULL::boolean AS cost_known,(SELECT k.team_id FROM api_keys k WHERE k.id=t.api_key_id) AS team_id
+		t.user_id AS user_id, t.user_deleted_at AS user_deleted_at, ''::text AS request_mode,NULL::boolean AS cost_known,COALESCE(s.team_id,(SELECT k.team_id FROM api_keys k WHERE k.id=t.api_key_id)) AS team_id
 	FROM video_tasks t LEFT JOIN video_task_settlements s ON s.video_task_id=t.id
  WHERE t.retention_scrubbed_at IS NULL AND
  CASE WHEN t.status IN ('completed','failed','cancelled','expired') THEN COALESCE(t.completed_at,t.updated_at)
@@ -76,7 +76,17 @@ const taskLogUnionSQL = `(
   ORDER BY u.id DESC LIMIT 1
  ) b ON TRUE
  WHERE COALESCE(i.finished_at,i.deadline_at) > NOW()-INTERVAL '72 hours'
+	 UNION ALL
+	` + canvasVideoTaskLogSQL + `
 ) x`
+
+const taskLogViewerScopeSQL = `((x.team_id IS NULL AND x.user_id = $%[1]d) OR EXISTS (
+			SELECT 1 FROM team_members tm JOIN teams t ON t.id = tm.team_id
+			WHERE tm.team_id = x.team_id AND tm.user_id = $%[1]d
+			  AND tm.status = 'active' AND tm.deleted_at IS NULL AND t.status = 'active' AND t.deleted_at IS NULL
+			  AND (t.owner_user_id = tm.user_id OR x.user_id = tm.user_id)
+			  AND EXISTS (SELECT 1 FROM settings WHERE key = 'teams_enabled' AND value = 'true')
+		))`
 
 func taskLogWhere(f service.TaskLogFilter) (string, []any) {
 	var conds []string
@@ -85,11 +95,13 @@ func taskLogWhere(f service.TaskLogFilter) (string, []any) {
 		args = append(args, arg)
 		conds = append(conds, fmt.Sprintf(cond, len(args)))
 	}
-	if f.UserID > 0 {
+	if f.ViewerID > 0 {
+		add(taskLogViewerScopeSQL, f.ViewerID)
+	} else if f.UserID > 0 {
 		add("x.user_id = $%d", f.UserID)
 	}
 	if f.ExcludeUserDeleted {
-		conds = append(conds, "x.user_deleted_at IS NULL", "x.team_id IS NULL")
+		conds = append(conds, "x.user_deleted_at IS NULL")
 	}
 	if f.Type != "" {
 		add("x.type = $%d", f.Type)
@@ -119,6 +131,19 @@ func taskLogWhere(f service.TaskLogFilter) (string, []any) {
 		return "", args
 	}
 	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+func (r *taskLogRepository) VisibleSubmitter(ctx context.Context, viewerID int64, taskType, taskID string) (int64, error) {
+	if viewerID <= 0 || taskType == "" || taskID == "" {
+		return 0, nil
+	}
+	where, args := taskLogWhere(service.TaskLogFilter{ViewerID: viewerID, Type: taskType, TaskID: taskID, ExcludeUserDeleted: true})
+	var submitter int64
+	err := r.db.QueryRowContext(ctx, `SELECT x.user_id FROM `+taskLogUnionSQL+where, args...).Scan(&submitter)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return submitter, err
 }
 
 func (r *taskLogRepository) List(ctx context.Context, params pagination.PaginationParams, filter service.TaskLogFilter) ([]service.TaskLog, *pagination.PaginationResult, error) {

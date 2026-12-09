@@ -188,7 +188,7 @@ func canvasPublicJob(j *service.CanvasVideoJob) gin.H {
 	default:
 		state = "queued"
 	}
-	out := gin.H{"id": j.ID, "task_id": j.ID, "object": "video", "model": j.Model, "status": state, "created_at": j.CreatedAt.Unix()}
+	out := gin.H{"id": j.ID, "task_id": j.ID, "object": "video", "model": j.Model, "status": state, "progress": j.Progress, "created_at": j.CreatedAt.Unix()}
 	if state == "completed" {
 		out["result_url"] = "/v1/videos/" + j.ID + "/content"
 	}

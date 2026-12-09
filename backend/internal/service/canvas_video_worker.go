@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -223,6 +224,10 @@ func (w *CanvasVideoWorker) execute(ctx context.Context, c *CanvasVideoClaim) Ca
 }
 func canvasProviderOutcome(id string, status VideoTaskStatus, raw []byte, meta map[string]any, next time.Time) CanvasVideoOutcome {
 	out := CanvasVideoOutcome{State: "accepted", ProviderID: id, NextPoll: next, Metadata: meta}
+	if progress, ok := openAIVideoNumber(meta["progress"]); ok && !math.IsNaN(progress) && !math.IsInf(progress, 0) {
+		percent := int(math.Max(0, math.Min(100, progress)))
+		out.Progress = &percent
+	}
 	switch status {
 	case VideoTaskStatusCompleted:
 		out.State = "succeeded"
@@ -247,6 +252,15 @@ func canvasProviderOutcome(id string, status VideoTaskStatus, raw []byte, meta m
 	}
 	return out
 }
+
+func (w *CanvasVideoWorker) TaskLogContent(ctx context.Context, submitterID int64, taskID string, headers http.Header, method string) (*VideoContentStream, error) {
+	scope, err := w.repo.TaskLogScope(ctx, submitterID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return w.Content(ctx, scope, taskID, headers, method)
+}
+
 func (w *CanvasVideoWorker) Content(ctx context.Context, s CanvasVideoScope, id string, headers http.Header, method string) (*VideoContentStream, error) {
 	c, err := w.repo.GetWinner(ctx, s, id)
 	if err != nil {

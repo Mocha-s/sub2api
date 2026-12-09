@@ -20,6 +20,10 @@ type taskLogVideoContent interface {
 	AdminContent(ctx context.Context, params service.VideoTaskContentParams) (*service.VideoContentStream, error)
 }
 
+type taskLogCanvasContent interface {
+	TaskLogContent(context.Context, int64, string, http.Header, string) (*service.VideoContentStream, error)
+}
+
 // TaskLogHandler 提供任务日志（视频 + 批量图片）的用户端与管理端接口。
 type TaskLogHandler struct {
 	repo     service.TaskLogRepository
@@ -27,21 +31,22 @@ type TaskLogHandler struct {
 	batches  service.BatchImageRepository
 	download *service.BatchImageDownloadService
 	images   *service.ImageTaskLogService
+	canvas   taskLogCanvasContent
 }
 
-func NewTaskLogHandler(repo service.TaskLogRepository, videos *service.VideoTaskService, batches service.BatchImageRepository, download *service.BatchImageDownloadService, images *service.ImageTaskLogService) *TaskLogHandler {
-	return &TaskLogHandler{repo: repo, videos: videos, batches: batches, download: download, images: images}
+func NewTaskLogHandler(repo service.TaskLogRepository, videos *service.VideoTaskService, batches service.BatchImageRepository, download *service.BatchImageDownloadService, images *service.ImageTaskLogService, canvas *service.CanvasVideoWorker) *TaskLogHandler {
+	return &TaskLogHandler{repo: repo, videos: videos, batches: batches, download: download, images: images, canvas: canvas}
 }
 
-// List 返回当前用户自己的任务。
+// List 返回本人任务和作为 owner 可查看的团队任务。
 // GET /api/v1/task-logs
 func (h *TaskLogHandler) List(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
-	if !ok {
+	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	h.list(c, service.TaskLogFilter{UserID: subject.UserID, ExcludeUserDeleted: true}, false)
+	h.list(c, service.TaskLogFilter{ViewerID: subject.UserID, ExcludeUserDeleted: true}, false)
 }
 
 // AdminList 返回全部用户的任务，可按 user_id 筛选。
@@ -92,17 +97,32 @@ func (h *TaskLogHandler) list(c *gin.Context, filter service.TaskLogFilter, admi
 // GET /api/v1/task-logs/video/:task_id/content
 func (h *TaskLogHandler) VideoContent(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
-	if !ok {
+	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	stream, err := h.videos.Content(c.Request.Context(), service.VideoTaskContentParams{
-		UserID:       subject.UserID,
-		PublicTaskID: strings.TrimSpace(c.Param("task_id")),
-		// 只转发 Range：面板请求里的登录凭证不能带给上游。
-		Header: http.Header{"Range": c.Request.Header.Values("Range")},
-		Method: c.Request.Method,
-	})
+	taskID := strings.TrimSpace(c.Param("task_id"))
+	submitter, err := h.repo.VisibleSubmitter(c.Request.Context(), subject.UserID, service.TaskLogTypeVideo, taskID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if submitter == 0 {
+		videoTaskServiceError(c, service.ErrVideoTaskNotFound)
+		return
+	}
+	var stream *service.VideoContentStream
+	if strings.HasPrefix(taskID, "task_canvas_") && h.canvas != nil {
+		stream, err = h.canvas.TaskLogContent(c.Request.Context(), submitter, taskID, http.Header{"Range": c.Request.Header.Values("Range")}, c.Request.Method)
+	} else {
+		stream, err = h.videos.Content(c.Request.Context(), service.VideoTaskContentParams{
+			UserID:       submitter,
+			PublicTaskID: taskID,
+			// 只转发 Range：面板请求里的登录凭证不能带给上游。
+			Header: http.Header{"Range": c.Request.Header.Values("Range")},
+			Method: c.Request.Method,
+		})
+	}
 	if err != nil {
 		videoTaskServiceError(c, err)
 		return
@@ -111,9 +131,16 @@ func (h *TaskLogHandler) VideoContent(c *gin.Context) {
 }
 
 func (h *TaskLogHandler) AdminVideoContent(c *gin.Context) {
-	stream, err := h.videos.AdminContent(c.Request.Context(), service.VideoTaskContentParams{
-		PublicTaskID: strings.TrimSpace(c.Param("task_id")), Header: http.Header{"Range": c.Request.Header.Values("Range")}, Method: c.Request.Method,
-	})
+	taskID := strings.TrimSpace(c.Param("task_id"))
+	var stream *service.VideoContentStream
+	var err error
+	if strings.HasPrefix(taskID, "task_canvas_") && h.canvas != nil {
+		stream, err = h.canvas.TaskLogContent(c.Request.Context(), 0, taskID, http.Header{"Range": c.Request.Header.Values("Range")}, c.Request.Method)
+	} else {
+		stream, err = h.videos.AdminContent(c.Request.Context(), service.VideoTaskContentParams{
+			PublicTaskID: taskID, Header: http.Header{"Range": c.Request.Header.Values("Range")}, Method: c.Request.Method,
+		})
+	}
 	if err != nil {
 		videoTaskServiceError(c, err)
 		return
@@ -127,7 +154,20 @@ func (h *TaskLogHandler) ImageContent(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	h.imageContent(c, subject.UserID)
+	ownerID := subject.UserID
+	if h.repo != nil {
+		submitter, err := h.repo.VisibleSubmitter(c.Request.Context(), subject.UserID, service.TaskLogTypeImage, strings.TrimSpace(c.Param("task_id")))
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if submitter == 0 {
+			response.ErrorFrom(c, service.ErrImageTaskNotFound)
+			return
+		}
+		ownerID = submitter
+	}
+	h.imageContent(c, ownerID)
 }
 func (h *TaskLogHandler) AdminImageContent(c *gin.Context) { h.imageContent(c, 0) }
 func (h *TaskLogHandler) imageContent(c *gin.Context, userID int64) {
@@ -150,7 +190,7 @@ func (h *TaskLogHandler) imageContent(c *gin.Context, userID int64) {
 // GET /api/v1/task-logs/batch-image/:batch_id/download
 func (h *TaskLogHandler) BatchImageDownload(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
-	if !ok {
+	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
@@ -166,13 +206,25 @@ func (h *TaskLogHandler) AdminBatchImageDownload(c *gin.Context) {
 // userID 为 0 表示不限用户（管理端）。
 func (h *TaskLogHandler) batchImageDownload(c *gin.Context, userID int64) {
 	batchID := c.Param("batch_id")
+	submitter := int64(0)
+	if userID > 0 {
+		var err error
+		submitter, err = h.repo.VisibleSubmitter(c.Request.Context(), userID, service.TaskLogTypeBatchImage, batchID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if submitter == 0 {
+			batchImageError(c, service.ErrBatchImageJobNotFound)
+			return
+		}
+	}
 	job, err := h.batches.GetBatchImageJobByBatchID(c.Request.Context(), batchID)
 	if err != nil {
 		batchImageError(c, err)
 		return
 	}
-	// 别人的任务、已被用户删除的任务一律报「不存在」，不泄露任务是否存在。
-	if job.APIKeyID == nil || (userID > 0 && (job.UserID != userID || job.TeamID != nil || job.UserDeletedAt != nil)) {
+	if job.APIKeyID == nil || (userID > 0 && (job.UserID != submitter || job.UserDeletedAt != nil)) {
 		batchImageError(c, service.ErrBatchImageJobNotFound)
 		return
 	}

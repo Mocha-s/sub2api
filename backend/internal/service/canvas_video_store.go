@@ -89,6 +89,7 @@ type CanvasVideoQuote struct {
 
 type CanvasVideoJob struct {
 	ID, Model, Status string
+	Progress          int
 	CreatedAt         time.Time
 	Result            json.RawMessage
 }
@@ -112,6 +113,7 @@ type CanvasVideoOutcome struct {
 	Result                       json.RawMessage
 	Metadata                     map[string]any
 	NextPoll                     time.Time
+	Progress                     *int
 	Cost                         *float64
 }
 
@@ -121,6 +123,7 @@ type CanvasVideoRepository interface {
 	CreateJob(ctx context.Context, scope CanvasVideoScope, quoteID, idempotencyKey, fingerprint string) (*CanvasVideoJob, error)
 	ReplayJob(ctx context.Context, scope CanvasVideoScope, quoteID, idempotencyKey, fingerprint string) (*CanvasVideoJob, error)
 	GetJob(ctx context.Context, scope CanvasVideoScope, jobID string) (*CanvasVideoJob, error)
+	TaskLogScope(ctx context.Context, submitterID int64, taskID string) (CanvasVideoScope, error)
 	GetWinner(ctx context.Context, scope CanvasVideoScope, jobID string) (*CanvasVideoClaim, error)
 	Claim(ctx context.Context, token string, ttl time.Duration) (*CanvasVideoClaim, error)
 	Advance(ctx context.Context, claim *CanvasVideoClaim, token string, outcome CanvasVideoOutcome) error

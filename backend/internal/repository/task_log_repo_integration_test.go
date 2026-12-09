@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -122,6 +123,76 @@ func TestImageTaskLogRepositoryRetainsResultsOwnershipAndBilling(t *testing.T) {
 	require.Equal(t, 1.5, rows[0].CostUSD)
 	require.NotNil(t, rows[0].CostKnown)
 	require.True(t, *rows[0].CostKnown)
+}
+
+func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
+	ctx := t.Context()
+	owner := newVideoSettlementFixture(t, false, false)
+	member := newVideoSettlementFixture(t, false, false)
+	other := newVideoSettlementFixture(t, false, false)
+	team, _, err := NewTeamRepository(integrationDB).CreateTeamAtomic(ctx, service.TeamCreateInput{
+		OwnerUserID: owner.userID, Name: "Task logs", MaxMembers: 3, MaxAPIKeys: 3, MaxOwnedTeams: 1,
+	})
+	require.NoError(t, err)
+	settings := NewSettingRepository(integrationEntClient)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyTeamsEnabled, "true"))
+	t.Cleanup(func() { _ = settings.Delete(context.Background(), service.SettingKeyTeamsEnabled) })
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := integrationDB.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO team_members (team_id,user_id,role) VALUES ($1,$2,'member'),($1,$3,'admin')`, team.ID, member.userID, other.userID)
+	exec(`UPDATE api_keys SET team_id=$1 WHERE id IN ($2,$3)`, team.ID, owner.apiKeyID, member.apiKeyID)
+	exec(`UPDATE video_tasks SET status='in_progress',progress=47 WHERE public_task_id=$1`, member.publicID)
+	batchID, imageID := "batch_"+uuid.NewString(), "img_"+uuid.NewString()
+	exec(`INSERT INTO batch_image_jobs(batch_id,user_id,api_key_id,team_id,provider,model,status,item_count,success_count)
+		VALUES ($1,$2,$3,$4,'vertex','imagen','completed',1,1)`, batchID, member.userID, member.apiKeyID, team.ID)
+	images := NewImageTaskLogRepository(integrationDB)
+	now := time.Now()
+	png := []byte("\x89PNG\r\n\x1a\n")
+	require.NoError(t, images.Save(ctx, &service.ImageTaskLogEntry{TaskID: imageID, UserID: member.userID, APIKeyID: member.apiKeyID,
+		TeamID: &team.ID, RequestMode: "async", Platform: "openai", Model: "image", Status: "completed", ItemCount: 1, SuccessCount: 1,
+		CreatedAt: now, FinishedAt: &now, DeadlineAt: now.Add(time.Hour), Results: []service.ImageTaskLogResult{{Data: png}}}))
+	logs := NewTaskLogRepository(integrationDB)
+	check := func(viewer int64, want ...string) {
+		t.Helper()
+		rows, page, err := logs.List(ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, service.TaskLogFilter{ViewerID: viewer, ExcludeUserDeleted: true})
+		require.NoError(t, err)
+		require.EqualValues(t, len(want), page.Total)
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.TaskID)
+			if row.TaskID == member.publicID {
+				require.Equal(t, 47, row.Progress)
+			}
+		}
+		require.ElementsMatch(t, want, ids)
+		for kind, id := range map[string]string{"video": member.publicID, "image": imageID, "batch_image": batchID} {
+			submitter, err := logs.VisibleSubmitter(ctx, viewer, kind, id)
+			require.NoError(t, err)
+			if slices.Contains(want, id) {
+				require.Equal(t, member.userID, submitter)
+			} else {
+				require.Zero(t, submitter)
+			}
+		}
+		img, err := images.Get(ctx, imageID, viewer, 0)
+		if slices.Contains(want, imageID) {
+			require.NoError(t, err)
+			require.Equal(t, png, img.Results[0].Data)
+		} else {
+			require.ErrorIs(t, err, service.ErrImageTaskNotFound)
+		}
+	}
+	check(owner.userID, owner.publicID, member.publicID, imageID, batchID)
+	check(member.userID, member.publicID, imageID, batchID)
+	check(other.userID, other.publicID) // 团队 admin 的个人任务只有本人可见。
+	exec(`UPDATE team_members SET status='removed',deleted_at=now() WHERE team_id=$1 AND user_id=$2`, team.ID, member.userID)
+	check(member.userID)
+	check(owner.userID, owner.publicID, member.publicID, imageID, batchID)
+	exec(`UPDATE teams SET status='disabled' WHERE id=$1`, team.ID)
+	check(owner.userID)
 }
 
 func TestTaskLogRepository_ListMergesVideoAndBatchImage(t *testing.T) {

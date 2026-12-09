@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -60,6 +61,7 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	const primary, backup = family + "-source-a", family + "-source-b"
 	const salesPricing = `{"tiers":[{"tier_label":"480p","price_usd":1,"reference_price_usd":1},{"tier_label":"720p","price_usd":1,"reference_price_usd":1},{"tier_label":"1080p","price_usd":1,"reference_price_usd":1}]}`
 	var submitted, content [2]atomic.Int32
+	var polls atomic.Int32
 	sourceChannel := &service.Channel{Name: source.Name, Status: "active", GroupIDs: []int64{source.ID}, BillingModelSource: service.BillingModelSourceRequested}
 	var winner int64
 	for i, alias := range []string{primary, backup} {
@@ -85,10 +87,24 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 					fmt.Fprint(w, `{"error":{"message":"at capacity"}}`)
 					return
 				}
-				fmt.Fprint(w, `{"id":"private-winner","status":"completed","usage":{"actual_cost_usd":0.75}}`)
+				fmt.Fprint(w, `{"id":"private-winner","status":"in_progress","progress":36.8}`)
+			case r.Method == "GET" && r.URL.Path == "/v1/videos/private-winner":
+				if polls.Add(1) == 1 {
+					fmt.Fprint(w, `{"id":"private-winner","status":"in_progress","progress":72.9}`)
+					return
+				}
+				fmt.Fprint(w, `{"id":"private-winner","status":"completed","progress":0,"usage":{"actual_cost_usd":0.75}}`)
 			case (r.Method == "GET" || r.Method == "HEAD") && r.URL.Path == "/v1/videos/private-winner/content":
 				content[i].Add(1)
 				w.Header().Set("Content-Type", "video/mp4")
+				if r.Header.Get("Range") == "bytes=0-4" {
+					w.Header().Set("Content-Range", "bytes 0-4/20")
+					w.WriteHeader(http.StatusPartialContent)
+					if r.Method == "GET" {
+						fmt.Fprint(w, "video")
+					}
+					return
+				}
 				if r.Method == "GET" {
 					fmt.Fprint(w, "video-from-"+alias)
 				}
@@ -207,7 +223,14 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	require.Zero(t, submitted[1].Load())
 	assertUserMoney(t, buyer.ID, balance-5, 5)
 	require.NoError(t, worker.RunOnce(ctx))
-	require.NoError(t, worker.RunOnce(ctx))
+	for _, percent := range []int{36, 72} {
+		running := request(owner, "GET", "/v1/videos/"+id, "", 200)
+		require.Equal(t, "in_progress", gjson.Get(running, "status").String())
+		require.EqualValues(t, percent, gjson.Get(running, "progress").Int())
+		_, err = integrationDB.Exec(`UPDATE canvas_video_jobs SET next_run_at=now() WHERE id=$1`, id)
+		require.NoError(t, err)
+		require.NoError(t, worker.RunOnce(ctx))
+	}
 	require.EqualValues(t, 1, submitted[0].Load())
 	require.EqualValues(t, 1, submitted[1].Load())
 	assertUserMoney(t, buyer.ID, balance-5, 0)
@@ -229,6 +252,7 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	}
 	result := request(owner, "GET", path, "", 200)
 	require.Equal(t, "completed", gjson.Get(result, "status").String())
+	require.EqualValues(t, 100, gjson.Get(result, "progress").Int())
 	require.Equal(t, path+"/content", gjson.Get(result, "result_url").String())
 	require.NotContains(t, result, "private-winner")
 	require.Equal(t, "video-from-"+backup, request(owner, "GET", path+"/content", "", 200))
@@ -238,4 +262,42 @@ func testCanvasVideoHTTP(t *testing.T, balance, quota float64) {
 	request(owner, "GET", path+"/content", "", 403)
 	require.Zero(t, content[0].Load())
 	require.EqualValues(t, 2, content[1].Load())
+
+	// Use the same frozen winner to exercise the historical team-quote lookup.
+	rows, _, err := NewTaskLogRepository(integrationDB).List(ctx, pagination.PaginationParams{Page: 1, PageSize: 1}, service.TaskLogFilter{TaskID: id})
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	for _, submitter := range []int64{0, buyer.ID} {
+		_, err := worker.TaskLogContent(ctx, submitter, id, nil, http.MethodGet)
+		require.ErrorIs(t, err, service.ErrCanvasVideoNotFound)
+	}
+	team, _, err := NewTeamRepository(integrationDB).CreateTeamAtomic(ctx, service.TeamCreateInput{OwnerUserID: buyer.ID, Name: "Canvas content", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2})
+	require.NoError(t, err)
+	_, err = integrationDB.Exec(`UPDATE canvas_video_quotes SET team_id=$2 WHERE id=$1`, quote, team.ID)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		submitter    int64
+		method, body string
+	}{{buyer.ID, http.MethodGet, "video"}, {0, http.MethodHead, ""}} {
+		stream, err := worker.TaskLogContent(ctx, tc.submitter, id, http.Header{"Range": {"bytes=0-4"}}, tc.method)
+		require.NoError(t, err)
+		data, err := io.ReadAll(stream.Body)
+		stream.Body.Close()
+		require.NoError(t, err)
+		require.Equal(t, http.StatusPartialContent, stream.StatusCode)
+		require.Equal(t, tc.body, string(data))
+	}
+	for _, wrong := range []int64{-1, ordinaryUser.ID} {
+		_, err = worker.TaskLogContent(ctx, wrong, id, nil, http.MethodGet)
+		require.ErrorIs(t, err, service.ErrCanvasVideoNotFound)
+	}
+	_, err = integrationDB.Exec(`UPDATE canvas_video_attempts SET updated_at=now()-interval '72 hours' WHERE job_id=$1 AND attempt=2`, id)
+	require.NoError(t, err)
+	_, err = worker.TaskLogContent(ctx, 0, id, nil, http.MethodGet)
+	require.ErrorIs(t, err, service.ErrCanvasVideoNotFound)
+	_, err = integrationDB.Exec(`UPDATE canvas_video_jobs SET status='failed',attempt=1 WHERE id=$1`, id)
+	require.NoError(t, err)
+	_, err = worker.TaskLogContent(ctx, 0, id, nil, http.MethodGet)
+	require.ErrorIs(t, err, service.ErrCanvasVideoNotFound)
+	require.EqualValues(t, 4, content[1].Load())
 }
