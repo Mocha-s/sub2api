@@ -207,11 +207,17 @@ func (r *canvasVideoRepository) GetQuote(ctx context.Context, scope service.Canv
 	return q, err
 }
 
-const canvasJobSelect = `SELECT j.id,q.model,CASE j.status WHEN 'succeeded' THEN 'completed' WHEN 'uncertain' THEN 'in_progress' ELSE j.status END,j.created_at FROM canvas_video_jobs j JOIN canvas_video_quotes q ON q.id=j.quote_id WHERE `
+const canvasJobStatus = `CASE j.status WHEN 'succeeded' THEN 'completed' WHEN 'uncertain' THEN 'in_progress' ELSE j.status END`
+const canvasJobProgress = `CASE WHEN j.status='succeeded' THEN 100 WHEN jsonb_typeof(a.metadata->'progress')='number'
+	THEN trunc(greatest(0,least(100,(a.metadata->>'progress')::numeric)))::int ELSE 0 END`
+const canvasJobFrom = `FROM canvas_video_jobs j JOIN canvas_video_quotes q ON q.id=j.quote_id
+	LEFT JOIN canvas_video_attempts a ON a.job_id=j.id AND a.attempt=j.attempt`
+const canvasJobColumns = `SELECT j.id,q.model,` + canvasJobStatus + `,j.created_at,` + canvasJobProgress
+const canvasJobSelect = canvasJobColumns + ` ` + canvasJobFrom + ` WHERE `
 
 func readCanvasJob(row *sql.Row) (*service.CanvasVideoJob, error) {
 	var j service.CanvasVideoJob
-	err := row.Scan(&j.ID, &j.Model, &j.Status, &j.CreatedAt)
+	err := row.Scan(&j.ID, &j.Model, &j.Status, &j.CreatedAt, &j.Progress)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrCanvasVideoNotFound
 	}
@@ -233,9 +239,8 @@ func canvasIdempotencyDigest(scope service.CanvasVideoScope, idem string) string
 func (r *canvasVideoRepository) ReplayJob(ctx context.Context, scope service.CanvasVideoScope, id, idem, fp string) (*service.CanvasVideoJob, error) {
 	var j service.CanvasVideoJob
 	var matches bool
-	err := r.db.QueryRowContext(ctx, `SELECT j.id,q.model,CASE j.status WHEN 'succeeded' THEN 'completed' WHEN 'uncertain' THEN 'in_progress' ELSE j.status END,j.created_at,
-		(q.fingerprint=$7 AND j.idempotency_key=$8) FROM canvas_video_jobs j JOIN canvas_video_quotes q ON q.id=j.quote_id
-		WHERE j.quote_id=$1 AND `+canvasScopeFilter, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, scope.TeamID, fp, canvasIdempotencyDigest(scope, idem)).Scan(&j.ID, &j.Model, &j.Status, &j.CreatedAt, &matches)
+	err := r.db.QueryRowContext(ctx, canvasJobColumns+`, (q.fingerprint=$7 AND j.idempotency_key=$8) `+canvasJobFrom+`
+		WHERE j.quote_id=$1 AND `+canvasScopeFilter, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, scope.TeamID, fp, canvasIdempotencyDigest(scope, idem)).Scan(&j.ID, &j.Model, &j.Status, &j.CreatedAt, &j.Progress, &matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

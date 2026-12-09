@@ -228,9 +228,12 @@ func (r *canvasVideoRepository) Advance(ctx context.Context, claim *service.Canv
 		default:
 			return 0, service.ErrVideoTaskSettlementIntegrity
 		}
-		// Only store metadata needed by the winning content proxy. Upstream raw results and diagnostics can contain credentials or private URLs.
-		metadata := map[string]string{}
+		// Keep only public progress and fields needed by the winning content proxy.
+		metadata := map[string]any{}
 		if status == "accepted" || status == "succeeded" {
+			if out.Progress != nil {
+				metadata["progress"] = *out.Progress
+			}
 			for _, key := range []string{service.VideoAdapterMetadataKey, "result_url"} {
 				if v, ok := out.Metadata[key].(string); ok && v != "" {
 					metadata[key] = v

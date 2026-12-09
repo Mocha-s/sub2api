@@ -62,6 +62,7 @@ func (t *TaskLog) RedactForUser() {
 
 type TaskLogFilter struct {
 	UserID             int64 // 0 = 全部用户
+	ViewerID           int64 // 用户端按登录用户的当前团队权限查询
 	ExcludeUserDeleted bool
 	Type               string
 	Status             string // 统一状态
@@ -72,6 +73,8 @@ type TaskLogFilter struct {
 
 type TaskLogRepository interface {
 	List(ctx context.Context, params pagination.PaginationParams, filter TaskLogFilter) ([]TaskLog, *pagination.PaginationResult, error)
+	// 查到可见任务时返回提交者 ID，无匹配时返回 0。
+	VisibleSubmitter(ctx context.Context, viewerID int64, taskType, taskID string) (int64, error)
 }
 
 var taskLogRawStatuses = map[string]map[string][]string{

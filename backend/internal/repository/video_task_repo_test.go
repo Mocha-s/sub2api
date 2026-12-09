@@ -67,6 +67,10 @@ func TestVideoTaskRepositoryProjectsProviderResults(t *testing.T) {
 			require.Equal(t, 100, row.Progress)
 			require.Equal(t, "https://cdn.example/video.mp4", stringValue(row.ResultURL))
 			require.NotNil(t, row.CompletedAt)
+			stored, err := repo.GetByPublicTaskID(ctx, "task_projection")
+			require.NoError(t, err)
+			require.Equal(t, 100, stored.Metadata["progress"])
+			require.Equal(t, "https://cdn.example/video.mp4", stored.Metadata["result_url"])
 		})
 	}
 }

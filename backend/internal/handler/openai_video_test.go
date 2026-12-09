@@ -936,6 +936,21 @@ func TestVideoTaskPublicDataIncludesStoredErrorAndPricing(t *testing.T) {
 	}, data)
 }
 
+func TestVideoTaskPublicDataUsesTerminalProgressAndStoredResultURL(t *testing.T) {
+	data := videoTaskPublicData(&service.VideoTask{
+		PublicTaskID: "task_completed",
+		Model:        "seedance-2.0",
+		Status:       service.VideoTaskStatusCompleted,
+		Metadata: map[string]any{
+			"progress":   42,
+			"result_url": "https://cdn.example/video.mp4",
+		},
+	})
+
+	require.Equal(t, 100, data["progress"])
+	require.Equal(t, "https://cdn.example/video.mp4", data["result_url"])
+}
+
 func TestVideoTaskHandlerCreateRejectsEmptyBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

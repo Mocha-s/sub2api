@@ -1052,7 +1052,7 @@ func (s *VideoTaskService) updateVideoTaskFromProviderResult(ctx context.Context
 
 func videoTaskHasOutputReference(raw []byte, metadata map[string]any) bool {
 	for _, path := range []string{
-		"video_url", "videoUrl", "url", "output_url", "outputUrl", "download_url", "downloadUrl",
+		"result_url", "video_url", "videoUrl", "url", "output_url", "outputUrl", "download_url", "downloadUrl",
 		"result.video_url", "result.videoUrl", "result.url", "result.output_url", "result.outputUrl",
 		"data.video_url", "data.videoUrl", "data.url", "data.output_url", "data.outputUrl",
 		"content.video_url", "content.videoUrl", "content.url",
@@ -1069,7 +1069,7 @@ func videoTaskHasOutputReference(raw []byte, metadata map[string]any) bool {
 		return false
 	}
 	for _, path := range []string{
-		"video_url", "videoUrl", "url", "output_url", "outputUrl", "download_url", "downloadUrl",
+		"result_url", "video_url", "videoUrl", "url", "output_url", "outputUrl", "download_url", "downloadUrl",
 		"result.video_url", "result.videoUrl", "result.url", "data.video_url", "data.videoUrl", "data.url",
 	} {
 		if strings.TrimSpace(gjson.GetBytes(encoded, path).String()) != "" {
