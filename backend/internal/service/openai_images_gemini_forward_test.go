@@ -135,6 +135,8 @@ func TestGeminiImagesGeometry(t *testing.T) {
 		invalid                    bool
 	}{
 		{"4320x7680", "", "8K", "9:16", false}, {"8K", "auto", "8K", "", false}, {"16:9", "8k", "8K", "16:9", false}, {"7680x4320", "4k", "", "", true}, {"wrong", "8k", "", "", true},
+		// OpenAI quality values (standard/hd/high/...) have no Gemini equivalent and must be ignored.
+		{"2K", "high", "2K", "", false}, {"1024x1024", "standard", "1K", "1:1", false}, {"", "hd", "", "", false}, {"", "low", "", "", false}, {"1536x1024", "high", "2K", "3:2", false},
 	} {
 		t.Run(tc.size+tc.quality, func(t *testing.T) {
 			cfg, err := geminiImagesGeometry(tc.size, tc.quality)
