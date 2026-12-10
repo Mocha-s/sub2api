@@ -43,6 +43,14 @@ func TestPlazaRanking_PublicSortAndBadges(t *testing.T) {
 	want[2].BestValue = true
 	require.Equal(t, want, plazaRankRows(t, g, map[int64]float64{5: 0}))
 }
+func TestPlazaRanking_DynamicTargetRatesOverrideCompositeVideoRate(t *testing.T) {
+	cheap := rankedVideo("cheap", "ok", testPtr(95), 1, "720p")
+	premium := rankedVideo("premium", "ok", testPtr(96), 1, "720p")
+	cheap.RateMultiplier, premium.RateMultiplier = testPtr(0.2), testPtr(0.8)
+	g := service.PlazaGroup{RateMultiplier: 1, VideoRateIndependent: true, VideoRateMultiplier: 0.5, Models: []service.PlazaModel{cheap, premium}}
+	require.Equal(t, []plazaRankRow{{"premium", true, false}, {"cheap", true, true}}, plazaRankRows(t, g, nil))
+}
+
 func TestPlazaRanking_TiesUsePreviousDisplayOrder(t *testing.T) {
 	token := func(name string, official *float64) service.PlazaModel {
 		return service.PlazaModel{Name: name, OfficialPricing: &service.PlazaOfficialPricing{OutputPrice: official}}

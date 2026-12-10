@@ -16,6 +16,55 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestChatImageTaskTracksGenerationButSkipsVision(t *testing.T) {
+	for _, platform := range []string{service.PlatformGemini, service.PlatformOpenAI} {
+		for _, tc := range []struct {
+			model   string
+			wantLog bool
+		}{{"nano-banana2-4k", true}, {"gemini-2.5-flash", false}} {
+			t.Run(platform+"/"+tc.model, func(t *testing.T) {
+				repo := &handlerImageLogRepo{rows: map[string]service.ImageTaskLogEntry{}}
+				logs := service.NewImageTaskLogService(repo, nil)
+				defer logs.Stop()
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", "/chat/completions", bytes.NewBufferString(`{"model":"`+tc.model+`","messages":[{"role":"system","content":"private instructions"},{"role":"user","content":[{"type":"text","text":"draw"},{"type":"image_url","image_url":{"url":"https://example.com/private"}}]}],"stream":"invalid"}`))
+				setImageChatTestAuth(c)
+				if platform == service.PlatformGemini {
+					(&GatewayHandler{imageLogs: logs}).ChatCompletions(c)
+				} else {
+					h := newOpenAIImageChatRejectionHandler(t)
+					h.imageLogs = logs
+					h.ChatCompletions(c)
+				}
+				logs.Stop()
+				require.Equal(t, http.StatusBadRequest, c.Writer.Status())
+				if !tc.wantLog {
+					require.Empty(t, repo.rows)
+					return
+				}
+				require.Len(t, repo.rows, 1)
+				for _, entry := range repo.rows {
+					require.Equal(t, tc.model, entry.Model)
+					require.Equal(t, "draw", entry.Prompt)
+					require.Equal(t, "failed", entry.Status)
+				}
+			})
+		}
+	}
+}
+
+func TestChatImageGenerationRequiresEnabledGroup(t *testing.T) {
+	for _, call := range []func(*gin.Context){(&GatewayHandler{}).ChatCompletions, newOpenAIImageChatRejectionHandler(t).ChatCompletions} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/chat/completions", bytes.NewBufferString(`{"model":"nano-banana2-4k","messages":[{"role":"user","content":"draw"}]}`))
+		setImageChatTestAuth(c)
+		key, _ := middleware.GetAPIKeyFromContext(c)
+		key.Group = &service.Group{Platform: service.PlatformGemini, AllowImageGeneration: false}
+		call(c)
+		require.Equal(t, http.StatusForbidden, c.Writer.Status())
+	}
+}
+
 func TestChatCompletionsRejectsGPTImageModelsBeforeScheduling(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

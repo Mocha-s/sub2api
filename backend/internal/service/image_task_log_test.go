@@ -18,6 +18,29 @@ type imageLogMemoryRepo struct {
 	err   error
 }
 
+func TestImageTaskLogRetainsChatImages(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			repo := &imageLogMemoryRepo{}
+			logs := NewImageTaskLogService(repo, nil)
+			defer logs.Stop()
+			entry := &ImageTaskLogEntry{UserID: 7}
+			logs.Start(t.Context(), entry)
+			image := `{"type":"image_url","image_url":{"url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(b64BackfillPNGBytes) + `"}}`
+			capture := NewImageTaskLogCapture()
+			if stream {
+				capture.Write([]byte(`data: {"choices":[{"delta":{"images":[`+image+`]}}]}`+"\n\ndata: [DONE]\n\n"), true)
+			} else {
+				capture.Write([]byte(`{"choices":[{"message":{"images":[`+image+`]}}]}`), false)
+			}
+			out, failed := capture.Result(stream)
+			logs.Finish(t.Context(), entry, 200, out, failed)
+			require.Equal(t, 1, repo.entry.SuccessCount)
+			require.Equal(t, b64BackfillPNGBytes, repo.entry.Results[0].Data)
+		})
+	}
+}
+
 func TestImageTaskLogRetainsGeminiOutputs(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {

@@ -10,19 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type plazaAccountsStub map[int64][]Account
-
-func (s plazaAccountsStub) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, _ []string, _ bool) ([]Account, error) {
-	return s[*groupID], nil
-}
-
-func plazaManagedAccount(id int64, rate float64) Account {
-	return Account{ID: id, RateMultiplier: &rate, Credentials: map[string]any{pricingManagedByCredentialKey: pricingManagedByAPIPricingSync}}
-}
-
-// newCompositePlazaService 组装：聚合分组 10 → 目标 20(openai, 优先) / 30(anthropic)；
-// 聚合分组另直挂一个渠道模型，用来证明配置了目标分组后不再按直挂口径展示。
-func newCompositePlazaService(dynamic bool, accounts plazaAccountsStub) *ModelPlazaService {
+func newCompositePlazaService(dynamic bool) *ModelPlazaService {
 	groups := []Group{
 		{ID: 10, Name: "composite", Platform: PlatformComposite, RateMultiplier: 1, Status: StatusActive, DynamicRateBillingEnabled: dynamic},
 		{ID: 20, Name: "oa", Platform: PlatformOpenAI, RateMultiplier: 0.5, Status: StatusActive},
@@ -39,7 +27,7 @@ func newCompositePlazaService(dynamic bool, accounts plazaAccountsStub) *ModelPl
 		{ID: 2, CompositeGroupID: 10, TargetGroupID: 30, Priority: 2, Enabled: true, TargetGroup: &groups[2]},
 	}})
 	svc := newPlazaService(channels, groups, nil)
-	svc.SetCompositeSupport(resolver, accounts)
+	svc.SetCompositeSupport(resolver)
 	return svc
 }
 
@@ -54,69 +42,65 @@ func plazaGroupByID(t *testing.T, groups []PlazaGroup, id int64) PlazaGroup {
 	return PlazaGroup{}
 }
 
-func TestListPlazaGroups_CompositeExpandsTargetsWithManagedRate(t *testing.T) {
-	svc := newCompositePlazaService(true, plazaAccountsStub{
-		20: {plazaManagedAccount(1, 0.3), plazaManagedAccount(2, 0.3)},
-		30: {{ID: 3}}, // 非托管账号：按聚合分组倍率计费
-	})
-
-	out, err := svc.ListGroups(context.Background())
+func TestListPlazaGroups_CompositeExpandsTargetsWithTheirRates(t *testing.T) {
+	out, err := newCompositePlazaService(true).ListGroups(context.Background())
 	require.NoError(t, err)
 	composite := plazaGroupByID(t, out, 10)
-	target := plazaGroupByID(t, out, 20)
-
 	require.Len(t, composite.Models, 2)
 	claude, gpt := composite.Models[0], composite.Models[1]
 	require.Equal(t, "claude-sonnet-4-5", claude.Name)
-	require.Equal(t, PlatformAnthropic, claude.Platform)
-	require.Nil(t, claude.RateMultiplier, "非托管目标回落到聚合分组倍率")
+	require.Equal(t, testPtrFloat64(0.8), claude.RateMultiplier)
 	require.Equal(t, "gpt-5.5", gpt.Name)
 	require.Equal(t, PlatformOpenAI, gpt.Platform)
-	require.NotNil(t, gpt.RateMultiplier)
-	require.InDelta(t, 0.3, *gpt.RateMultiplier, 1e-12)
-	require.Equal(t, target.Models[0].Pricing, gpt.Pricing, "价格取命中目标分组的展示价")
-	require.Nil(t, target.Models[0].RateMultiplier, "目标分组自身条目不受聚合展开影响")
+	require.Equal(t, testPtrFloat64(0.5), gpt.RateMultiplier)
+	target := plazaGroupByID(t, out, 20)
+	require.Equal(t, target.Models[0].Pricing, gpt.Pricing)
+	require.Nil(t, target.Models[0].RateMultiplier)
 }
 
-func TestListPlazaGroups_CompositeManagedRateFallsBack(t *testing.T) {
-	cases := map[string]struct {
-		dynamic  bool
-		accounts plazaAccountsStub
-	}{
-		"动态倍率关闭":   {false, plazaAccountsStub{20: {plazaManagedAccount(1, 0.3)}}},
-		"托管倍率不一致":  {true, plazaAccountsStub{20: {plazaManagedAccount(1, 0.3), plazaManagedAccount(2, 0.4)}}},
-		"托管与非托管混合": {true, plazaAccountsStub{20: {plazaManagedAccount(1, 0.3), {ID: 2}}}},
-		"没有账号":     {true, plazaAccountsStub{}},
+func TestListPlazaGroups_CompositeGeminiQuoteFollowsGroupSwitch(t *testing.T) {
+	const banana, banana8K = "gemini-nano-banana-3", "gemini-nano-banana-3-8K"
+	groups := []Group{
+		{ID: 15, Platform: PlatformGemini, Status: StatusActive, RateMultiplier: 0.151, AllowImageGeneration: true},
+		{ID: 41, Platform: PlatformComposite, Status: StatusActive, RateMultiplier: 1, DynamicRateBillingEnabled: true},
 	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			out, err := newCompositePlazaService(tc.dynamic, tc.accounts).ListGroups(context.Background())
-			require.NoError(t, err)
-			for _, m := range plazaGroupByID(t, out, 10).Models {
-				require.Nil(t, m.RateMultiplier, m.Name)
-			}
-		})
+	channel := Channel{Status: StatusActive, GroupIDs: []int64{15}, ModelPricing: []ChannelModelPricing{
+		{Platform: PlatformGemini, Models: []string{banana}, BillingMode: BillingModeImage, PerRequestPrice: testPtrFloat64(1.5)},
+		{Platform: PlatformGemini, Models: []string{banana8K}, BillingMode: BillingModeImage, PerRequestPrice: testPtrFloat64(2.5), Intervals: []PricingInterval{{TierLabel: "8K", PerRequestPrice: testPtrFloat64(2.5)}}},
+	}}
+	resolver := NewCompositeRouteResolver(compositeRouteRepoStub{})
+	resolver.SetTargetRepository(compositeTargetRepoStub{targets: []CompositeGroupTarget{
+		{CompositeGroupID: 41, TargetGroupID: 15, Enabled: true, TargetGroup: &groups[0]},
+	}})
+	svc := newPlazaService([]Channel{channel}, groups, nil)
+	svc.SetCompositeSupport(resolver)
+	quote := func() map[string]PlazaModel {
+		t.Helper()
+		out, err := svc.ListGroups(context.Background())
+		require.NoError(t, err)
+		models := plazaModelsByName(plazaGroupByID(t, out, 41).Models)
+		require.Len(t, models, 2)
+		return models
 	}
-}
+	models := quote()
+	for _, name := range []string{banana, banana8K} {
+		require.Equal(t, testPtrFloat64(0.151), models[name].RateMultiplier, name)
+	}
+	require.InDelta(t, 0.2265, *models[banana].Pricing.PerRequestPrice**models[banana].RateMultiplier, 1e-12)
+	require.InDelta(t, 0.3775, *models[banana8K].Pricing.PerRequestPrice**models[banana8K].RateMultiplier, 1e-12)
 
-// 生产组 28：账号倍率各异，但每个模型只由映射认领它的账号服务，计费按该账号倍率。
-func TestListPlazaGroups_CompositeManagedRateUsesAccountsServingTheModel(t *testing.T) {
-	serving := plazaManagedAccount(1, 0.3)
-	serving.Credentials["model_mapping"] = map[string]any{"gpt-5.5": "gpt-5.5"}
-	other := plazaManagedAccount(2, 0.4)
-	other.Credentials["model_mapping"] = map[string]any{"seedance-x": "seedance-x"}
-	svc := newCompositePlazaService(true, plazaAccountsStub{20: {serving, other}})
-
-	out, err := svc.ListGroups(context.Background())
-	require.NoError(t, err)
-	for _, m := range plazaGroupByID(t, out, 10).Models {
-		if m.Name == "gpt-5.5" {
-			require.NotNil(t, m.RateMultiplier)
-			require.InDelta(t, 0.3, *m.RateMultiplier, 1e-12)
-			return
-		}
+	// 复用同一份路由缓存，目标组倍率和开关应立即反映在报价上。
+	groups[0].RateMultiplier = 0.2
+	models = quote()
+	for _, name := range []string{banana, banana8K} {
+		require.Equal(t, testPtrFloat64(0.2), models[name].RateMultiplier, name)
 	}
-	t.Fatal("gpt-5.5 not listed")
+	groups[1].DynamicRateBillingEnabled = false
+	groups[1].RateMultiplier = 0.8
+	models = quote()
+	for _, name := range []string{banana, banana8K} {
+		require.Nil(t, models[name].RateMultiplier, name)
+	}
 }
 
 func TestListPlazaGroups_CompositeWithoutTargetsKeepsDirectChannels(t *testing.T) {
@@ -124,7 +108,7 @@ func TestListPlazaGroups_CompositeWithoutTargetsKeepsDirectChannels(t *testing.T
 	svc := newPlazaService([]Channel{plazaPricedChannel(1, "direct", []int64{10}, PlatformOpenAI, "gpt-5.5")}, groups, nil)
 	resolver := NewCompositeRouteResolver(compositeRouteRepoStub{})
 	resolver.SetTargetRepository(compositeTargetRepoStub{})
-	svc.SetCompositeSupport(resolver, plazaAccountsStub{})
+	svc.SetCompositeSupport(resolver)
 
 	out, err := svc.ListGroups(context.Background())
 	require.NoError(t, err)
@@ -132,17 +116,8 @@ func TestListPlazaGroups_CompositeWithoutTargetsKeepsDirectChannels(t *testing.T
 	require.Equal(t, []string{"gpt-5.5"}, []string{out[0].Models[0].Name})
 }
 
-func TestPlazaManagedTargetRate_RoundsFloatNoise(t *testing.T) {
-	a := plazaManagedAccount(1, 0.151)
-	a.Credentials[pricingMarkupFactorCredentialKey] = 3.0
-	b := plazaManagedAccount(2, 0.453)
-	got := plazaManagedTargetRate([]Account{a, b})
-	require.NotNil(t, got, "噪声不应让同一倍率被判为不一致")
-	require.Equal(t, 0.453, *got)
-}
-
 func TestListPlazaGroups_CompositeKeepsUpstreamStatus(t *testing.T) {
-	svc := newCompositePlazaService(false, plazaAccountsStub{})
+	svc := newCompositePlazaService(false)
 	status := &UpstreamModelStatusService{}
 	status.view.Store(&upstreamStatusView{byModel: map[upstreamStatusKey][]UpstreamModelStatus{
 		{20, PlatformOpenAI, "gpt-5.5"}: {{Level: UpstreamStatusOK, UpdatedAt: time.Now()}},
@@ -152,12 +127,6 @@ func TestListPlazaGroups_CompositeKeepsUpstreamStatus(t *testing.T) {
 	out, err := svc.ListGroups(context.Background())
 	require.NoError(t, err)
 	require.NotNil(t, plazaGroupByID(t, out, 20).Models[0].Status, "普通分组状态不受影响")
-	var gpt *PlazaModel
-	for i, m := range plazaGroupByID(t, out, 10).Models {
-		if m.Name == "gpt-5.5" {
-			gpt = &plazaGroupByID(t, out, 10).Models[i]
-		}
-	}
-	require.NotNil(t, gpt)
-	require.NotNil(t, gpt.Status, "聚合分组沿用命中目标分组的线路状态")
+	models := plazaModelsByName(plazaGroupByID(t, out, 10).Models)
+	require.NotNil(t, models["gpt-5.5"].Status, "聚合分组沿用命中目标分组的线路状态")
 }

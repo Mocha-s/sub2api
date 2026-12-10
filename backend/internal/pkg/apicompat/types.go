@@ -421,8 +421,17 @@ type ResponsesOutput struct {
 	// type=custom_tool_call（custom/freeform 工具，input 为自由文本）
 	Input string `json:"input,omitempty"`
 
+	// type=image_generation_call. Other tool types can have unrelated result shapes.
+	ImageGeneration *ResponsesGeneratedImage `json:"-"`
+
 	// type=web_search_call
 	Action *WebSearchAction `json:"action,omitempty"`
+}
+
+type ResponsesGeneratedImage struct {
+	Result       string `json:"result,omitempty"`
+	OutputFormat string `json:"output_format,omitempty"`
+	Size         string `json:"size,omitempty"`
 }
 
 // MarshalJSON 处理 tool_search_call 项的线上形态（复用 CallID/Arguments 字段）：
@@ -431,6 +440,12 @@ type ResponsesOutput struct {
 // 序列化，输出逐字节不变。
 func (o ResponsesOutput) MarshalJSON() ([]byte, error) {
 	type responsesOutputAlias ResponsesOutput
+	if o.Type == "image_generation_call" {
+		return json.Marshal(struct {
+			responsesOutputAlias
+			*ResponsesGeneratedImage
+		}{responsesOutputAlias(o), o.ImageGeneration})
+	}
 	if o.Type != "tool_search_call" {
 		return json.Marshal(responsesOutputAlias(o))
 	}
@@ -458,6 +473,18 @@ func (o *ResponsesOutput) UnmarshalJSON(data []byte) error {
 	}
 	if err := json.Unmarshal(data, &kind); err != nil {
 		return err
+	}
+	if kind.Type == "image_generation_call" {
+		var image struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			ResponsesGeneratedImage
+		}
+		if err := json.Unmarshal(data, &image); err != nil {
+			return err
+		}
+		*o = ResponsesOutput{Type: kind.Type, ID: image.ID, Status: image.Status, ImageGeneration: &image.ResponsesGeneratedImage}
+		return nil
 	}
 	if kind.Type != "tool_search_call" {
 		var decoded responsesOutputAlias
@@ -675,6 +702,7 @@ type ChatCompletionsRequest struct {
 	StreamOptions       *ChatStreamOptions `json:"stream_options,omitempty"`
 	Tools               []ChatTool         `json:"tools,omitempty"`
 	ParallelToolCalls   *bool              `json:"parallel_tool_calls,omitempty"`
+	Modalities          []string           `json:"modalities,omitempty"`
 	ToolChoice          json.RawMessage    `json:"tool_choice,omitempty"`
 	ReasoningEffort     string             `json:"reasoning_effort,omitempty"` // "low" | "medium" | "high" | "xhigh"
 	ServiceTier         string             `json:"service_tier,omitempty"`
@@ -693,14 +721,15 @@ type ChatStreamOptions struct {
 
 // ChatMessage is a single message in the Chat Completions conversation.
 type ChatMessage struct {
-	Role             string          `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
-	Content          json.RawMessage `json:"content,omitempty"`
-	Refusal          string          `json:"refusal,omitempty"`
-	ReasoningContent string          `json:"reasoning_content,omitempty"`
-	Reasoning        string          `json:"reasoning,omitempty"`
-	Name             string          `json:"name,omitempty"`
-	ToolCalls        []ChatToolCall  `json:"tool_calls,omitempty"`
-	ToolCallID       string          `json:"tool_call_id,omitempty"`
+	Role             string            `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
+	Content          json.RawMessage   `json:"content,omitempty"`
+	Refusal          string            `json:"refusal,omitempty"`
+	ReasoningContent string            `json:"reasoning_content,omitempty"`
+	Reasoning        string            `json:"reasoning,omitempty"`
+	Name             string            `json:"name,omitempty"`
+	ToolCalls        []ChatToolCall    `json:"tool_calls,omitempty"`
+	ToolCallID       string            `json:"tool_call_id,omitempty"`
+	Images           []ChatContentPart `json:"images,omitempty"`
 
 	// Legacy function calling
 	FunctionCall *ChatFunctionCall `json:"function_call,omitempty"`
@@ -713,6 +742,11 @@ type ChatContentPart struct {
 	Text                  string          `json:"text,omitempty"`
 	ImageURL              *ChatImageURL   `json:"image_url,omitempty"`
 	File                  *ChatFile       `json:"file,omitempty"`
+}
+
+// NewChatImage wraps an image URL for choices[].message.images or delta.images.
+func NewChatImage(url string) ChatContentPart {
+	return ChatContentPart{Type: "image_url", ImageURL: &ChatImageURL{URL: url}}
 }
 
 // ChatImageURL contains the URL for an image content part.
@@ -834,12 +868,13 @@ type ChatChunkChoice struct {
 
 // ChatDelta carries incremental content in a streaming chunk.
 type ChatDelta struct {
-	Role             string         `json:"role,omitempty"`
-	Content          *string        `json:"content,omitempty"` // pointer: omit when not present, null vs "" matters
-	Refusal          *string        `json:"refusal,omitempty"`
-	ReasoningContent *string        `json:"reasoning_content,omitempty"`
-	Reasoning        *string        `json:"reasoning,omitempty"`
-	ToolCalls        []ChatToolCall `json:"tool_calls,omitempty"`
+	Role             string            `json:"role,omitempty"`
+	Content          *string           `json:"content,omitempty"` // pointer: omit when not present, null vs "" matters
+	Refusal          *string           `json:"refusal,omitempty"`
+	ReasoningContent *string           `json:"reasoning_content,omitempty"`
+	Reasoning        *string           `json:"reasoning,omitempty"`
+	ToolCalls        []ChatToolCall    `json:"tool_calls,omitempty"`
+	Images           []ChatContentPart `json:"images,omitempty"`
 }
 
 func (m ChatMessage) reasoningText() string {

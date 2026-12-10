@@ -34,8 +34,7 @@ type PlazaModel struct {
 	TimePricing *TimePricingSchedule
 	// Status 上游可用状态；无数据为 nil。
 	Status *UpstreamModelStatus
-	// RateMultiplier 该模型固定的实付倍率，覆盖分组/用户专属倍率；nil 表示按分组口径。
-	// 仅聚合分组命中托管账号的目标分组时给出（见 plazaManagedTargetRate）。
+	// RateMultiplier 为动态聚合报价使用的目标组倍率，已包含对应计费模式的独立倍率。
 	RateMultiplier *float64
 }
 
@@ -89,9 +88,8 @@ type ModelPlazaService struct {
 	resolver       *ModelPricingResolver
 	statusService  *UpstreamModelStatusService
 
-	compositeRoutes   *CompositeRouteResolver
-	compositeAccounts plazaAccountLister
-	compositeCache    *gocache.Cache
+	compositeRoutes *CompositeRouteResolver
+	compositeCache  *gocache.Cache
 }
 
 // NewModelPlazaService 创建模型广场服务。

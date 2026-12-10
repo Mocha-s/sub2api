@@ -488,7 +488,7 @@ const rows = computed<PlazaRow[]>(() =>
   })
 )
 
-/** 模型固定倍率(聚合分组命中托管账号的目标分组)优先,否则用分组/专属倍率。 */
+/** 动态报价使用目标组在此计费模式下的倍率。 */
 function rateFor(m: PlazaModel): number {
   return m.rate_multiplier ?? effectiveRate.value
 }
@@ -513,6 +513,7 @@ function usesIndependentMediaRate(m: PlazaModel): boolean {
 
 /** 非 token 行的生效倍率，图片和视频可分别覆盖通用倍率。 */
 function requestRate(m: PlazaModel): number {
+  if (m.rate_multiplier != null) return m.rate_multiplier
   if (isVideoBillingMode(billingMode(m)) && props.videoRateIndependent === true) {
     return Math.max(0, props.videoRateMultiplier ?? 1)
   }

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 )
 
 // ForwardAsChatCompletions serves OpenAI Chat Completions clients through
@@ -67,7 +70,7 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 		return nil, fmt.Errorf("marshal chat completions compat request: %w", err)
 	}
 
-	return s.forwardClaudeBodyAsChatCompletions(ctx, c, account, claudeBody, originalModel, clientStream, includeUsage, startTime)
+	return s.forwardClaudeBodyAsChatCompletions(ctx, c, account, claudeBody, originalModel, clientStream, includeUsage, startTime, len(ccReq.Modalities) == 0, ChatRequestsImageOutput(originalModel, body))
 }
 
 func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
@@ -79,6 +82,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	clientStream bool,
 	includeUsage bool,
 	startTime time.Time,
+	legacyMarkdown, imageGeneration bool,
 ) (*ForwardResult, error) {
 	var req struct {
 		Model  string `json:"model"`
@@ -99,6 +103,16 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	geminiReq, err := convertClaudeMessagesToGeminiGenerateContent(claudeBody)
 	if err != nil {
 		return nil, s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+	}
+	imageGeneration = imageGeneration || ChatRequestsImageOutput(mappedModel, nil)
+	if imageGeneration {
+		if !GroupAllowsImageGeneration(apiKeyGroup(getAPIKeyFromContext(c))) {
+			return nil, s.writeChatCompletionsError(c, http.StatusForbidden, "permission_error", ImageGenerationPermissionMessage())
+		}
+		geminiReq, err = sjson.SetBytes(geminiReq, "generationConfig.responseModalities", []string{"TEXT", "IMAGE"})
+		if err != nil {
+			return nil, err
+		}
 	}
 	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
 	geminiReq = applyGeminiCompatThinkingConfig(geminiReq, claudeBody, mappedModel, clientStream)
@@ -250,58 +264,97 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 
 	var usage *ClaudeUsage
 	var firstTokenMs *int
+	images := geminiChatImages{required: imageGeneration, legacyMarkdown: legacyMarkdown}
 	if clientStream {
-		streamRes, err := s.handleChatCompletionsStreamingResponseFromGemini(c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, includeUsage)
+		streamRes, err := s.handleChatCompletionsStreamingResponseFromGemini(c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, includeUsage, &images)
 		if err != nil {
 			return nil, err
 		}
-		usage = streamRes.usage
-		firstTokenMs = streamRes.firstTokenMs
-	} else if useUpstreamStream {
-		collected, usageObj, err := collectGeminiSSE(resp.Body, account.Type == AccountTypeOAuth)
-		if err != nil {
-			return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream stream")
+		usage, firstTokenMs = streamRes.usage, streamRes.firstTokenMs
+	} else {
+		var parsed map[string]any
+		var raw []byte
+		var collectedImages []apicompat.ChatContentPart
+		if useUpstreamStream {
+			parsed, usage, _, err = collectGeminiSSEObserved(resp.Body, account.Type == AccountTypeOAuth, func(payload []byte) {
+				var event map[string]any
+				if json.Unmarshal(payload, &event) == nil {
+					collectedImages = append(collectedImages, images.collect(event)...)
+				}
+			})
+			if err == nil {
+				raw, err = json.Marshal(parsed)
+			}
+		} else {
+			raw, err = ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+			if err != nil {
+				return nil, err
+			}
+			if account.Type == AccountTypeOAuth {
+				raw, err = unwrapGeminiResponse(raw)
+			}
+			if err == nil {
+				err = json.Unmarshal(raw, &parsed)
+			}
+			if err == nil {
+				collectedImages = images.collect(parsed)
+			}
 		}
-		collectedBytes, _ := json.Marshal(collected)
-		chatResp, usageObj2, err := geminiResponseToChatCompletions(collected, originalModel, collectedBytes, usageObj)
+		if err != nil {
+			return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream response")
+		}
+		if images.required && len(collectedImages) == 0 {
+			return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", geminiChatNoImage)
+		}
+		var chatResp *apicompat.ChatCompletionsResponse
+		chatResp, usage, err = geminiResponseToChatCompletions(parsed, originalModel, raw, usage, false)
 		if err != nil {
 			return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
 		}
-		c.JSON(http.StatusOK, chatResp)
-		usage = usageObj2
-	} else {
-		usageResp, err := s.handleChatCompletionsNonStreamingResponseFromGemini(c, resp, originalModel, account.Type == AccountTypeOAuth)
-		if err != nil {
-			return nil, err
+		msg := &chatResp.Choices[0].Message
+		msg.Images = collectedImages
+		if legacyMarkdown && len(msg.Images) > 0 {
+			var text string
+			if len(msg.Content) > 0 {
+				if err := json.Unmarshal(msg.Content, &text); err != nil {
+					return nil, err
+				}
+			}
+			msg.Content, err = json.Marshal(text + chatImagesMarkdown(msg.Images))
+			if err != nil {
+				return nil, err
+			}
 		}
-		usage = usageResp
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		c.Header("Content-Type", "application/json; charset=utf-8")
+		c.JSON(http.StatusOK, chatResp)
+		if len(c.Errors) == 0 {
+			images.delivered = len(collectedImages)
+		}
 	}
 
 	if usage == nil {
 		usage = &ClaudeUsage{}
 	}
 
-	imageCount := 0
-	imageInputSize := s.extractImageInputSize(claudeBody)
+	imageInputSize := s.extractImageInputSize(geminiReq)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
-	if isImageGenerationModel(originalModel) {
-		imageCount = 1
-	}
 
 	return &ForwardResult{
-		RequestID:        requestID,
-		UpstreamHeaders:  resp.Header,
-		Usage:            *usage,
-		Model:            originalModel,
-		UpstreamModel:    mappedModel,
-		Stream:           clientStream,
-		Duration:         time.Since(startTime),
-		FirstTokenMs:     firstTokenMs,
-		ReasoningEffort:  reasoningEffort,
-		ImageCount:       imageCount,
-		ImageSize:        imageSize,
-		ImageInputSize:   imageInputSize,
-		ClientDisconnect: false,
+		RequestID:           requestID,
+		UpstreamHeaders:     resp.Header,
+		Usage:               *usage,
+		Model:               originalModel,
+		UpstreamModel:       mappedModel,
+		Stream:              clientStream,
+		Duration:            time.Since(startTime),
+		FirstTokenMs:        firstTokenMs,
+		ReasoningEffort:     reasoningEffort,
+		ImageCount:          images.delivered,
+		DeliveredImageCount: images.delivered,
+		ImageSize:           imageSize,
+		ImageInputSize:      imageInputSize,
+		ClientDisconnect:    images.disconnected,
 	}, nil
 }
 
@@ -442,44 +495,60 @@ func (s *GeminiMessagesCompatService) buildGeminiChatCompletionsUpstreamRequestF
 	}
 }
 
-func (s *GeminiMessagesCompatService) handleChatCompletionsNonStreamingResponseFromGemini(
-	c *gin.Context,
-	resp *http.Response,
-	originalModel string,
-	isOAuth bool,
-) (*ClaudeUsage, error) {
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
-	if err != nil {
-		return nil, err
-	}
-	if isOAuth {
-		if unwrappedBody, uwErr := unwrapGeminiResponse(respBody); uwErr == nil {
-			respBody = unwrappedBody
+const geminiChatNoImage = "Gemini returned no image output"
+
+type geminiChatImages struct {
+	required, legacyMarkdown, disconnected bool
+	delivered                              int
+	seen                                   map[[sha256.Size]byte]struct{}
+}
+
+func (g *geminiChatImages) collect(event map[string]any) []apicompat.ChatContentPart {
+	var images []apicompat.ChatContentPart
+	for _, part := range extractGeminiParts(event) {
+		inline, ok := firstMap(part["inlineData"], part["inline_data"])
+		if !ok || isGeminiThoughtPart(part) {
+			continue
 		}
+		mime := firstNonEmpty(batchImageMapString(inline, "mimeType"), batchImageMapString(inline, "mime_type"))
+		encoded := strings.TrimSpace(batchImageMapString(inline, "data"))
+		if !isGeminiInlineImageMIMEType(mime) || encoded == "" {
+			continue
+		}
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || detectedImageContentType(data) != mime {
+			continue
+		}
+		hash := sha256.Sum256(data)
+		if _, duplicate := g.seen[hash]; duplicate {
+			continue
+		}
+		if g.seen == nil {
+			g.seen = make(map[[sha256.Size]byte]struct{})
+		}
+		g.seen[hash] = struct{}{}
+		images = append(images, apicompat.NewChatImage("data:"+mime+";base64,"+encoded))
 	}
+	return images
+}
 
-	var geminiResp map[string]any
-	if err := json.Unmarshal(respBody, &geminiResp); err != nil {
-		return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
+func chatImagesMarkdown(images []apicompat.ChatContentPart) string {
+	var text strings.Builder
+	for _, image := range images {
+		text.WriteString("![image](")
+		text.WriteString(image.ImageURL.URL)
+		text.WriteByte(')')
 	}
-
-	chatResp, usage, err := geminiResponseToChatCompletions(geminiResp, originalModel, respBody, nil)
-	if err != nil {
-		return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
-	}
-
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	c.JSON(http.StatusOK, chatResp)
-	return usage, nil
+	return text.String()
 }
 
 func geminiResponseToChatCompletions(
 	geminiResp map[string]any,
 	originalModel string,
 	rawData []byte,
-	usageOverride *ClaudeUsage,
+	usageOverride *ClaudeUsage, includeInlineData bool,
 ) (*apicompat.ChatCompletionsResponse, *ClaudeUsage, error) {
-	claudeRespMap, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, rawData, true)
+	claudeRespMap, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, rawData, includeInlineData)
 	if usageOverride != nil && (usageOverride.InputTokens > 0 || usageOverride.OutputTokens > 0 || usageOverride.CacheReadInputTokens > 0) {
 		usage = usageOverride
 		if usageMap, ok := claudeRespMap["usage"].(map[string]any); ok {
@@ -507,7 +576,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	startTime time.Time,
 	originalModel string,
 	isOAuth bool,
-	includeUsage bool,
+	includeUsage bool, images *geminiChatImages,
 ) (*geminiStreamResult, error) {
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -539,6 +608,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 			return false
 		}
 		if _, err := io.WriteString(c.Writer, sse); err != nil {
+			images.disconnected = true
 			return true
 		}
 		return false
@@ -634,6 +704,19 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 							usage = *u
 						}
 
+						if output := images.collect(geminiResp); len(output) > 0 {
+							delta := apicompat.ChatDelta{Images: output}
+							if images.legacyMarkdown {
+								markdown := chatImagesMarkdown(output)
+								delta.Content = &markdown
+							}
+							chunk := apicompat.ChatCompletionsChunk{ID: ccState.ID, Model: originalModel, Object: "chat.completion.chunk", Created: ccState.Created, Choices: []apicompat.ChatChunkChoice{{Delta: delta}}}
+							if writeChatChunk(chunk) {
+								return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
+							}
+							images.delivered += len(output)
+							flusher.Flush()
+						}
 						for _, part := range extractGeminiParts(geminiResp) {
 							if text, ok := part["text"].(string); ok && isGeminiThoughtPart(part) {
 								delta, newSeen := computeGeminiTextDelta(seenThought, text)
@@ -792,6 +875,12 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, nil
 	}
 
+	if images.required && images.delivered == 0 {
+		payload, _ := json.Marshal(gin.H{"error": gin.H{"type": "upstream_error", "code": "image_generation_failed", "message": geminiChatNoImage}})
+		_, _ = fmt.Fprintf(c.Writer, "data: %s\n\ndata: [DONE]\n\n", payload)
+		flusher.Flush()
+		return nil, errors.New(geminiChatNoImage)
+	}
 	stopReason := mapGeminiFinishReasonToClaudeStopReason(finishReason)
 	if sawToolUse {
 		stopReason = "tool_use"

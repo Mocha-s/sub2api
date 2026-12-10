@@ -161,7 +161,7 @@ func (s *ImageTaskLogService) finish(ctx context.Context, e *ImageTaskLogEntry, 
 		if response := event.Get("response"); response.Exists() {
 			event = response
 		}
-		items = geminiImageTaskLogItems(event)
+		items = imageTaskOutputItems(event)
 	}
 	if len(items) > 0 {
 		e.ItemCount = len(items)
@@ -377,11 +377,33 @@ func (c *ImageTaskLogCapture) consume(data []byte) {
 		if response := event.Get("response"); response.Exists() {
 			event = response
 		}
-		for _, item := range geminiImageTaskLogItems(event) {
+		for _, item := range imageTaskOutputItems(event) {
 			c.completed = true
 			c.add(item)
 		}
 	}
+}
+
+func imageTaskOutputItems(event gjson.Result) []gjson.Result {
+	if choices := event.Get("choices"); choices.IsArray() {
+		var items []gjson.Result
+		for _, choice := range choices.Array() {
+			message := choice.Get("message")
+			if !message.Exists() {
+				message = choice.Get("delta")
+			}
+			for _, img := range message.Get("images").Array() {
+				if url := img.Get("image_url"); img.Get("type").String() == "image_url" && url.Get("url").String() != "" {
+					items = append(items, url)
+					if len(items) == imageTaskLogMaxItems {
+						return items
+					}
+				}
+			}
+		}
+		return items
+	}
+	return geminiImageTaskLogItems(event)
 }
 
 func geminiImageTaskLogItems(event gjson.Result) []gjson.Result {

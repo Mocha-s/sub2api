@@ -578,7 +578,7 @@ describe('PlazaModelPricingTable', () => {
     expect(wrapper.text()).toContain('OpenAI')
   })
 
-  it('模型自带倍率(聚合分组托管账号)覆盖分组/专属倍率,其余模型仍按专属倍率', () => {
+  it('动态报价使用目标分组倍率，其余模型仍按用户专属倍率', () => {
     const managed = tokenModel({ name: 'managed', rate_multiplier: 0.3 })
     const plain = tokenModel({ name: 'plain' })
     const wrapper = mountTable([managed, plain], 1, 0.8)
@@ -592,13 +592,16 @@ describe('PlazaModelPricingTable', () => {
     expect(rows[1].find('.line-through').text()).toBe('1x')
   })
 
-  it('模型自带倍率不覆盖生图独立倍率', () => {
-    const model = tokenModel({ name: 'img', rate_multiplier: 0.3, official_pricing: null })
+  it('动态报价使用原分组图片倍率，关闭后使用聚合分组图片倍率', async () => {
+    const model = tokenModel({ name: 'gemini-nano-banana-3', rate_multiplier: 0.151, official_pricing: null })
     model.pricing!.billing_mode = 'image'
-    model.pricing!.per_request_price = 0.02
-    const wrapper = mountTable([model], 0.1, null, { imageRateIndependent: true, imageRateMultiplier: 1 })
-    expect(wrapper.findAll('tbody tr td').at(-1)!.text()).toBe('1x')
-    expect(wrapper.text()).toContain('$0.02')
+    model.pricing!.per_request_price = 1.5
+    const wrapper = mountTable([model], 1, null, { imageRateIndependent: true, imageRateMultiplier: 0.5 })
+    expect(wrapper.findAll('tbody tr td').at(-1)!.text()).toBe('0.151x')
+    expect(wrapper.text()).toContain('$0.2265')
+    await wrapper.setProps({ models: [{ ...model, rate_multiplier: undefined }] })
+    expect(wrapper.findAll('tbody tr td').at(-1)!.text()).toBe('0.5x')
+    expect(wrapper.text()).toContain('$0.75')
   })
 })
 

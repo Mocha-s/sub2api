@@ -78,6 +78,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	reqModel := modelResult.String()
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
+	imageIntent := service.ChatRequestsImageOutput(reqModel, body) || service.IsExplicitImageGenerationIntent("/v1/chat/completions", reqModel, body)
+	if imageIntent {
+		defer startChatImageTaskLog(c, h.imageLogs, reqModel, body)()
+	}
 	if !compositeTargetPlatformResolved(c, apiKey, reqModel) {
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by composite groups")
 		return
@@ -92,6 +96,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	}
 	if service.IsGPTImageGenerationModel(reqModel) {
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "This model is not supported on the Chat Completions endpoint")
+		return
+	}
+	if imageIntent && !service.GroupAllowsImageGeneration(apiKey.Group) {
+		h.chatCompletionsErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
@@ -351,6 +359,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		// 6. Record usage
+		if raw, ok := c.Get(imageTaskLogEntryKey); ok && result != nil {
+			raw.(*service.ImageTaskLogEntry).RequestID = service.ResolveUsageBillingRequestID(c.Request.Context(), result.RequestID)
+		}
 		userAgent := c.GetHeader("User-Agent")
 		clientIP := ip.GetClientIP(c)
 		requestPayloadHash := service.HashUsageRequestPayload(body)

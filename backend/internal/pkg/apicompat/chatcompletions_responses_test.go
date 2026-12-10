@@ -33,6 +33,55 @@ func TestChatCompletionsToResponses_BasicText(t *testing.T) {
 	assert.Equal(t, "user", items[0].Role)
 }
 
+func TestResponsesToChatCompletions_GeneratedImages(t *testing.T) {
+	var response ResponsesResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"status":"completed","output":[
+		{"type":"message","content":[{"type":"output_text","text":"done"}]},
+		{"type":"image_generation_call","id":"ig_1","result":"YWJj","output_format":"jpeg"},
+		{"type":"image_generation_call","id":"ig_1","result":"YWJj","output_format":"jpeg"},
+		{"type":"image_generation_call","id":"ig_2","result":"ZGVm"},
+		{"type":"image_generation_call","id":"ig_3","partial_image_b64":"preview"},
+		{"type":"function_call","call_id":"fn1","name":"lookup","arguments":"{}"}
+	]}`), &response))
+	choice := ResponsesToChatCompletions(&response, "gpt").Choices[0]
+	message, err := json.Marshal(choice.Message)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"role":"assistant","content":"done","tool_calls":[{"id":"fn1","type":"function","function":{"name":"lookup","arguments":"{}"}}],"images":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,YWJj"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,ZGVm"}}]}`, string(message))
+	require.Equal(t, "tool_calls", choice.FinishReason)
+}
+
+func TestResponsesEventToChatChunks_OnlyFinalImages(t *testing.T) {
+	state := NewResponsesEventToChatState()
+	doneImage := `{"type":"image_generation_call","id":"first","result":"YWJj","output_format":"webp"}`
+	for _, step := range []struct {
+		event  string
+		images []string
+	}{
+		{`{"type":"response.image_generation_call.partial_image","partial_image_b64":"preview"}`, nil},
+		{`{"type":"response.output_item.added","item":` + doneImage + `}`, nil},
+		{`{"type":"response.output_item.done","item":` + doneImage + `}`, []string{"data:image/webp;base64,YWJj"}},
+		{`{"type":"response.output_item.done","item":` + doneImage + `}`, nil},
+		{`{"type":"response.completed","response":{"status":"completed","output":[` + doneImage + `,{"type":"image_generation_call","result":"ZGVm"}]}}`, []string{"data:image/png;base64,ZGVm"}},
+	} {
+		var event ResponsesStreamEvent
+		require.NoError(t, json.Unmarshal([]byte(step.event), &event))
+		var images []string
+		sawFinish := false
+		for _, chunk := range ResponsesEventToChatChunks(&event, state) {
+			for _, choice := range chunk.Choices {
+				for _, img := range choice.Delta.Images {
+					require.False(t, sawFinish)
+					require.Equal(t, "image_url", img.Type)
+					images = append(images, img.ImageURL.URL)
+				}
+				sawFinish = choice.FinishReason != nil
+			}
+		}
+		require.Equal(t, step.images, images, step.event)
+		require.Equal(t, event.Type == "response.completed", sawFinish)
+	}
+}
+
 func TestUsageConversionsPreserveCacheWriteTokens(t *testing.T) {
 	var responsesUsage ResponsesUsage
 	require.NoError(t, json.Unmarshal([]byte(`{
