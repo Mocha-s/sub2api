@@ -2496,6 +2496,7 @@ const upstreamModelNotFoundReason = "upstream_404_model_not_found"
 const upstreamModelNotFound401Reason = "upstream_401_model_not_found"
 const upstreamCodexPlanGatedModelCooldown = 30 * time.Minute
 const upstreamCodexPlanGatedModelReason = "upstream_400_codex_plan_gated_model"
+const upstreamImageModelUnsupportedReason = "upstream_image_model_unsupported"
 const tempUnschedBodyMaxBytes = 64 << 10
 const tempUnschedMessageMaxBytes = 2048
 
@@ -2523,6 +2524,8 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 		cooldown, reason = upstreamModelNotFoundCooldown, upstreamModelNotFound401Reason
 	case isOpenAIOAuthAccount(account) && isOpenAICodexPlanGatedModelError(statusCode, responseBody):
 		cooldown, reason = upstreamCodexPlanGatedModelCooldown, upstreamCodexPlanGatedModelReason
+	case OpenAIImagesEndpointFromContext(ctx) && isUpstreamImageModelUnsupported(statusCode, responseBody):
+		cooldown, reason = upstreamModelNotFoundCooldown, upstreamImageModelUnsupportedReason
 	default:
 		return false
 	}

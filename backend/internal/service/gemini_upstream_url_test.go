@@ -46,6 +46,12 @@ func TestBuildGeminiAIStudioModelActionURL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, base+"/v1beta/models/gemini-3.1-flash-image:generateContent", got)
 
+	for _, suffix := range []string{"/v1", "/v1beta/"} {
+		got, err = buildGeminiAIStudioModelActionURL(base+"/proxy"+suffix, "gemini-nano-banana-3", "generateContent", false)
+		require.NoError(t, err)
+		require.Equal(t, base+"/proxy/v1beta/models/gemini-nano-banana-3:generateContent", got)
+	}
+
 	got, err = buildGeminiAIStudioModelActionURL(base, "[yu]gemini-3.1-flash-image-preview", "generateContent", false)
 	require.NoError(t, err)
 	require.Equal(t, base+"/v1beta/models/[yu]gemini-3.1-flash-image-preview:generateContent", got)

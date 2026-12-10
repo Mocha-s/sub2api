@@ -361,6 +361,21 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_RejectsNonImageModel(t *te
 	require.ErrorContains(t, err, `images endpoint requires an image model, got "gpt-5.4"`)
 }
 
+func TestOpenAIImagesGeminiFamilyRequiresAPIKey(t *testing.T) {
+	for _, model := range []string{"nanobanana-3", "vendor-BANANA-next", "gemini-nano-banana-3", "vendor-gemini-image-next", "gemini-3.1-flash-image"} {
+		t.Run(model, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			parsed, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, []byte(fmt.Sprintf(`{"model":%q,"prompt":"draw"}`, model)))
+			require.NoError(t, err)
+			require.Equal(t, model, parsed.Model)
+			require.Equal(t, OpenAIImagesCapabilityAPIKey, parsed.RequiredCapability)
+			require.Equal(t, OpenAIImagesCapabilityAPIKey, (&OpenAIImagesRequest{RequiredCapability: OpenAIImagesCapabilityNative}).RequiredCapabilityForModel(model))
+		})
+	}
+	require.False(t, IsImageGenerationIntent(openAIResponsesEndpoint, "vendor-gemini-image-next", nil))
+}
+
 func TestOpenAIGatewayServiceParseOpenAIImagesRequest_AllowsGrokImageModels(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

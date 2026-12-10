@@ -197,6 +197,9 @@ func TestGetUpstreamEndpointUsesOpenAIRuntimeOverride(t *testing.T) {
 
 	service.SetActualOpenAIUpstreamEndpoint(c, EndpointChatCompletions)
 	require.Equal(t, EndpointChatCompletions, GetUpstreamEndpoint(c, service.PlatformOpenAI))
+
+	service.SetActualOpenAIUpstreamEndpoint(c, "/v1/images/edits")
+	require.Equal(t, "/v1/images/edits", GetUpstreamEndpoint(c, service.PlatformGemini))
 }
 
 func TestResolveOpenAIUpstreamEndpointPrefersForwardResult(t *testing.T) {

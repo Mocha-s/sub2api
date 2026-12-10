@@ -5,6 +5,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -355,4 +356,57 @@ func TestIsOpenAIImageCapabilityLossError(t *testing.T) {
 	require.True(t, isOpenAIImageCapabilityLossError(http.StatusBadRequest, capabilityLossBody))
 	require.False(t, isOpenAIImageCapabilityLossError(http.StatusBadRequest, genericBadRequestBody))
 	require.False(t, isOpenAIImageCapabilityLossError(http.StatusTooManyRequests, capabilityLossBody))
+}
+
+// 2026-12 实测：中转站对不支持的图片模型/端点返回 404（Images API not supported）、
+// 500（only imagen）或 503（no available channel）；这些都是该账号的能力缺口，应换号并按
+// 账号+模型冷却。尺寸等请求错误（400 invalid_size）不换号，避免坏请求打遍号池。
+func TestOpenAIGatewayServiceForwardImages_UnsupportedImageModelFailsOverAndCools(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		failover bool
+	}{
+		{"images_api_404", http.StatusNotFound, `{"error":{"type":"not_found_error","message":"Images API is not supported for this platform"}}`, true},
+		{"only_imagen_500", http.StatusInternalServerError, `{"error":{"message":"not supported model for image generation, only imagen models are supported"}}`, true},
+		{"no_channel_503", http.StatusServiceUnavailable, `{"error":{"message":"No available channel for model gemini-nano-banana-3 under group default"}}`, true},
+		{"invalid_size_400", http.StatusBadRequest, `{"error":{"code":"invalid_size","message":"该档位不支持跨档分辨率"}}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &modelNotFoundAccountRepoStub{}
+			body := []byte(`{"model":"seedream-4","prompt":"draw a cat"}`)
+			req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = req
+			svc := &OpenAIGatewayService{
+				cfg:              &config.Config{},
+				accountRepo:      repo,
+				rateLimitService: &RateLimitService{accountRepo: repo},
+				httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: tc.status,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}},
+			}
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+			account := &Account{ID: 301, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "sk-test"}}
+
+			_, err = svc.ForwardImages(WithOpenAIImagesEndpoint(context.Background()), c, account, body, parsed, "")
+
+			var failoverErr *UpstreamFailoverError
+			require.Equal(t, tc.failover, errors.As(err, &failoverErr), "err=%v", err)
+			if tc.failover {
+				require.Len(t, repo.modelRateLimitCalls, 1)
+				require.Equal(t, "seedream-4", repo.modelRateLimitCalls[0].scope)
+				require.Equal(t, upstreamImageModelUnsupportedReason, repo.modelRateLimitCalls[0].reason)
+			} else {
+				require.Empty(t, repo.modelRateLimitCalls)
+			}
+		})
+	}
 }

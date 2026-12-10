@@ -22,6 +22,19 @@ func isModelNotFoundError(statusCode int, body []byte) bool {
 	return isUpstreamModelNotFoundError(statusCode, body) || statusCode == http.StatusNotFound
 }
 
+// isUpstreamImageModelUnsupported reports that this account cannot serve the
+// requested image model or endpoint while another account may: relays wrap it
+// as 404 (Images API absent), 500 ("only imagen models are supported") or 503
+// ("No available channel for model"). Request faults such as invalid sizes are
+// excluded so a bad request is not replayed across the pool.
+func isUpstreamImageModelUnsupported(statusCode int, body []byte) bool {
+	if statusCode == http.StatusNotFound || isOpenAICompatibleModelNotFoundBody(body) {
+		return true
+	}
+	normalized := normalizeModelNotFoundBody(body)
+	return strings.Contains(normalized, "not supported model") || strings.Contains(normalized, "no available channel for model")
+}
+
 // openAICodexPlanGatedModelPhrase matches the deterministic Codex 400 returned
 // when a ChatGPT OAuth account's plan cannot serve the requested model, e.g.
 // {"detail":"The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account."}
