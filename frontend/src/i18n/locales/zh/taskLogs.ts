@@ -7,7 +7,7 @@ export default {
     userId: '用户 ID',
     empty: '暂无任务',
     batchItems: '{total} 张（{success} 成功）',
-    imageItems: '{total} 张（{success} 成功）',
+    imageItems: '{total} 张（已保存 {saved} 张）',
     requestModes: { sync: '同步', async: '异步' },
     preview: '预览',
     videoPreview: '视频预览',

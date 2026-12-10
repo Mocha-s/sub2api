@@ -61,6 +61,9 @@ const (
 // 可通过 gateway.upstream_response_read_max_bytes 配置项覆盖。
 const DefaultUpstreamResponseReadMaxBytes int64 = 128 * 1024 * 1024
 
+// DefaultImageResponseReadMaxBytes 为原生生图响应预留空间，包括 base64 的编码开销。
+const DefaultImageResponseReadMaxBytes int64 = 384 << 20
+
 // DefaultModelsListReadMaxBytes 上游模型列表响应体的默认读取上限。
 // 可通过 gateway.models_list_read_max_bytes 配置项覆盖。
 const DefaultModelsListReadMaxBytes int64 = 8 * 1024 * 1024
@@ -1019,6 +1022,7 @@ type GatewayConfig struct {
 	TextMaxBodySize int64 `mapstructure:"text_max_body_size"`
 	// 非流式上游响应体读取上限（字节），用于防止无界读取导致内存放大
 	UpstreamResponseReadMaxBytes int64 `mapstructure:"upstream_response_read_max_bytes"`
+	ImageResponseReadMaxBytes    int64 `mapstructure:"image_response_read_max_bytes"`
 	// 上游模型列表响应体读取上限（字节）
 	ModelsListReadMaxBytes int64 `mapstructure:"models_list_read_max_bytes"`
 	// 代理探测响应体读取上限（字节）
@@ -2563,6 +2567,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
 	viper.SetDefault("gateway.text_max_body_size", int64(32*1024*1024))
 	viper.SetDefault("gateway.upstream_response_read_max_bytes", DefaultUpstreamResponseReadMaxBytes)
+	viper.SetDefault("gateway.image_response_read_max_bytes", DefaultImageResponseReadMaxBytes)
 	viper.SetDefault("gateway.models_list_read_max_bytes", DefaultModelsListReadMaxBytes)
 	viper.SetDefault("gateway.proxy_probe_response_read_max_bytes", int64(1024*1024))
 	viper.SetDefault("gateway.gemini_debug_response_headers", false)
@@ -3390,6 +3395,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.UpstreamResponseReadMaxBytes <= 0 {
 		return fmt.Errorf("gateway.upstream_response_read_max_bytes must be positive")
+	}
+	if c.Gateway.ImageResponseReadMaxBytes <= 0 || c.Gateway.ImageResponseReadMaxBytes > 1<<30 {
+		return fmt.Errorf("gateway.image_response_read_max_bytes must be positive and at most 1 GiB")
 	}
 	if c.Gateway.ModelsListReadMaxBytes <= 0 {
 		return fmt.Errorf("gateway.models_list_read_max_bytes must be positive")

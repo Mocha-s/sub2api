@@ -3,7 +3,11 @@
 package repository
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"image"
+	"image/png"
 	"slices"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 )
 
 func TestTaskLogRepositoryLegacyVideoMetadata(t *testing.T) {
@@ -125,6 +130,69 @@ func TestImageTaskLogRepositoryRetainsResultsOwnershipAndBilling(t *testing.T) {
 	require.True(t, *rows[0].CostKnown)
 }
 
+func TestImageTaskLogRepositoryLargeResult(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes a 96 MiB PNG to PostgreSQL")
+	}
+	ctx := t.Context()
+	f := newVideoSettlementFixture(t, false, false)
+	repo := NewImageTaskLogRepository(integrationDB)
+	logs := service.NewImageTaskLogService(repo, nil)
+	t.Cleanup(logs.Stop)
+	now := time.Now()
+	e := &service.ImageTaskLogEntry{TaskID: "img_" + uuid.NewString(), UserID: f.userID, APIKeyID: f.apiKeyID, RequestMode: "sync",
+		Status: "processing", ItemCount: 2, CreatedAt: now, DeadlineAt: now.Add(time.Hour)}
+	require.NoError(t, repo.Save(ctx, e))
+	// 复用一行像素构造真实 8K PNG，使测试的输入内存与图像高度无关。
+	row := make([]byte, 8192*4)
+	for i := 3; i < len(row); i += 4 {
+		row[i] = 255
+	}
+	var buf bytes.Buffer
+	buf.Grow(97 << 20)
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	require.NoError(t, encoder.Encode(&buf, &image.RGBA{Pix: row, Rect: image.Rect(0, 0, 8192, 4096)}))
+	data := buf.Bytes()
+	require.Greater(t, base64.StdEncoding.EncodedLen(len(data)), 128<<20)
+	e.Status, e.SuccessCount, e.FinishedAt = "completed", 2, &now
+	e.Results = []service.ImageTaskLogResult{{Data: data, ContentType: "image/png"}, {Data: []byte("GIF89asmall"), ContentType: "image/gif"}}
+	require.NoError(t, repo.Save(ctx, e))
+
+	// Reapplying the migration on populated tables must preserve the saved bytes.
+	ddl, err := migrations.FS.ReadFile("266_image_task_log_results.sql")
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, string(ddl))
+	require.NoError(t, err)
+	e.Status, e.Results = "failed", nil
+	require.NoError(t, repo.Save(ctx, e))
+	var metadata string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT results::text FROM image_task_logs WHERE task_id=$1`, e.TaskID).Scan(&metadata))
+	require.JSONEq(t, `[{"content_type":"image/png"},{"data":"R0lGODlhc21hbGw=","content_type":"image/gif"}]`, metadata)
+	body, contentType, err := logs.Content(ctx, e.UserID, e.TaskID, 0)
+	require.NoError(t, err)
+	require.Equal(t, "image/png", contentType)
+	require.True(t, bytes.Equal(body, data), "downloaded bytes differ")
+	body, _, err = logs.Content(ctx, e.UserID, e.TaskID, 1)
+	require.NoError(t, err)
+	require.Equal(t, []byte("GIF89asmall"), body)
+	_, _, err = logs.Content(ctx, f.userID+1, e.TaskID, 0)
+	require.ErrorIs(t, err, service.ErrImageTaskNotFound)
+
+	old := now.Add(-73 * time.Hour)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE image_task_logs SET finished_at=$2,deadline_at=$2 WHERE task_id=$1`, e.TaskID, old)
+	require.NoError(t, err)
+	_, _, err = logs.Content(ctx, e.UserID, e.TaskID, 0)
+	require.ErrorIs(t, err, service.ErrImageTaskNotFound)
+	require.NoError(t, repo.(*imageTaskLogRepository).CleanupExpired(ctx, now, 100))
+	e.FinishedAt, e.DeadlineAt, e.Results = &now, old, []service.ImageTaskLogResult{{Data: data}}
+	require.NoError(t, repo.Save(ctx, e))
+	var count int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM image_task_log_results WHERE task_id=$1`, e.TaskID).Scan(&count))
+	require.Zero(t, count)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM image_task_logs WHERE task_id=$1`, e.TaskID).Scan(&count))
+	require.Zero(t, count)
+}
+
 func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
 	ctx := t.Context()
 	owner := newVideoSettlementFixture(t, false, false)
@@ -150,7 +218,8 @@ func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
 		VALUES ($1,$2,$3,$4,'vertex','imagen','completed',1,1)`, batchID, member.userID, member.apiKeyID, team.ID)
 	images := NewImageTaskLogRepository(integrationDB)
 	now := time.Now()
-	png := []byte("\x89PNG\r\n\x1a\n")
+	png := make([]byte, (1<<20)+1)
+	copy(png, "\x89PNG\r\n\x1a\n")
 	require.NoError(t, images.Save(ctx, &service.ImageTaskLogEntry{TaskID: imageID, UserID: member.userID, APIKeyID: member.apiKeyID,
 		TeamID: &team.ID, RequestMode: "async", Platform: "openai", Model: "image", Status: "completed", ItemCount: 1, SuccessCount: 1,
 		CreatedAt: now, FinishedAt: &now, DeadlineAt: now.Add(time.Hour), Results: []service.ImageTaskLogResult{{Data: png}}}))

@@ -247,6 +247,8 @@ type ImageTaskLogCapture struct {
 	stored                                                 int
 	discardLine, discardEvent, overflow, completed, failed bool
 	upstream                                               bool
+	nativeResults                                          []ImageTaskLogResult
+	nativeSlot                                             bool
 }
 
 const imageTaskLogCaptureKey = "image_task_log_capture"
@@ -277,12 +279,82 @@ func observeImageTaskLogEvent(c *gin.Context, data []byte) {
 	}
 }
 
+// 解析大图的并发许可仍在持有中。最多两个请求可在移交留存队列或异步存储时等待。
+var nativeImageCaptureSlots = make(chan struct{}, 2)
+
+func releaseNativeImageCaptureSlot() {
+	<-nativeImageCaptureSlots
+}
+
+func (c *ImageTaskLogCapture) ReleaseNativeResults() {
+	c.nativeResults = nil
+	if c.nativeSlot {
+		c.nativeSlot = false
+		releaseNativeImageCaptureSlot()
+	}
+}
+
+func (c *ImageTaskLogCapture) NativeResultCount() (int, bool) {
+	if c == nil || len(c.nativeResults) == 0 {
+		return 0, false
+	}
+	return len(c.nativeResults), true
+}
+
+func captureNativeImageTaskResults(c *gin.Context, results []ImageTaskLogResult) {
+	value, ok := c.Get(imageTaskLogCaptureKey)
+	if !ok || len(results) == 0 {
+		return
+	}
+	capture := value.(*ImageTaskLogCapture)
+	if !capture.nativeSlot {
+		nativeImageCaptureSlots <- struct{}{}
+		capture.nativeSlot = true
+	}
+	// 等保活写入完成，再把日志来源切换到经校验的原始字节。
+	StopOpenAIImagesJSONKeepaliveCommitted(c)
+	capture.nativeResults = results
+	capture.body = nil
+}
+
+// FinishNativeCapture 异步保存已生成的原图。队列满时等待空位，避免丢图。
+func (s *ImageTaskLogService) FinishNativeCapture(e ImageTaskLogEntry, capture *ImageTaskLogCapture) bool {
+	if capture == nil || len(capture.nativeResults) == 0 {
+		return false
+	}
+	e.Results = capture.nativeResults
+	// Transfer the bounded native-image slot to the persistence worker so queued BYTEA writes cannot accumulate unbounded image memory.
+	nativeSlot := capture.nativeSlot
+	capture.nativeSlot = false
+	capture.nativeResults = nil
+	e.Status = ImageTaskStatusCompleted
+	e.ItemCount, e.SuccessCount = len(e.Results), len(e.Results)
+	e.ErrorCode, e.ErrorMessage = "", ""
+	now := time.Now().UTC()
+	e.FinishedAt = &now
+	s.retention.Submit(func() {
+		if nativeSlot {
+			defer releaseNativeImageCaptureSlot()
+		}
+		// 大图涉及多次数据库写入，沿用单独的超时，独立于客户端请求生命周期。
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := s.repo.Save(ctx, &e); err != nil {
+			logger.L().Warn("image_task_log.native_result_save_failed", zap.String("task_id", e.TaskID), zap.Error(err))
+			e.Results, e.SuccessCount = nil, 0
+			e.ErrorCode, e.ErrorMessage = "result_unavailable", "Generation succeeded; the result could not be saved."
+			s.Save(s.workCtx, &e)
+		}
+	})
+	return true
+}
+
 func NewImageTaskLogCapture() *ImageTaskLogCapture {
 	return &ImageTaskLogCapture{limit: ImageTaskLogMaxResultBytes}
 }
 
 func (c *ImageTaskLogCapture) Write(p []byte, sse bool) {
-	if sse && c.upstream {
+	if len(c.nativeResults) > 0 || (sse && c.upstream) {
 		return
 	}
 	if !sse {

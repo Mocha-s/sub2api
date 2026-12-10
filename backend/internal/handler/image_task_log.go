@@ -88,12 +88,15 @@ func startImageTaskLogEntry(c *gin.Context, logs *service.ImageTaskLogService, e
 	service.SetImageTaskLogCapture(c, writer.capture)
 	c.Writer = writer
 	return func() {
+		c.Writer = writer.ResponseWriter
+		if logs.FinishNativeCapture(*entry, writer.capture) {
+			return
+		}
 		body, failed := writer.capture.Result(writer.sse)
 		status := writer.Status()
 		if c.Request.Context().Err() != nil && len(body) == 0 {
 			status = http.StatusGatewayTimeout
 		}
-		c.Writer = writer.ResponseWriter
 		logs.FinishAsync(*entry, status, body, failed)
 	}
 }

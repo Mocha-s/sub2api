@@ -213,6 +213,10 @@ func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id str
 }
 
 func (s *ImageTaskService) Complete(ctx context.Context, id string, statusCode int, result json.RawMessage) error {
+	return s.CompleteWithCapture(ctx, id, statusCode, result, nil)
+}
+
+func (s *ImageTaskService) CompleteWithCapture(ctx context.Context, id string, statusCode int, result json.RawMessage, capture *ImageTaskLogCapture) error {
 	if s == nil || s.store == nil {
 		return ErrImageTaskUnavailable
 	}
@@ -227,7 +231,12 @@ func (s *ImageTaskService) Complete(ctx context.Context, id string, statusCode i
 		return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "upstream returned a non-JSON image response"))
 	}
 	if uploader, _ := s.current(); uploader != nil {
-		rewritten, err := uploader.Rewrite(ctx, id, result)
+		var rewritten json.RawMessage
+		if capture != nil && len(capture.nativeResults) > 0 && uploader.storage != nil {
+			rewritten, err = uploader.rewriteNativeResults(ctx, id, result, capture.nativeResults)
+		} else {
+			rewritten, err = uploader.Rewrite(ctx, id, result)
+		}
 		if err != nil {
 			// 转存失败不回退存 base64，避免大 blob 撑爆 Redis：直接把任务标记为失败。
 			logger.L().Error("image_task.offload_failed", zap.String("task_id", id), zap.Error(err))

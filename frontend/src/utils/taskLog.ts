@@ -23,7 +23,7 @@ export function taskSummary(row: TaskLog, t: Translate): string {
     parts.push(t('taskLogs.batchItems', { total: row.item_count ?? 0, success: row.success_count ?? 0 }))
   } else {
     if (row.request_mode) parts.push(t(`taskLogs.requestModes.${row.request_mode}`))
-    parts.push(t('taskLogs.imageItems', { total: row.item_count ?? 0, success: row.success_count ?? 0 }))
+    parts.push(t('taskLogs.imageItems', { total: row.item_count ?? 0, saved: row.success_count ?? 0 }))
   }
   parts.push(row.cost_known === false ? '—' : `$${row.cost_usd.toFixed(4)}`)
   return parts.join(' · ')

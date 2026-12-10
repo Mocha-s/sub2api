@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"strconv"
@@ -183,7 +184,8 @@ func (h *TaskLogHandler) imageContent(c *gin.Context, userID int64) {
 	}
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
-	c.Data(http.StatusOK, contentType, data)
+	c.Header("Content-Type", contentType)
+	http.ServeContent(c.Writer, c.Request, "", time.Time{}, bytes.NewReader(data))
 }
 
 // BatchImageDownload 打包下载本人的批量图片结果。

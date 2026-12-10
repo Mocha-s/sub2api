@@ -504,6 +504,12 @@ func applyOpenAIImagesDefaults(req *OpenAIImagesRequest) {
 	}
 	if strings.TrimSpace(req.Model) != "" {
 		req.Model = strings.TrimSpace(req.Model)
+		// Extract size tier from Gemini model suffix (e.g., -8K, -4K, -2K, -1K)
+		if req.Size == "" && IsGeminiImagesFamily(req.Model) {
+			if size := extractGeminiImageSizeSuffix(req.Model); size != "" {
+				req.Size = size
+			}
+		}
 		return
 	}
 	req.Model = "gpt-image-2"
@@ -586,6 +592,20 @@ func normalizeOpenAIImagesEndpointPath(path string) string {
 	default:
 		return ""
 	}
+}
+
+// extractGeminiImageSizeSuffix 从 Gemini 图片模型名中提取尺寸后缀（-8K、-4K、-2K、-1K）。
+// 例如：gemini-nano-banana-3-8K -> 8K，gemini-nano-banana-3 -> ""。
+func extractGeminiImageSizeSuffix(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	// Try suffixes in descending order to match the longest first
+	for _, suffix := range []string{"-8k", "-4k", "-2k", "-1k"} {
+		if strings.HasSuffix(model, suffix) {
+			// Return uppercase tier without the dash (e.g., "8K" not "-8k")
+			return strings.ToUpper(strings.TrimPrefix(suffix, "-"))
+		}
+	}
+	return ""
 }
 
 func classifyOpenAIImagesCapability(req *OpenAIImagesRequest) OpenAIImagesCapability {

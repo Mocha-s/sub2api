@@ -7,7 +7,7 @@ export default {
     userId: 'User ID',
     empty: 'No tasks yet',
     batchItems: '{total} images ({success} succeeded)',
-    imageItems: '{total} images ({success} succeeded)',
+    imageItems: '{total} images ({saved} saved)',
     requestModes: { sync: 'Synchronous', async: 'Asynchronous' },
     preview: 'Preview',
     videoPreview: 'Video preview',

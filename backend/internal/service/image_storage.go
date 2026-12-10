@@ -110,6 +110,32 @@ func (u *ImageResultUploader) Rewrite(ctx context.Context, taskID string, result
 	return out, nil
 }
 
+// rewriteNativeResults 使用同一次上游响应已校验的字节转存；只复制响应中的元数据。
+func (u *ImageResultUploader) rewriteNativeResults(ctx context.Context, taskID string, result json.RawMessage, images []ImageTaskLogResult) (json.RawMessage, error) {
+	array := parseRawJSONView(result).Get("data")
+	if !array.IsArray() || array.Index <= 0 || len(array.Array()) != len(images) {
+		return nil, errors.New("image result does not match the generated image count")
+	}
+	items := make([]map[string]string, 0, len(images))
+	for i, image := range images {
+		url, err := u.storage.Save(ctx, u.buildKey(taskID, i, image.ContentType), image.ContentType, image.Data)
+		if err != nil {
+			return nil, fmt.Errorf("image %d: upload: %w", i, err)
+		}
+		items = append(items, map[string]string{"url": url})
+	}
+	// 使用原数组的字节区间，将大字段一次替换成短链接；保留 size、model 和 usage。
+	links, err := json.Marshal(items)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(result)-len(array.Raw)+len(links))
+	out = append(out, result[:array.Index]...)
+	out = append(out, links...)
+	out = append(out, result[array.Index+len(array.Raw):]...)
+	return out, nil
+}
+
 func (u *ImageResultUploader) fetchImageBytes(ctx context.Context, item map[string]json.RawMessage) ([]byte, string, error) {
 	if raw, ok := item["b64_json"]; ok {
 		var b64 string

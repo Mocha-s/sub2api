@@ -247,6 +247,8 @@ gateway:
   # Max bytes to read for non-stream upstream responses (default: 8MB)
   # 非流式上游响应体读取上限（默认 8MB）
   upstream_response_read_max_bytes: 8388608
+  # Gemini 原生生图及编辑响应的独立上限，包含 JSON 和 base64 编码（默认 384 MiB）。
+  image_response_read_max_bytes: 402653184
   # Max bytes to read for upstream model-list responses (default: 8MB)
   # 上游模型列表响应体读取上限（默认 8MB）
   models_list_read_max_bytes: 8388608

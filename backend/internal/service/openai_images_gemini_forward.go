@@ -1,17 +1,22 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -162,46 +167,176 @@ func geminiImagesGeometry(size, quality string) (map[string]string, error) {
 	return fields, nil
 }
 
+// At most two requests at a time may retain a maximum-size response and decoded image set.
+var nativeImageResponseSlots = make(chan struct{}, 2)
+
+func readNativeImageResponseBody(resp *http.Response, cfg *config.Config, c *gin.Context) ([]byte, error) {
+	maxBytes := config.DefaultImageResponseReadMaxBytes
+	if cfg != nil && cfg.Gateway.ImageResponseReadMaxBytes > 0 {
+		maxBytes = cfg.Gateway.ImageResponseReadMaxBytes
+	}
+	body, err := readUpstreamResponseBodyLimited(resp.Body, maxBytes)
+	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			setOpsUpstreamError(c, http.StatusBadGateway, "upstream response too large", "")
+			openAITooLargeError(c)
+		}
+		return nil, err
+	}
+	return body, nil
+}
+
+// Avoid allocating a gjson.Result slice proportional to the number of candidates or parts.
+func nativeImageArray(array gjson.Result) iter.Seq[gjson.Result] {
+	return func(yield func(gjson.Result) bool) {
+		if array.IsArray() {
+			array.ForEach(func(_, value gjson.Result) bool { return yield(value) })
+		}
+	}
+}
+
+// The signal detector normally extracts the primary candidate as a JSON string. On
+// a successful image response that candidate alone can span hundreds of MiB.
+func nativeImageSignal(body []byte, root gjson.Result) (geminiResponseSignal, bool) {
+	if !root.IsObject() {
+		return detectGeminiResponseSignalInBody(body)
+	}
+	if inner := root.Get("response"); inner.IsObject() {
+		root = inner
+	}
+	if root.Get("error").IsObject() || root.Get("promptFeedback.blockReason").String() != "" {
+		return detectGeminiResponseSignalInBody(body)
+	}
+	for candidate := range nativeImageArray(root.Get("candidates")) {
+		if candidate.Get("index").Int() == 0 {
+			if isGeminiContentFilterFinishReason(strings.ToUpper(strings.TrimSpace(candidate.Get("finishReason").String()))) {
+				return detectGeminiResponseSignalInBody(body)
+			}
+			break
+		}
+	}
+	return geminiResponseSignal{}, false
+}
+
+func nativeGeminiImageResults(root gjson.Result) (results []ImageTaskLogResult, sizes []string, firstSize string, err error) {
+	for candidate := range nativeImageArray(root.Get("candidates")) {
+		for part := range nativeImageArray(candidate.Get("content.parts")) {
+			inline := part.Get("inlineData")
+			if !inline.IsObject() {
+				inline = part.Get("inline_data")
+			}
+			mimeType := strings.TrimSpace(inline.Get("mimeType").Str)
+			if mimeType == "" {
+				mimeType = strings.TrimSpace(inline.Get("mime_type").Str)
+			}
+			if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+				continue
+			}
+			encoded := strings.TrimSpace(inline.Get("data").Str)
+			if encoded == "" {
+				continue
+			}
+			data, err := base64.StdEncoding.DecodeString(encoded)
+			contentType := detectedImageContentType(data)
+			if _, allowed := openAIImageBackfillContentTypes[contentType]; err != nil || !allowed {
+				return nil, nil, "", errors.New("invalid Gemini image output")
+			}
+			size := nativeImageDimensions(data)
+			if size != "" {
+				sizes = append(sizes, size)
+			}
+			if len(results) == 0 {
+				firstSize = size
+			}
+			results = append(results, ImageTaskLogResult{Data: data, ContentType: contentType})
+		}
+	}
+	if len(results) == 0 {
+		return nil, nil, "", errors.New("Gemini returned no image output")
+	}
+	return results, sizes, firstSize, nil
+}
+
+func nativeImageDimensions(data []byte) string {
+	if width, height, ok := detectOpenAIWebPDimensions(data); ok {
+		return fmt.Sprintf("%dx%d", width, height)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data[:min(int64(len(data)), maxOpenAIImageDimensionProbeBytes)]))
+	if err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		return fmt.Sprintf("%dx%d", cfg.Width, cfg.Height)
+	}
+	return ""
+}
+
+// A write failure ends delivery immediately. The upstream already produced these billable images.
+func writeNativeImageJSON(w io.Writer, metadata []byte, results []ImageTaskLogResult, format string) {
+	out := bufio.NewWriterSize(w, 32<<10)
+	_, _ = out.Write(metadata[:len(metadata)-1]) // append data to the JSON metadata object
+	_, _ = out.WriteString(`,"data":[`)
+	for i, img := range results {
+		if i > 0 {
+			_ = out.WriteByte(',')
+		}
+		if format == "url" {
+			_, _ = out.WriteString(`{"url":"data:` + img.ContentType + `;base64,`)
+		} else {
+			_, _ = out.WriteString(`{"b64_json":"`)
+		}
+		enc := base64.NewEncoder(base64.StdEncoding, out)
+		if _, err := enc.Write(img.Data); err != nil {
+			return
+		}
+		if err := enc.Close(); err != nil {
+			return
+		}
+		_, _ = out.WriteString(`"}`)
+	}
+	_, _ = out.WriteString(`]}`)
+	_ = out.Flush()
+}
+
 func (s *OpenAIGatewayService) writeNativeImagesResponse(c *gin.Context, resp *http.Response, parsed *OpenAIImagesRequest, model string) (OpenAIUsage, int, []string, error) {
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	nativeImageResponseSlots <- struct{}{}
+	defer func() { <-nativeImageResponseSlots }()
+	body, err := readNativeImageResponseBody(resp, s.cfg, c)
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err
 	}
-	if sig, ok := detectGeminiResponseSignalInBody(body); ok {
+	if !json.Valid(body) {
+		return OpenAIUsage{}, 0, nil, errors.New("invalid Gemini image response")
+	}
+	root := parseRawJSONView(body)
+	if sig, ok := nativeImageSignal(body, root); ok {
 		return OpenAIUsage{}, 0, nil, &OpenAIImagesUpstreamError{StatusCode: sig.Status, ErrorType: "upstream_error", Code: sig.Reason, Message: sanitizeUpstreamErrorMessage(sig.Message)}
 	}
-	var images []openAIResponsesImageResult
-	for _, img := range extractBatchImageInlineImages(gjson.GetBytes(body, "candidates").Value()) {
-		data, err := base64.StdEncoding.DecodeString(img.Base64Data)
-		if err != nil || !isBackfillImageContent(data) {
-			return OpenAIUsage{}, 0, nil, errors.New("invalid Gemini image output")
-		}
-		images = append(images, openAIResponsesImageResult{Result: img.Base64Data, OutputFormat: strings.TrimPrefix(detectedImageContentType(data), "image/")})
-	}
-	if len(images) == 0 {
-		return OpenAIUsage{}, 0, nil, errors.New("Gemini returned no image output")
-	}
-	meta := openAIResponsesImageResult{Model: model}
-	reconcileOpenAIResponsesImageResultSizes(images, &meta)
-	u := extractGeminiUsage(body)
-	usage := claudeUsageToOpenAIUsage(u)
-	var usageRaw []byte
-	if u != nil {
-		usage.ImageOutputTokens = u.ImageOutputTokens
-		usageRaw, err = json.Marshal(usage)
-		if err != nil {
-			return OpenAIUsage{}, 0, nil, err
-		}
-	}
-	result, err := buildOpenAIImagesAPIResponse(images, 0, usageRaw, meta, parsed.ResponseFormat)
+	results, sizes, firstSize, err := nativeGeminiImageResults(root)
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err
 	}
+	u := extractGeminiUsage(body)
+	usage := claudeUsageToOpenAIUsage(u)
+	meta := struct {
+		Created int64        `json:"created"`
+		Size    string       `json:"size,omitempty"`
+		Model   string       `json:"model,omitempty"`
+		Usage   *OpenAIUsage `json:"usage,omitempty"`
+	}{Created: time.Now().Unix(), Size: firstSize, Model: model}
+	if u != nil {
+		usage.ImageOutputTokens = u.ImageOutputTokens
+		meta.Usage = &usage
+	}
+	metadata, err := json.Marshal(meta)
+	if err != nil {
+		return OpenAIUsage{}, 0, nil, err
+	}
+	captureNativeImageTaskResults(c, results)
 	if rid := resp.Header.Get("x-request-id"); rid != "" {
 		c.Header("x-request-id", rid)
 	}
-	c.Data(http.StatusOK, "application/json", result)
-	return usage, len(images), openAIResponsesImageResultSizes(images), nil
+	c.Header("Content-Type", "application/json")
+	c.Status(http.StatusOK)
+	writeNativeImageJSON(c.Writer, metadata, results, parsed.ResponseFormat)
+	return usage, len(results), sizes, nil
 }
 
 func (s *OpenAIGatewayService) fetchGeminiReferenceImage(ctx context.Context, account *Account, imageURL string) ([]byte, string, error) {

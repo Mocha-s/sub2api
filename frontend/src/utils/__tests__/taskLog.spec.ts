@@ -52,7 +52,7 @@ describe('taskLog utils', () => {
 
   it('图片费用尚未关联账单时不显示为免费', () => {
     const image = row({ type: 'image', model: 'imagen', request_mode: 'async', item_count: 2, success_count: 2, cost_usd: 0, cost_known: false })
-    expect(taskSummary(image, t)).toBe('imagen · taskLogs.requestModes.async:{} · taskLogs.imageItems:{"total":2,"success":2} · —')
+    expect(taskSummary(image, t)).toBe('imagen · taskLogs.requestModes.async:{} · taskLogs.imageItems:{"total":2,"saved":2} · —')
     expect(taskSummary({ ...image, cost_known: true }, t)).toContain('$0.0000')
   })
 

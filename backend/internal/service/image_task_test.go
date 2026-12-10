@@ -92,6 +92,25 @@ func TestImageTaskServicePersistsAndRestoresPricingAt(t *testing.T) {
 	require.Equal(t, frozen, OpenAIPricingAtFromContext(svc.WithPricingContext(context.Background(), created.ID)))
 }
 
+func TestAsyncNativeImageStoresOriginalBytesAndPollableURL(t *testing.T) {
+	storage := &fakeImageStorage{}
+	svc := NewImageTaskServiceWithUploader(&imageTaskMemoryStore{}, NewImageResultUploader(storage, "images/", 4, nil), time.Hour, time.Minute)
+	owner := ImageTaskOwner{UserID: 7, APIKeyID: 9}
+	task, err := svc.Create(t.Context(), owner)
+	require.NoError(t, err)
+	payload := json.RawMessage(`{"model":"gemini-image","size":"1x1","data":[{"url":"data:image/png;base64,iVBORw0KGgo="}]}`)
+	capture := &ImageTaskLogCapture{nativeResults: []ImageTaskLogResult{{Data: []byte("\x89PNG\r\n\x1a\n"), ContentType: "image/png"}}}
+	require.NoError(t, svc.CompleteWithCapture(t.Context(), task.ID, http.StatusOK, payload, capture))
+	got, err := svc.Get(t.Context(), owner, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, ImageTaskStatusCompleted, got.Status)
+	require.Equal(t, "https://cdn.test/images/"+task.ID+"-0.png", got.ImageURL)
+	require.Contains(t, string(got.Result), `"size":"1x1"`)
+	require.NotContains(t, string(got.Result), "base64")
+	require.Len(t, storage.saved, 1)
+	require.Equal(t, capture.nativeResults[0].Data, storage.saved[0].data)
+}
+
 func TestImageTaskServiceInvalidResultBecomesFailed(t *testing.T) {
 	store := &imageTaskMemoryStore{}
 	svc := NewImageTaskServiceWithOptions(store, time.Hour, time.Minute)

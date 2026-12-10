@@ -31,6 +31,17 @@ func TestLoadDefaultModelsListReadMaxBytes(t *testing.T) {
 	require.Equal(t, DefaultModelsListReadMaxBytes, cfg.Gateway.ModelsListReadMaxBytes)
 }
 
+func TestLoadImageResponseReadLimit(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(384<<20), cfg.Gateway.ImageResponseReadMaxBytes)
+	require.Equal(t, int64(128<<20), cfg.Gateway.UpstreamResponseReadMaxBytes)
+	t.Setenv("GATEWAY_IMAGE_RESPONSE_READ_MAX_BYTES", "-1")
+	_, err = Load()
+	require.ErrorContains(t, err, "gateway.image_response_read_max_bytes")
+}
+
 func TestLoadDefaultMinOutputTokens(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()

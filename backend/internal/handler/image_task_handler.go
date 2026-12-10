@@ -251,12 +251,19 @@ func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) 
 func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
 	defer cancel()
 	logFailed := false
+	capture := service.NewImageTaskLogCapture()
+	defer capture.ReleaseNativeResults()
+	service.SetImageTaskLogCapture(taskCtx, capture)
 	defer func() {
 		if h.openAI == nil || h.openAI.imageLogs == nil {
 			return
 		}
 		if raw, ok := taskCtx.Get(imageTaskLogEntryKey); ok {
 			entry := raw.(*service.ImageTaskLogEntry)
+			// 异步结果转存失败仍可从任务日志取回上游已经生成的原图。
+			if _, ok := capture.NativeResultCount(); ok {
+				return
+			}
 			body := recorder.Body.Bytes()
 			failed := logFailed || !json.Valid(body)
 			status := recorder.Code
@@ -299,8 +306,11 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 			h.failTask(taskID, http.StatusBadGateway, imageTaskErrorPayload("api_error", "upstream returned an invalid image response"))
 			return
 		}
-		if err := h.tasks.Complete(context.Background(), taskID, statusCode, json.RawMessage(body)); err != nil {
+		if err := h.tasks.CompleteWithCapture(context.Background(), taskID, statusCode, json.RawMessage(body), capture); err != nil {
 			logger.L().Error("image_task.complete_store_failed", zap.String("task_id", taskID), zap.Error(err))
+		}
+		if raw, ok := taskCtx.Get(imageTaskLogEntryKey); ok {
+			h.openAI.imageLogs.FinishNativeCapture(*raw.(*service.ImageTaskLogEntry), capture)
 		}
 		return
 	}

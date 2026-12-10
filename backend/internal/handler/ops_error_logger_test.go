@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -329,6 +330,46 @@ func TestOpsErrorLoggerMiddleware_OrdinaryPermissionStillRecords(t *testing.T) {
 	job := <-opsErrorLogQueue
 	require.Equal(t, "permission_error", job.entry.ErrorType)
 	require.Equal(t, http.StatusForbidden, job.entry.StatusCode)
+}
+
+func TestOpsErrorLoggerMiddleware_ImageJSONKeepaliveFinalStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		finalStatus int
+	}{{"late failure", http.StatusBadGateway}, {"successful retry", http.StatusOK}} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupOpsErrorLogTestQueue(t, 2)
+			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			router := gin.New()
+			router.Use(OpsErrorLoggerMiddleware(ops))
+			router.POST("/v1/images/edits", func(c *gin.Context) {
+				c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 12, User: &service.User{ID: 34}})
+				stop := service.StartOpenAIImagesJSONKeepalive(c, time.Millisecond)
+				defer stop()
+				require.Eventually(t, c.Writer.Written, time.Second, time.Millisecond)
+				c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{UpstreamStatusCode: 502, Message: "upstream response too large"}})
+				if tc.finalStatus == http.StatusOK {
+					c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"url": "https://example.invalid/image"}}})
+					return
+				}
+				c.JSON(tc.finalStatus, gin.H{"error": gin.H{"type": "upstream_error", "message": "Upstream response too large"}})
+			})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil))
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, int64(1), OpsErrorLogQueueLength())
+			entry := (<-opsErrorLogQueue).entry
+			require.Equal(t, tc.finalStatus, entry.StatusCode)
+			require.False(t, entry.Stream)
+			require.Equal(t, int64(34), *entry.UserID)
+			if tc.finalStatus >= 400 {
+				require.Equal(t, "Upstream response too large", entry.ErrorMessage)
+				require.Equal(t, "upstream_error", entry.ErrorType)
+			} else {
+				require.Contains(t, entry.ErrorMessage, "Recovered upstream error")
+			}
+		})
+	}
 }
 
 func TestOpsErrorLoggerMiddleware_RecordsRecoveredUpstreamTelemetryOutsideFailureSLA(t *testing.T) {

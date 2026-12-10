@@ -524,6 +524,8 @@ type opsCaptureWriter struct {
 	state      *opsCaptureWriterState
 	generation uint64
 	pool       opsCaptureWriterStatePool
+	// 图片 JSON 保活可能已提交 200；仅供日志使用，不改变实际 HTTP 状态。
+	lateImageErrorStatus atomic.Int32
 }
 
 type opsCaptureWriterState struct {
@@ -734,6 +736,9 @@ func (w *opsCaptureWriter) WriteHeader(code int) {
 	if state == nil {
 		return
 	}
+	if code >= 400 && service.OpenAIImagesJSONKeepalivePresent(state.ctx) && rw.Written() && rw.Status() < 400 {
+		w.lateImageErrorStatus.CompareAndSwap(0, int32(code))
+	}
 	state.mu.Unlock()
 	defer finishDelegatedCall(state)
 	rw.WriteHeader(code)
@@ -814,7 +819,7 @@ func (w *opsCaptureWriter) Write(b []byte) (int, error) {
 		return 0, nil
 	}
 	if state.shouldCapture() {
-		state.captureResponseChunk(b, rw.Status())
+		state.captureResponseChunk(b, max(rw.Status(), int(w.lateImageErrorStatus.Load())))
 	}
 	state.mu.Unlock()
 	defer finishDelegatedCall(state)
@@ -827,7 +832,7 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 		return 0, nil
 	}
 	if state.shouldCapture() {
-		state.captureResponseChunk([]byte(s), rw.Status())
+		state.captureResponseChunk([]byte(s), max(rw.Status(), int(w.lateImageErrorStatus.Load())))
 	}
 	state.mu.Unlock()
 	defer finishDelegatedCall(state)
@@ -1109,7 +1114,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			return
 		}
 
-		status := c.Writer.Status()
+		status := max(c.Writer.Status(), int(w.lateImageErrorStatus.Load()))
 		body := w.capturedBytes()
 		parsed := parseOpsErrorResponse(body)
 		if !parsed.StreamFailure {

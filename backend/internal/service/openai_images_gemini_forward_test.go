@@ -157,3 +157,27 @@ func TestGeminiImageRequestDistinguishesOutputFromVisionInput(t *testing.T) {
 	require.True(t, IsGeminiImageGenerationRequest(model, []byte(`{"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}`)))
 	require.True(t, IsGeminiImageGenerationRequest("vendor-Banana-next", []byte(`{}`)))
 }
+
+func TestParseOpenAIImagesRequestExtractsSizeFromModelSuffix(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name     string
+		model    string
+		wantSize string
+	}{
+		{"model with -8K suffix", "gemini-nano-banana-3-8K", "8K"},
+		{"model with -4k suffix", "nano-banana2-4k", "4K"},
+		{"model with -2K suffix", "nano-banana-pro-2K", "2K"},
+		{"model without suffix", "gemini-nano-banana-3", ""},
+		{"model with prefix", "[yu]gemini-nano-banana-3-8K", "8K"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":%q,"prompt":"a cat"}`, tc.model))
+			c, _ := newOpenAIImagesTestContext(t, body)
+			c.Request.URL.Path = "/v1/images/generations"
+			parsed, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantSize, parsed.Size, "parsed.Size mismatch")
+		})
+	}
+}
