@@ -28,6 +28,11 @@ func NormalizeGeminiModelID(model string) string {
 // 见 upstream_path_guard.go。新增 AI Studio 端点请一律走本函数。
 func buildGeminiAIStudioModelActionURL(baseURL, model, action string, stream bool) (string, error) {
 	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(trimmedBase, "/v1beta") {
+		trimmedBase = strings.TrimSuffix(trimmedBase, "/v1beta")
+	} else {
+		trimmedBase = strings.TrimSuffix(trimmedBase, "/v1")
+	}
 	if trimmedBase == "" {
 		return "", errors.New("gemini base url is required")
 	}

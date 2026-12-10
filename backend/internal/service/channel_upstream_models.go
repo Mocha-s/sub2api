@@ -87,7 +87,7 @@ func (c *channelCache) upstreamRefs(accounts []Account, groups map[int64]*Group,
 					}
 					var id string
 					if groups != nil && mode == BillingModeImage && (account.IsOpenAI() || account.Platform == PlatformGemini) {
-						_, id = resolveOpenAIImageModels(openAIImagesOutboundAccount(account), input)
+						_, id = resolveOpenAIImageModels(account, input)
 					} else if groups != nil && mode == BillingModePerRequest {
 						id = account.GetMappedModel(input)
 					} else if account.IsOpenAI() && !isVideoBillingMode(mode) {

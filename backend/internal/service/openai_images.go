@@ -102,33 +102,19 @@ type OpenAIImagesRequest struct {
 	Uploads            []OpenAIImagesUpload
 	MaskUpload         *OpenAIImagesUpload
 	Body               []byte
+	truncatedUpload    bool
 	bodyHash           string
 }
 
-type OpenAIImagesRawResult struct {
-	Body             []byte
-	ForwardResult    *OpenAIForwardResult
-	ImageOutputSizes []string
-}
-
 func resolveOpenAIImageModels(account *Account, requestModel string) (string, string) {
-	if IsGeminiBananaBridgeModel(requestModel) || isGeminiCompatibleImageModel(requestModel) {
+	if IsGeminiImagesFamily(requestModel) {
 		requestModel = NormalizeGeminiModelID(requestModel)
 	}
 	upstreamModel := account.GetMappedModel(requestModel)
-	if IsGeminiBananaBridgeModel(requestModel) || isGeminiCompatibleImageModel(requestModel) {
+	if IsGeminiImagesFamily(requestModel) || IsGeminiImagesFamily(upstreamModel) {
 		upstreamModel = NormalizeGeminiModelID(upstreamModel)
 	}
 	return requestModel, upstreamModel
-}
-
-func openAIImagesOutboundAccount(account *Account) *Account {
-	if account == nil || account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey {
-		return account
-	}
-	adapted := *account
-	adapted.Platform = PlatformOpenAI
-	return &adapted
 }
 
 func (r *OpenAIImagesRequest) ModerationBody() []byte {
@@ -389,10 +375,15 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			continue
 		}
 
-		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize))
+		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize+1))
 		_ = part.Close()
 		if err != nil {
 			return fmt.Errorf("read multipart field %s: %w", name, err)
+		}
+
+		if len(data) > openAIImageMaxUploadPartSize {
+			req.truncatedUpload = true
+			data = data[:openAIImageMaxUploadPartSize]
 		}
 
 		fileName := strings.TrimSpace(part.FileName())
@@ -519,7 +510,7 @@ func applyOpenAIImagesDefaults(req *OpenAIImagesRequest) {
 }
 
 func isOpenAIImageGenerationModel(model string) bool {
-	return IsGPTImageGenerationModel(model) || isGrokImageGenerationModel(model) || isOpenAICompatibleBananaImageGenerationModel(model) || isMidjourneyImageGenerationModel(model)
+	return IsGPTImageGenerationModel(model) || isGrokImageGenerationModel(model) || IsBananaImageModel(model) || isMidjourneyImageGenerationModel(model)
 }
 
 // IsGPTImageGenerationModel identifies the GPT native image-generation model family.
@@ -533,10 +524,6 @@ func isGrokImageGenerationModel(model string) bool {
 	return model == "grok-imagine" ||
 		model == "grok-imagine-edit" ||
 		strings.HasPrefix(model, "grok-imagine-image")
-}
-
-func isOpenAICompatibleBananaImageGenerationModel(model string) bool {
-	return IsGeminiBananaBridgeModel(model)
 }
 
 func isMidjourneyImageGenerationModel(model string) bool {
@@ -569,12 +556,12 @@ func validateOpenAIImagesModel(model string) error {
 // drives native Responses tool conversion, pricing and rate-limit policy.
 func isGeminiCompatibleImageModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(model, "gemini-") &&
+	return strings.Contains(model, "gemini") &&
 		(strings.HasSuffix(model, "-image") || strings.Contains(model, "-image-"))
 }
 
 func validateCompatibleImagesModel(model string) error {
-	if isGeminiCompatibleImageModel(model) || IsGeminiBananaBridgeModel(model) || isOpenAICompatibleThirdPartyImageModel(model) {
+	if IsGeminiImagesFamily(model) || isOpenAICompatibleThirdPartyImageModel(model) {
 		return nil
 	}
 	return validateOpenAIImagesModel(model)
@@ -583,7 +570,7 @@ func validateCompatibleImagesModel(model string) error {
 // RequiredCapabilityForModel also applies the API-key-only fence when channel
 // mapping introduces a compatible provider model after request parsing.
 func (req *OpenAIImagesRequest) RequiredCapabilityForModel(model string) OpenAIImagesCapability {
-	if isGeminiCompatibleImageModel(model) || IsGeminiBananaBridgeModel(model) || isOpenAICompatibleThirdPartyImageModel(model) {
+	if IsGeminiImagesFamily(model) || isOpenAICompatibleThirdPartyImageModel(model) {
 		return OpenAIImagesCapabilityAPIKey
 	}
 	return req.RequiredCapability
@@ -605,7 +592,7 @@ func classifyOpenAIImagesCapability(req *OpenAIImagesRequest) OpenAIImagesCapabi
 	if req == nil {
 		return OpenAIImagesCapabilityNative
 	}
-	if isGeminiCompatibleImageModel(req.Model) || IsGeminiBananaBridgeModel(req.Model) || isOpenAICompatibleThirdPartyImageModel(req.Model) {
+	if IsGeminiImagesFamily(req.Model) || isOpenAICompatibleThirdPartyImageModel(req.Model) {
 		return OpenAIImagesCapabilityAPIKey
 	}
 	if req.ExplicitModel || req.ExplicitSize {
@@ -679,127 +666,6 @@ func (s *OpenAIGatewayService) ForwardImages(
 	}
 }
 
-func (s *OpenAIGatewayService) ForwardImagesRaw(
-	ctx context.Context,
-	c *gin.Context,
-	account *Account,
-	body []byte,
-	parsed *OpenAIImagesRequest,
-	channelMappedModel string,
-) (*OpenAIImagesRawResult, error) {
-	if parsed == nil {
-		return nil, fmt.Errorf("parsed images request is required")
-	}
-	if parsed.Stream {
-		return nil, fmt.Errorf("streaming images bridge is not supported")
-	}
-	switch account.Type {
-	case AccountTypeAPIKey:
-		return s.forwardOpenAIImagesAPIKeyRaw(ctx, c, account, body, parsed, channelMappedModel)
-	case AccountTypeOAuth:
-		return nil, fmt.Errorf("oauth images bridge is not supported")
-	default:
-		return nil, fmt.Errorf("unsupported account type: %s", account.Type)
-	}
-}
-
-func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKeyRaw(
-	ctx context.Context,
-	c *gin.Context,
-	account *Account,
-	body []byte,
-	parsed *OpenAIImagesRequest,
-	channelMappedModel string,
-) (*OpenAIImagesRawResult, error) {
-	account = openAIImagesOutboundAccount(account)
-	startTime := time.Now()
-	requestModel := strings.TrimSpace(parsed.Model)
-	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
-		requestModel = mapped
-	}
-	requestModel, upstreamModel := resolveOpenAIImageModels(account, requestModel)
-	forwardBody, forwardContentType, err := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
-	if err != nil {
-		return nil, err
-	}
-	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
-	defer releaseUpstreamCtx()
-
-	token, _, err := s.GetAccessToken(upstreamCtx, account)
-	if err != nil {
-		if account.Platform == PlatformGemini && account.Type == AccountTypeAPIKey {
-			token = strings.TrimSpace(account.GetCredential("api_key"))
-			if token == "" {
-				return nil, err
-			}
-		} else {
-			return nil, err
-		}
-	}
-	upstreamReq, err := s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, parsed.Endpoint)
-	if err != nil {
-		return nil, err
-	}
-
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
-	upstreamStart := time.Now()
-	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
-	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
-	if err != nil {
-		safeErr := sanitizeUpstreamErrorMessage(err.Error())
-		setOpsUpstreamError(c, 0, safeErr, "")
-		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
-	}
-	if resp.StatusCode >= 400 {
-		respBody := s.readUpstreamErrorBody(resp)
-		_ = resp.Body.Close()
-		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
-		resp.Body = io.NopCloser(bytes.NewReader(respBody))
-		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
-		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
-			shouldDisable := s.handleFailoverSideEffects(upstreamCtx, resp, account, respBody, upstreamModel)
-			return nil, &UpstreamFailoverError{
-				StatusCode:             resp.StatusCode,
-				ResponseBody:           respBody,
-				RetryableOnSameAccount: !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
-			}
-		}
-		_, err := s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
-	if err != nil {
-		return nil, err
-	}
-	usage, _ := extractOpenAIImagesUsageFromJSONBytes(respBody)
-	deliveredImageCount := extractOpenAIImageCountFromJSONBytes(respBody)
-	imageSizes := collectOpenAIResponseImageOutputSizesFromJSONBytes(respBody)
-	return &OpenAIImagesRawResult{
-		Body: respBody,
-		ForwardResult: &OpenAIForwardResult{
-			RequestID:           resp.Header.Get("x-request-id"),
-			Usage:               usage,
-			Model:               requestModel,
-			UpstreamModel:       upstreamModel,
-			Stream:              false,
-			ResponseHeaders:     resp.Header.Clone(),
-			Duration:            time.Since(startTime),
-			ImageCount:          parsed.N,
-			RequestedImageCount: parsed.N,
-			DeliveredImageCount: deliveredImageCount,
-			ImageSize:           parsed.SizeTier,
-			ImageInputSize:      parsed.Size,
-			ImageOutputSizes:    imageSizes,
-		},
-		ImageOutputSizes: imageSizes,
-	}, nil
-}
-
 func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	ctx context.Context,
 	c *gin.Context,
@@ -808,7 +674,6 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	parsed *OpenAIImagesRequest,
 	channelMappedModel string,
 ) (*OpenAIForwardResult, error) {
-	account = openAIImagesOutboundAccount(account)
 	startTime := time.Now()
 	requestModel := strings.TrimSpace(parsed.Model)
 	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
@@ -824,24 +689,33 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		parsed.Endpoint,
 		account.Type,
 	)
-	forwardBody, forwardContentType, err := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
-	if err != nil {
-		return nil, err
+	// 图片生成在客户端断开后仍会产生上游费用，保留已有的独立转发生命周期。
+	upstreamCtx, release := detachUpstreamContext(ctx)
+	defer release()
+	// Gemini 账号一律走原生 generateContent：实测各中转站的 OpenAI Images 端点对 Gemini 模型
+	// 或 404、或只支持 Imagen、或按档位拒尺寸，而原生接口全部能出图（含中转站自定义 SKU）。
+	native := account.Platform == PlatformGemini
+	var upstreamReq *http.Request
+	var err error
+	if native {
+		SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
+		upstreamReq, err = s.buildNativeImageRequest(upstreamCtx, account, upstreamModel, parsed)
+	} else {
+		SetActualOpenAIUpstreamEndpoint(c, parsed.Endpoint)
+		forwardBody, forwardType, rewriteErr := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
+		if rewriteErr != nil {
+			return nil, rewriteErr
+		}
+		token, _, tokenErr := s.GetAccessToken(upstreamCtx, account)
+		if tokenErr != nil {
+			return nil, tokenErr
+		}
+		upstreamReq, err = s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardType, token, parsed.Endpoint)
 	}
-	// 生图是长耗时、上游侧已产生实际成本的操作：客户端中途断开不应连带取消上游请求。
-	// detachStreamUpstreamContext 在非流式时原样返回请求 context，于是客户端一断开
-	// 就把已经在出图的上游调用打断成 context canceled，网关记 502、不扣费，而上游那边
-	// 图已经生成并计费。同一端点的 OAuth 分支 forwardOpenAIImagesOAuth 以及 Grok 媒体
-	// 路径本来就无条件脱钩，这里对齐；上游侧仍由 ResponseHeaderTimeout 兜底。
-	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
-	defer releaseUpstreamCtx()
-
-	token, _, err := s.GetAccessToken(upstreamCtx, account)
 	if err != nil {
-		return nil, err
-	}
-	upstreamReq, err := s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, parsed.Endpoint)
-	if err != nil {
+		if inputErr, ok := err.(*OpenAIImagesUpstreamError); ok {
+			writeOpenAIImagesUpstreamErrorResponse(c, inputErr)
+		}
 		return nil, err
 	}
 
@@ -967,7 +841,17 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			ImageOutputSizes:    imageOutputSizes,
 		}, nil
 	} else {
-		nonStreamUsage, nonStreamCount, nonStreamSizes, err := s.handleOpenAIImagesNonStreamingResponse(upstreamCtx, resp, c, account, parsed)
+		var nonStreamUsage OpenAIUsage
+		var nonStreamCount int
+		var nonStreamSizes []string
+		if native {
+			nonStreamUsage, nonStreamCount, nonStreamSizes, err = s.writeNativeImagesResponse(c, resp, parsed, upstreamModel)
+			if upstreamErr, ok := err.(*OpenAIImagesUpstreamError); ok {
+				writeOpenAIImagesUpstreamErrorResponse(c, upstreamErr)
+			}
+		} else {
+			nonStreamUsage, nonStreamCount, nonStreamSizes, err = s.handleOpenAIImagesNonStreamingResponse(upstreamCtx, resp, c, account, parsed)
+		}
 		if err != nil {
 			return nil, err
 		}

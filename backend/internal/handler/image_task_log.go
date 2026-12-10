@@ -37,7 +37,7 @@ func (h *OpenAIGatewayHandler) startImageTaskLog(c *gin.Context) func() {
 }
 
 func (h *GatewayHandler) startGeminiImageTaskLog(c *gin.Context, model string, body []byte) func() {
-	if h.imageLogs == nil || (!service.IsGeminiImageGenerationModel(model) && !service.IsGeminiBananaBridgeModel(model)) {
+	if h.imageLogs == nil || !service.IsGeminiImageGenerationRequest(model, body) {
 		return func() {}
 	}
 	finish := startImageTaskLog(c, h.imageLogs)
