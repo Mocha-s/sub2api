@@ -97,7 +97,10 @@ guessing a provider.
   scheduler snapshot update path without editing the Composite group.
 - Composite admin configuration includes a dynamic billing switch. Disabled
   uses the Composite group's multiplier; enabled preserves the production
-  managed-account `account_rate_multiplier × pricing_markup_factor` behavior.
+  managed-account `account_rate_multiplier × pricing_markup_factor` billing
+  behavior. For model plaza quotes, enabling the switch uses the resolved
+  target group's configured rate, including any independent image or video
+  rate. Disabling it uses the Composite group's usual quote settings.
 - Concrete provider accounts can be assigned directly to composite groups from
   account create/edit and bulk account workflows.
 - Subscription payment plans can bind to a composite group when that group's

@@ -34,10 +34,9 @@ func ProvideModelPlazaService(
 	resolver *ModelPricingResolver,
 	statusService *UpstreamModelStatusService,
 	compositeResolver *CompositeRouteResolver,
-	accountRepo AccountRepository,
 ) *ModelPlazaService {
 	svc := NewModelPlazaService(channelRepo, groupRepo, pricingService, billingService, resolver, statusService)
-	svc.SetCompositeSupport(compositeResolver, accountRepo)
+	svc.SetCompositeSupport(compositeResolver)
 	return svc
 }
 

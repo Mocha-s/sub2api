@@ -107,9 +107,6 @@ func plazaComparablePrices(g *modelPlazaGroup, m *modelPlazaModel) (string, []fl
 	if g.UserRateMultiplier != nil {
 		rate = *g.UserRateMultiplier
 	}
-	if m.RateMultiplier != nil {
-		rate = *m.RateMultiplier
-	}
 	switch mode {
 	case service.BillingModeVideo, service.BillingModeVideoReference:
 		if g.VideoRateIndependent {
@@ -123,7 +120,10 @@ func plazaComparablePrices(g *modelPlazaGroup, m *modelPlazaModel) (string, []fl
 	default:
 		return "", nil
 	}
-	// 同组同模式的零倍率使全组实付相同，不能产生严格低于中位价的标签。
+	if m.RateMultiplier != nil {
+		rate = *m.RateMultiplier
+	}
+	// 零价条目不参与低于中位价的比较。
 	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		return "", nil
 	}
