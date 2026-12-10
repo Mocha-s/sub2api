@@ -156,7 +156,8 @@ func geminiImagesGeometry(size, quality string) (map[string]string, error) {
 		}
 		fields["imageSize"] = quality
 	default:
-		return nil, geminiImageInputError("unsupported Gemini image quality")
+		// OpenAI quality values (standard, hd, high, medium, low) are ignored;
+		// Gemini does not have an equivalent and will use its default quality.
 	}
 	return fields, nil
 }
