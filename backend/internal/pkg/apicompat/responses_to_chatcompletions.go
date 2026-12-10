@@ -2,6 +2,7 @@ package apicompat
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,17 @@ import (
 // choices[0].message.content, refusal parts into choices[0].message.refusal;
 // function_call items become tool_calls.
 func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatCompletionsResponse {
+	return responsesToChatCompletions(resp, model, nil)
+}
+
+// ResponsesToChatWithImageSizes 同时返回与成图一一对应的尺寸，缺失时为空字符串。
+func ResponsesToChatWithImageSizes(resp *ResponsesResponse, model string) (*ChatCompletionsResponse, []string) {
+	var sizes []string
+	chat := responsesToChatCompletions(resp, model, &sizes)
+	return chat, sizes
+}
+
+func responsesToChatCompletions(resp *ResponsesResponse, model string, sizes *[]string) *ChatCompletionsResponse {
 	id := resp.ID
 	if id == "" {
 		id = generateChatCmplID()
@@ -35,6 +47,8 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 	var refusalText string
 	var reasoningText string
 	var toolCalls []ChatToolCall
+	var images []ChatContentPart
+	var seenImages chatImageItems
 
 	for _, item := range resp.Output {
 		switch item.Type {
@@ -62,12 +76,19 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 					reasoningText += s.Text
 				}
 			}
+		case "image_generation_call":
+			if seenImages.add(item) {
+				images = append(images, item.ImageGeneration.chatImage())
+				if sizes != nil {
+					*sizes = append(*sizes, item.ImageGeneration.Size)
+				}
+			}
 		case "web_search_call":
 			// silently consumed — results already incorporated into text output
 		}
 	}
 
-	msg := ChatMessage{Role: "assistant", Refusal: refusalText}
+	msg := ChatMessage{Role: "assistant", Refusal: refusalText, Images: images}
 	if len(toolCalls) > 0 {
 		msg.ToolCalls = toolCalls
 	}
@@ -90,6 +111,39 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatComp
 	out.Usage = chatUsageFromResponsesUsage(resp.Usage)
 
 	return out
+}
+
+// Only observe final output items. Partial-image events carry previews of the same result.
+type chatImageItems map[string]struct{}
+
+func (seen *chatImageItems) add(item ResponsesOutput) bool {
+	if item.Type != "image_generation_call" || item.ImageGeneration == nil || strings.TrimSpace(item.ImageGeneration.Result) == "" || (item.Status != "" && item.Status != "completed") {
+		return false
+	}
+	key := "id:" + item.ID
+	if item.ID == "" {
+		sum := sha256.Sum256([]byte(strings.TrimSpace(item.ImageGeneration.Result)))
+		key = "result:" + hex.EncodeToString(sum[:])
+	}
+	if _, ok := (*seen)[key]; ok {
+		return false
+	}
+	if *seen == nil {
+		*seen = make(chatImageItems)
+	}
+	(*seen)[key] = struct{}{}
+	return true
+}
+
+func (img *ResponsesGeneratedImage) chatImage() ChatContentPart {
+	mime := "image/png"
+	switch strings.ToLower(strings.TrimSpace(img.OutputFormat)) {
+	case "jpg", "jpeg", "image/jpeg":
+		mime = "image/jpeg"
+	case "webp", "image/webp":
+		mime = "image/webp"
+	}
+	return NewChatImage("data:" + mime + ";base64," + strings.TrimSpace(img.Result))
 }
 
 func responsesStatusToChatFinishReason(status string, details *ResponsesIncompleteDetails, toolCalls []ChatToolCall) string {
@@ -134,6 +188,8 @@ type ResponsesEventToChatState struct {
 	OutputIndexToArguments map[int]string
 	IncludeUsage           bool
 	Usage                  *ChatUsage
+	seenImages             chatImageItems
+	ImageOutputSizes       []string // one entry per emitted image, including unknown sizes
 }
 
 // NewResponsesEventToChatState returns an initialised stream state.
@@ -158,6 +214,8 @@ func ResponsesEventToChatChunks(evt *ResponsesStreamEvent, state *ResponsesEvent
 		return resToChatHandleRefusalDelta(evt, state)
 	case "response.output_item.added":
 		return resToChatHandleOutputItemAdded(evt, state)
+	case "response.output_item.done":
+		return state.imageChunks(evt.Item)
 	case "response.function_call_arguments.delta",
 		// custom/freeform 工具（如新版 apply_patch）的输入增量与 function_call 参数增量同形，
 		// 均按 OutputIndex 累加到对应工具调用。
@@ -287,6 +345,14 @@ func resToChatHandleOutputItemAdded(evt *ResponsesStreamEvent, state *ResponsesE
 	})}
 }
 
+func (state *ResponsesEventToChatState) imageChunks(item *ResponsesOutput) []ChatCompletionsChunk {
+	if item == nil || !state.seenImages.add(*item) {
+		return nil
+	}
+	state.ImageOutputSizes = append(state.ImageOutputSizes, item.ImageGeneration.Size)
+	return []ChatCompletionsChunk{makeChatDeltaChunk(state, ChatDelta{Images: []ChatContentPart{item.ImageGeneration.chatImage()}})}
+}
+
 func resToChatHandleFuncArgsDelta(evt *ResponsesStreamEvent, state *ResponsesEventToChatState) []ChatCompletionsChunk {
 	if evt.Delta == "" {
 		return nil
@@ -378,6 +444,11 @@ func resToChatHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 	}
 
 	var chunks []ChatCompletionsChunk
+	if (evt.Type == "response.completed" || evt.Type == "response.done") && evt.Response != nil {
+		for i := range evt.Response.Output {
+			chunks = append(chunks, state.imageChunks(&evt.Response.Output[i])...)
+		}
+	}
 	chunks = append(chunks, makeChatFinishChunk(state, finishReason))
 
 	if state.IncludeUsage && state.Usage != nil {
@@ -515,6 +586,8 @@ type BufferedResponseAccumulator struct {
 	reasoning            strings.Builder
 	funcCalls            []bufferedFuncCall
 	outputIndexToFuncIdx map[int]int
+	outputImages         []ResponsesOutput
+	seenImages           chatImageItems
 }
 
 // NewBufferedResponseAccumulator returns an initialised accumulator.
@@ -528,7 +601,14 @@ func NewBufferedResponseAccumulator() *BufferedResponseAccumulator {
 // content it carries. Only delta events that contribute to the final output
 // are handled; all other event types are silently ignored.
 func (a *BufferedResponseAccumulator) ProcessEvent(event *ResponsesStreamEvent) {
+	if event == nil {
+		return
+	}
 	switch event.Type {
+	case "response.output_item.done":
+		if event.Item != nil && a.seenImages.add(*event.Item) {
+			a.outputImages = append(a.outputImages, *event.Item)
+		}
 	case "response.output_text.delta":
 		if event.Delta != "" {
 			_, _ = a.text.WriteString(event.Delta)
@@ -573,7 +653,7 @@ func (a *BufferedResponseAccumulator) ProcessEvent(event *ResponsesStreamEvent) 
 
 // HasContent reports whether any content has been accumulated.
 func (a *BufferedResponseAccumulator) HasContent() bool {
-	return a.text.Len() > 0 || a.refusal.Len() > 0 || len(a.funcCalls) > 0 || a.reasoning.Len() > 0
+	return a.text.Len() > 0 || a.refusal.Len() > 0 || len(a.funcCalls) > 0 || len(a.outputImages) > 0 || a.reasoning.Len() > 0
 }
 
 // BuildOutput constructs a []ResponsesOutput from the accumulated delta
@@ -615,6 +695,7 @@ func (a *BufferedResponseAccumulator) BuildOutput() []ResponsesOutput {
 			Arguments: a.funcCalls[i].Args.String(),
 		})
 	}
+	out = append(out, a.outputImages...)
 
 	return out
 }
@@ -631,6 +712,18 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 			resp.Output = a.BuildOutput()
 		}
 		return
+	}
+
+	if len(a.outputImages) > 0 {
+		var seen chatImageItems
+		for _, item := range resp.Output {
+			seen.add(item)
+		}
+		for _, item := range a.outputImages {
+			if seen.add(item) {
+				resp.Output = append(resp.Output, item)
+			}
+		}
 	}
 
 	// The terminal event can carry a non-empty output array whose message has

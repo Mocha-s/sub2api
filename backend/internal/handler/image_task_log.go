@@ -59,6 +59,19 @@ func (h *GatewayHandler) startGeminiImageTaskLog(c *gin.Context, model string, b
 }
 
 func startImageTaskLog(c *gin.Context, logs *service.ImageTaskLogService) func() {
+	return startImageTaskLogEntry(c, logs, &service.ImageTaskLogEntry{})
+}
+
+func startChatImageTaskLog(c *gin.Context, logs *service.ImageTaskLogService, model string, body []byte) func() {
+	if logs == nil {
+		return func() {}
+	}
+	return startImageTaskLogEntry(c, logs, &service.ImageTaskLogEntry{
+		Model: model, Prompt: service.ExtractContentModerationText(service.ContentModerationProtocolOpenAIChat, body),
+	})
+}
+
+func startImageTaskLogEntry(c *gin.Context, logs *service.ImageTaskLogService, entry *service.ImageTaskLogEntry) func() {
 	if logs == nil || c.GetBool(asyncImageExecutionKey) {
 		return func() {}
 	}
@@ -66,8 +79,9 @@ func startImageTaskLog(c *gin.Context, logs *service.ImageTaskLogService) func()
 	if !ok || key == nil || key.UserID <= 0 {
 		return func() {}
 	}
-	entry := &service.ImageTaskLogEntry{TeamID: key.TeamID, UserID: key.UserID, APIKeyID: key.ID, Platform: effectiveAPIKeyPlatform(c, key),
-		RequestID: service.ResolveUsageBillingRequestID(c.Request.Context(), "")}
+	entry.TeamID, entry.UserID, entry.APIKeyID = key.TeamID, key.UserID, key.ID
+	entry.Platform = effectiveAPIKeyPlatform(c, key)
+	entry.RequestID = service.ResolveUsageBillingRequestID(c.Request.Context(), "")
 	logs.Start(c.Request.Context(), entry)
 	c.Set(imageTaskLogEntryKey, entry)
 	writer := &imageTaskLogWriter{ResponseWriter: c.Writer, capture: service.NewImageTaskLogCapture()}

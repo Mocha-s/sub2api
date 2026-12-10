@@ -1211,6 +1211,27 @@ func TestForwardAsChatCompletions_StreamCyberPolicyNoFailover(t *testing.T) {
 	require.Contains(t, respBody, "data: [DONE]")
 }
 
+func TestChatResponsesDeliveredImageCount(t *testing.T) {
+	const image = `{"type":"image_generation_call","id":"ig_1","result":"iVBORw0KGgo=","size":"1024x1024"}`
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"gpt-5.4","input":"%s","tools":[{"type":"image_generation","size":"1024x1024"}],"stream":%t}`, strings.Repeat("x", 65536), stream))
+			c, rec := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
+			payload := "data: " + `{"type":"response.output_item.done","item":` + image + `}` + "\n\ndata: " + `{"type":"response.completed","response":{"status":"completed","output":[]}}` + "\n\n"
+			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(payload))}}
+			svc := &OpenAIGatewayService{httpUpstream: upstream}
+			account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "test"}}
+			result, err := svc.ForwardAsChatCompletions(t.Context(), c, account, body, "", "")
+			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "data:image/png;base64,"))
+			require.Equal(t, 1, result.ImageCount)
+			require.Equal(t, 1, result.DeliveredImageCount)
+			require.Equal(t, "gpt-image-2", result.BillingModel)
+			require.Equal(t, []string{"1024x1024"}, result.ImageOutputSizes)
+		})
+	}
+}
+
 func TestForwardAsChatCompletions_StreamsUsageWithoutClientStreamOptions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

@@ -423,6 +423,13 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		result, handleErr = s.handleChatBufferedStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime)
 	}
 	stampOpenAIResponsesUpstreamEndpoint(c, result)
+	if result != nil && result.ImageCount > 0 {
+		imageCfg, err := resolveOpenAIResponsesImageBillingConfigDetailedFromBody(responsesBody, billingModel)
+		if err != nil {
+			return result, err
+		}
+		result.BillingModel, result.ImageSize, result.ImageInputSize = imageCfg.Model, imageCfg.SizeTier, imageCfg.InputSize
+	}
 
 	// cyber_policy：标记已设、error 已按 Chat Completions 格式发给客户端。丢弃 result、
 	// 返回哨兵，使 handler 落入 tokens=0 免费用量行（对齐 /v1/responses），不计费、不 failover。
@@ -744,7 +751,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	// accumulated delta events so the client receives the full content.
 	acc.SupplementResponseOutput(finalResponse)
 
-	chatResp := apicompat.ResponsesToChatCompletions(finalResponse, originalModel)
+	chatResp, imageSizes := apicompat.ResponsesToChatWithImageSizes(finalResponse, originalModel)
 
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -768,6 +775,11 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 		UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
+	}
+	if len(c.Errors) == 0 {
+		result.ImageCount = len(imageSizes)
+		result.DeliveredImageCount = len(imageSizes)
+		result.ImageOutputSizes = imageSizes
 	}
 	// Grok chat bridge: bill native search tools found in the terminal Responses body.
 	if account != nil && account.IsGrok() && finalResponse != nil {
@@ -847,6 +859,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	firstChunk := true
 	clientDisconnected := false
 	clientOutputStarted := false
+	deliveredImages := 0
 	pendingSSE := make([]string, 0, 4)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var streamFailoverErr *UpstreamFailoverError
@@ -892,6 +905,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 		}
+		out.ImageCount = deliveredImages
+		out.DeliveredImageCount = deliveredImages
+		out.ImageOutputSizes = state.ImageOutputSizes[:deliveredImages]
 		if searchCount > 0 {
 			out.SearchCount = searchCount
 		}
@@ -1049,6 +1065,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 						zap.String("request_id", requestID),
 					)
 					break
+				}
+				for _, choice := range chunk.Choices {
+					deliveredImages += len(choice.Delta.Images)
 				}
 			}
 		}

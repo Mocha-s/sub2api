@@ -18,6 +18,19 @@ func IsBananaImageModel(model string) bool {
 	return strings.Contains(strings.ToLower(model), "banana")
 }
 
+// ChatRequestsImageOutput 只识别图片输出，不把聊天中的参考图当成生图请求。
+func ChatRequestsImageOutput(model string, body []byte) bool {
+	if IsGeminiImageGenerationRequest(model, nil) || isOpenAIImageGenerationModel(model) {
+		return true
+	}
+	for _, modality := range gjson.GetBytes(body, "modalities").Array() {
+		if strings.EqualFold(strings.TrimSpace(modality.String()), "image") {
+			return true
+		}
+	}
+	return false
+}
+
 // IsGeminiImageGenerationRequest 判断 Gemini 原生请求是否在生图。看图问答也带图片输入，
 // 所以只依据模型或明确的图片输出意图判断。
 func IsGeminiImageGenerationRequest(model string, body []byte) bool {

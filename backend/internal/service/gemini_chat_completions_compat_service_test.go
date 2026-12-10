@@ -1,11 +1,114 @@
 package service
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+func TestGeminiChatDeliversImages(t *testing.T) {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PzWvWQAAAABJRU5ErkJggg=="
+	const gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+	const first = `{"inlineData":{"mimeType":"image/png","data":"` + png + `"}}`
+	const second = `{"inline_data":{"mime_type":"image/gif","data":"` + gif + `"}}`
+	const hidden = `{"thought":true,"inlineData":{"mimeType":"image/gif","data":"` + gif + `"}}`
+	const invalid = `{"inlineData":{"mimeType":"image/png","data":"bm90IGFuIGltYWdl"}}`
+	event := func(parts string) string {
+		return `{"candidates":[{"content":{"parts":[` + parts + `]},"finishReason":"STOP"}]}`
+	}
+	want := []string{"data:image/png;base64," + png, "data:image/gif;base64," + gif}
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			parts := `{"text":"here"},` + hidden + `,` + invalid + `,` + first + `,` + second
+			upstreamBody := event(parts)
+			if stream {
+				upstreamBody = "data: " + event(first) + "\n\ndata: " + event(parts) + "\n\ndata: [DONE]\n\n"
+			}
+			upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(upstreamBody))}}}
+			svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: upstream}
+			body := []byte(fmt.Sprintf(`{"model":"gemini-2.5-flash-image","modalities":["image","text"],"stream":%t,"messages":[{"role":"user","content":"draw"}]}`, stream))
+			c, rec := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
+			result, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiCompatThinkingTestAccount(), body)
+			require.NoError(t, err)
+			var urls []string
+			var text strings.Builder
+			for _, line := range strings.Split(rec.Body.String(), "\n") {
+				field := "choices.0.message"
+				if stream {
+					line, _ = strings.CutPrefix(line, "data: ")
+					field = "choices.0.delta"
+				}
+				message := gjson.Get(line, field)
+				text.WriteString(message.Get("content").String())
+				for _, img := range message.Get("images").Array() {
+					require.Equal(t, "image_url", img.Get("type").String())
+					urls = append(urls, img.Get("image_url.url").String())
+				}
+			}
+			require.Equal(t, want, urls)
+			require.Equal(t, "here", text.String())
+			require.Equal(t, 2, result.ImageCount)
+			require.Equal(t, 2, result.DeliveredImageCount)
+			require.JSONEq(t, `["TEXT","IMAGE"]`, gjson.GetBytes(upstream.requestBodies[0], "generationConfig.responseModalities").Raw)
+		})
+	}
+}
+
+func TestNanoBananaChatDefaultStreamReturnsDownloadableImage(t *testing.T) {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7xkAAAAASUVORK5CYII="
+	body := []byte(`{"model":"nano-banana2-4k","stream":true,"messages":[{"role":"user","content":"draw"}]}`)
+	c, rec := newAntigravityCompatContext(http.MethodPost, "/chat/completions", body)
+	payload := `data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + png + `"}}]},"finishReason":"STOP"}]}` + "\n\n"
+	svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: &queuedHTTPUpstreamStub{responses: []*http.Response{{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}}}}
+	result, err := svc.ForwardAsChatCompletions(t.Context(), c, geminiCompatThinkingTestAccount(), body)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ImageCount)
+	require.Contains(t, rec.Body.String(), "![image](data:image/png;base64,"+png+")")
+	repo := &imageLogMemoryRepo{}
+	logs := NewImageTaskLogService(repo, nil)
+	defer logs.Stop()
+	entry := &ImageTaskLogEntry{UserID: 7}
+	logs.Start(t.Context(), entry)
+	capture := NewImageTaskLogCapture()
+	capture.Write(rec.Body.Bytes(), true)
+	out, failed := capture.Result(true)
+	logs.Finish(t.Context(), entry, 200, out, failed)
+	data, mime, err := logs.Content(t.Context(), 7, entry.TaskID, 0)
+	require.NoError(t, err)
+	require.Equal(t, "image/png", mime)
+	require.Equal(t, png, base64.StdEncoding.EncodeToString(data))
+	require.Equal(t, 1, repo.entry.SuccessCount)
+}
+
+func TestGeminiChatEmptyImageFails(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		body := []byte(fmt.Sprintf(`{"model":"nano-banana2-4k","stream":%t,"messages":[{"role":"user","content":"draw"}]}`, stream))
+		c, rec := newAntigravityCompatContext(http.MethodPost, "/chat/completions", body)
+		payload := `{"candidates":[{"content":{"parts":[{"text":"unavailable"}]},"finishReason":"STOP"}]}`
+		if stream {
+			payload = "data: " + payload + "\n\n"
+		}
+		svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: &queuedHTTPUpstreamStub{responses: []*http.Response{{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}}}}
+		result, err := svc.ForwardAsChatCompletions(t.Context(), c, geminiCompatThinkingTestAccount(), body)
+		require.Error(t, err)
+		require.Nil(t, result)
+		require.Contains(t, rec.Body.String(), "Gemini returned no image output")
+		if !stream {
+			require.Equal(t, 502, rec.Code)
+		} else {
+			require.Contains(t, rec.Body.String(), "[DONE]")
+		}
+	}
+}
 
 func TestGeminiResponseToChatCompletionsPreservesInlineData(t *testing.T) {
 	tests := []struct {
@@ -41,7 +144,7 @@ func TestGeminiResponseToChatCompletionsPreservesInlineData(t *testing.T) {
 			rawData, err := json.Marshal(geminiResp)
 			require.NoError(t, err)
 
-			got, _, err := geminiResponseToChatCompletions(geminiResp, "gemini-test", rawData, nil)
+			got, _, err := geminiResponseToChatCompletions(geminiResp, "gemini-test", rawData, nil, true)
 			require.NoError(t, err)
 			require.Len(t, got.Choices, 1)
 
@@ -83,7 +186,7 @@ func TestGeminiResponseToChatCompletionsOmitsInvalidInlineData(t *testing.T) {
 			rawData, err := json.Marshal(geminiResp)
 			require.NoError(t, err)
 
-			got, _, err := geminiResponseToChatCompletions(geminiResp, "gemini-test", rawData, nil)
+			got, _, err := geminiResponseToChatCompletions(geminiResp, "gemini-test", rawData, nil, true)
 			require.NoError(t, err)
 
 			var content string
@@ -148,7 +251,7 @@ func TestGeminiResponseToChatCompletionsRetainsTextAndToolBehavior(t *testing.T)
 	rawData, err := json.Marshal(geminiResp)
 	require.NoError(t, err)
 
-	got, _, err := geminiResponseToChatCompletions(geminiResp, "gemini-test", rawData, nil)
+	got, _, err := geminiResponseToChatCompletions(geminiResp, "gemini-test", rawData, nil, true)
 	require.NoError(t, err)
 	require.Len(t, got.Choices, 1)
 
