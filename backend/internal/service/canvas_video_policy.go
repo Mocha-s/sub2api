@@ -336,6 +336,8 @@ type canvasVideoCatalog struct {
 	lookup         channelLookup
 	accounts       []Account
 	routesByFamily map[string][]canvasVideoRoute
+	// referenceSeconds 是本次请求参考视频实际总时长，由 Quote 读取一次供所有候选报价使用。
+	referenceSeconds int
 }
 
 func (s *CanvasVideoPolicyService) catalog(ctx context.Context, sale *Channel) (*canvasVideoCatalog, error) {
@@ -611,7 +613,7 @@ func (s *CanvasVideoPolicyService) candidate(ctx context.Context, cat *canvasVid
 		}
 		rate = selection.RateMultiplier
 	}
-	q, err := ResolveVideoTaskQuote(pricingBody, r.billingModel, r.price, rate, r.account.BillingRateMultiplier())
+	q, err := resolveVideoTaskQuote(pricingBody, r.billingModel, r.price, rate, r.account.BillingRateMultiplier(), cat.referenceSeconds)
 	if err != nil || q.ActualCostUSD <= 0 {
 		return c, false
 	}
@@ -805,6 +807,22 @@ func (s *CanvasVideoPolicyService) rank(ctx context.Context, cat *canvasVideoCat
 	return eligible[:min(len(eligible), CanvasVideoMaxCandidates)]
 }
 
+// canvasReferenceSeconds 在任一候选的来源价或账户成本价为「参考视频独立单价」且请求带参考视频时，
+// 经该候选账户读取一次参考视频总时长；读不出即拒绝。
+func (s *CanvasVideoPolicyService) canvasReferenceSeconds(ctx context.Context, cat *canvasVideoCatalog, routes []canvasVideoRoute, body []byte) (int, error) {
+	payload, err := decodeVideoPricingPayload(body)
+	if err != nil || !hasReferenceVideos(payload) || s.videos == nil {
+		return 0, nil
+	}
+	for _, r := range routes {
+		stats := findVideoAccountStatsPricing(cat.lookup.channel, r.account.ID, cat.groups.SourceGroup.ID, cat.groups.SourceGroup.Platform, r.billingModel)
+		if r.price.BillingMode == BillingModeVideoReference || (stats != nil && stats.BillingMode == BillingModeVideoReference) {
+			return probeReferenceVideoSeconds(ctx, r.account, payload, s.videos.openReferenceVideo)
+		}
+	}
+	return 0, nil
+}
+
 func (s *CanvasVideoPolicyService) Quote(ctx context.Context, userID, salesGroupID int64, model string, body []byte, fallback bool) (*CanvasVideoPlan, error) {
 	if !IsCanvasVideoStrategyID(model) {
 		return nil, ErrCanvasVideoNotFound
@@ -830,6 +848,9 @@ func (s *CanvasVideoPolicyService) Quote(ctx context.Context, userID, salesGroup
 		if f.Family != family {
 			continue
 		}
+		if cat.referenceSeconds, err = s.canvasReferenceSeconds(ctx, cat, cat.routesByFamily[f.Family], body); err != nil {
+			return nil, err
+		}
 		eligible := s.rank(ctx, cat, f, cat.routesByFamily[f.Family], mode, body)
 		if len(eligible) == 0 {
 			return nil, ErrCanvasVideoUnavailable
@@ -854,9 +875,10 @@ func (s *CanvasVideoPolicyService) Quote(ctx context.Context, userID, salesGroup
 				}
 				plan.PriceUSD = plan.SalesPriceUSD
 			} else {
+				// 备用线路售价须与首选一致；不一致（如来源计费秒数不同）只剔除该备用，不拒绝整单。
 				other, err := r.candidate.Sale.OrderPrice()
 				if err != nil || other != plan.SalesPriceUSD || *r.candidate.Sale.UnitPriceUSD != plan.SalesUnitPriceUSD || r.candidate.Sale.BillingMode != plan.SalesBillingMode || r.candidate.Sale.Resolution != plan.SalesTierLabel || r.candidate.Sale.ReferenceVideo != plan.SalesReference {
-					return nil, ErrCanvasVideoUnavailable
+					continue
 				}
 			}
 			plan.Candidates = append(plan.Candidates, r.candidate)
