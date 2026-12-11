@@ -45,6 +45,7 @@ type VideoTaskQuote struct {
 	Effective             VideoTaskEffectiveParams `json:"effective"`
 	BillingSeconds        int                      `json:"billing_seconds,omitempty"`
 	AccountBillingSeconds int                      `json:"account_billing_seconds,omitempty"`
+	ReferenceVideoSeconds int                      `json:"reference_video_seconds,omitempty"`
 	UnitPriceUSD          float64                  `json:"unit_price_usd"`
 	GrossCostUSD          float64                  `json:"gross_cost_usd"`
 	ActualCostUSD         float64                  `json:"actual_cost_usd"`
@@ -99,7 +100,7 @@ func (o *ExclusiveMediaOffer) fixedVideoUnitPrice() (float64, bool) {
 	}
 }
 
-func resolveSelectedVideoTaskQuote(ctx context.Context, body []byte, selection VideoTaskPricingSelection) (*VideoTaskQuote, error) {
+func resolveSelectedVideoTaskQuote(ctx context.Context, body []byte, selection VideoTaskPricingSelection, referenceSeconds int) (*VideoTaskQuote, error) {
 	offer := ExclusiveMediaFromContext(ctx)
 	pricing := selection.Pricing
 	var fixedUnit float64
@@ -111,7 +112,7 @@ func resolveSelectedVideoTaskQuote(ctx context.Context, body []byte, selection V
 	} else if pricing == nil || (!isVideoBillingMode(pricing.BillingMode) && pricing.BillingMode != BillingModePerRequest) {
 		return nil, nil
 	}
-	quote, err := ResolveVideoTaskQuote(body, selection.BillingModel, pricing, selection.RateMultiplier, selection.AccountRateMultiplier)
+	quote, err := resolveVideoTaskQuote(body, selection.BillingModel, pricing, selection.RateMultiplier, selection.AccountRateMultiplier, referenceSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +140,12 @@ func resolveSelectedVideoTaskQuote(ctx context.Context, body []byte, selection V
 	return &quote, nil
 }
 
+// ResolveVideoTaskQuote 不计入参考视频时长；需要按参考视频实际时长计费时用 resolveVideoTaskQuote。
 func ResolveVideoTaskQuote(body []byte, billingModel string, pricing *ChannelModelPricing, rateMultiplier, accountRateMultiplier float64) (VideoTaskQuote, error) {
+	return resolveVideoTaskQuote(body, billingModel, pricing, rateMultiplier, accountRateMultiplier, 0)
+}
+
+func resolveVideoTaskQuote(body []byte, billingModel string, pricing *ChannelModelPricing, rateMultiplier, accountRateMultiplier float64, referenceSeconds int) (VideoTaskQuote, error) {
 	if pricing == nil {
 		return VideoTaskQuote{}, invalidVideoPricingConfig("matched pricing is required")
 	}
@@ -147,7 +153,7 @@ func ResolveVideoTaskQuote(body []byte, billingModel string, pricing *ChannelMod
 	case BillingModeVideo:
 		return resolveDurationVideoTaskQuote(body, billingModel, pricing, rateMultiplier, accountRateMultiplier)
 	case BillingModeVideoReference:
-		return resolveVideoReferenceTaskQuote(body, billingModel, pricing, rateMultiplier, accountRateMultiplier)
+		return resolveVideoReferenceTaskQuote(body, billingModel, pricing, rateMultiplier, accountRateMultiplier, referenceSeconds)
 	case BillingModePerRequest:
 		return resolvePerRequestVideoTaskQuote(body, billingModel, pricing, rateMultiplier, accountRateMultiplier)
 	default:
@@ -217,8 +223,8 @@ func resolveDurationVideoTaskQuote(body []byte, billingModel string, pricing *Ch
 	}, nil
 }
 
-// resolveVideoReferenceTaskQuote 无参考视频时加收配置秒数，生成时长不变。
-func resolveVideoReferenceTaskQuote(body []byte, billingModel string, pricing *ChannelModelPricing, rateMultiplier, accountRateMultiplier float64) (VideoTaskQuote, error) {
+// resolveVideoReferenceTaskQuote 无参考视频时加收配置秒数，有参考视频时加收参考视频实际总时长；生成时长不变。
+func resolveVideoReferenceTaskQuote(body []byte, billingModel string, pricing *ChannelModelPricing, rateMultiplier, accountRateMultiplier float64, referenceSeconds int) (VideoTaskQuote, error) {
 	if pricing.VideoDefaultSeconds == nil || *pricing.VideoDefaultSeconds <= 0 || *pricing.VideoDefaultSeconds > videoTaskMaxSeconds {
 		return VideoTaskQuote{}, invalidVideoPricingConfig("video_default_seconds must be between 1 and 3600")
 	}
@@ -236,7 +242,10 @@ func resolveVideoReferenceTaskQuote(body []byte, billingModel string, pricing *C
 	}
 	resolution := resolveVideoTaskResolution(payload, billingModel)
 	referenceVideo := hasReferenceVideos(payload)
-	billingSeconds, err := videoTaskBillingSeconds(pricing, seconds, referenceVideo)
+	if !referenceVideo {
+		referenceSeconds = 0
+	}
+	billingSeconds, err := videoTaskBillingSeconds(pricing, seconds, referenceVideo, referenceSeconds)
 	if err != nil {
 		return VideoTaskQuote{}, err
 	}
@@ -282,6 +291,7 @@ func resolveVideoReferenceTaskQuote(body []byte, billingModel string, pricing *C
 		AccountCostUSD:        accountCost,
 		RateMultiplier:        rateMultiplier,
 		AccountRateMultiplier: accountRateMultiplier,
+		ReferenceVideoSeconds: referenceSeconds,
 	}
 	if billingSeconds != seconds {
 		quote.BillingSeconds = billingSeconds
@@ -290,14 +300,21 @@ func resolveVideoReferenceTaskQuote(body []byte, billingModel string, pricing *C
 	return quote, nil
 }
 
-func videoTaskBillingSeconds(pricing *ChannelModelPricing, seconds int, referenceVideo bool) (int, error) {
+// videoTaskBillingSeconds 仅参考视频独立单价模式加时：无参考加额外计费秒数，有参考加参考视频实际总时长。
+func videoTaskBillingSeconds(pricing *ChannelModelPricing, seconds int, referenceVideo bool, referenceSeconds int) (int, error) {
 	if pricing.VideoExtraSeconds < 0 || pricing.VideoExtraSeconds > videoTaskMaxSeconds {
 		return 0, invalidVideoPricingConfig("video_extra_seconds must be between 0 and 3600")
 	}
-	if pricing.BillingMode == BillingModeVideoReference && !referenceVideo {
+	if pricing.BillingMode != BillingModeVideoReference {
+		return seconds, nil
+	}
+	if !referenceVideo {
 		return seconds + pricing.VideoExtraSeconds, nil
 	}
-	return seconds, nil
+	if referenceSeconds < 0 || referenceSeconds > videoTaskMaxSeconds {
+		return 0, invalidVideoTaskRequest("reference video duration must be between 0 and 3600 seconds")
+	}
+	return seconds + referenceSeconds, nil
 }
 
 // referenceVideoFields 与适配器实际转发的参考视频字段一致：MegaAi 原生、统一协议 videos 及沧元别名。

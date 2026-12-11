@@ -46,7 +46,7 @@ func TestExclusiveVideoQuoteSeparatesSourceReferenceSurchargeAndRequiresPricedTi
 			}
 			quote, err := resolveSelectedVideoTaskQuote(WithExclusiveMediaOffer(context.Background(), offer), []byte(tc.body), VideoTaskPricingSelection{
 				Pricing: source, AccountStatsPricing: stats, BillingModel: "provider", RateMultiplier: 1, AccountRateMultiplier: 1.5,
-			})
+			}, 0)
 			if tc.wantError {
 				require.Error(t, err)
 				require.Nil(t, quote)

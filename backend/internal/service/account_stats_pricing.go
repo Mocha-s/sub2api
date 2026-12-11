@@ -211,7 +211,7 @@ func calculateStatsCost(pricing *ChannelModelPricing, tokens UsageTokens, reques
 }
 
 func calculateVideoStatsCost(pricing *ChannelModelPricing, usage *UsageLog) *float64 {
-	return calculateVideoStatsCostVariant(pricing, usage, false)
+	return calculateVideoStatsCostVariant(pricing, usage, false, 0)
 }
 
 func findVideoAccountStatsPricing(channel *Channel, accountID, groupID int64, platform, model string) *ChannelModelPricing {
@@ -257,11 +257,15 @@ func applyVideoAccountStatsPricing(quote *VideoTaskQuote, pricing *ChannelModelP
 	if payload, err := decodeVideoPricingPayload(body); err == nil {
 		referenceVideo = hasReferenceVideos(payload)
 	}
-	base := calculateVideoStatsCostVariant(pricing, usage, referenceVideo)
+	referenceSeconds := 0
+	if referenceVideo {
+		referenceSeconds = quote.ReferenceVideoSeconds
+	}
+	base := calculateVideoStatsCostVariant(pricing, usage, referenceVideo, referenceSeconds)
 	if base == nil {
 		return
 	}
-	billingSeconds, err := videoTaskBillingSeconds(pricing, duration, referenceVideo)
+	billingSeconds, err := videoTaskBillingSeconds(pricing, duration, referenceVideo, referenceSeconds)
 	if err != nil {
 		return
 	}
@@ -284,7 +288,7 @@ func applyVideoAccountStatsPricing(quote *VideoTaskQuote, pricing *ChannelModelP
 	quote.AccountCostUSD = accountCost
 }
 
-func calculateVideoStatsCostVariant(pricing *ChannelModelPricing, usage *UsageLog, referenceVideo bool) *float64 {
+func calculateVideoStatsCostVariant(pricing *ChannelModelPricing, usage *UsageLog, referenceVideo bool, referenceSeconds int) *float64 {
 	if pricing == nil || usage == nil || usage.VideoDurationSeconds == nil || *usage.VideoDurationSeconds <= 0 {
 		return nil
 	}
@@ -303,7 +307,7 @@ func calculateVideoStatsCostVariant(pricing *ChannelModelPricing, usage *UsageLo
 	if count > VideoTaskMaxOutputs {
 		return nil
 	}
-	billingSeconds, err := videoTaskBillingSeconds(pricing, *usage.VideoDurationSeconds, referenceVideo)
+	billingSeconds, err := videoTaskBillingSeconds(pricing, *usage.VideoDurationSeconds, referenceVideo, referenceSeconds)
 	if err != nil {
 		return nil
 	}

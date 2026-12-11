@@ -59,17 +59,20 @@ type VideoTaskService struct {
 	provider        VideoTaskProvider
 	usageRecorder   videoTaskSubmissionUsageRecorder
 	settlement      videoTaskSettlementOrchestrator
+	// openReferenceVideo 下载参考视频以读取时长；为 nil 时只能读取 data URI。
+	openReferenceVideo videoReferenceOpener
 }
 
 func NewVideoTaskService(repo VideoTaskRepository, accountRepo AccountRepository, openai *OpenAIGatewayService, settlement *VideoTaskSettlementService, storage *ImageStorageSettingService) *VideoTaskService {
 	return &VideoTaskService{
-		repo:            repo,
-		accountLookup:   accountRepo,
-		selector:        openai,
-		pricingResolver: openai,
-		provider:        NewAccountVideoTaskProvider(openai, storage.Resolver()),
-		usageRecorder:   openai,
-		settlement:      settlement,
+		repo:               repo,
+		accountLookup:      accountRepo,
+		selector:           openai,
+		pricingResolver:    openai,
+		provider:           NewAccountVideoTaskProvider(openai, storage.Resolver()),
+		usageRecorder:      openai,
+		settlement:         settlement,
+		openReferenceVideo: openai.openVideoReferenceURL,
 	}
 }
 
@@ -878,11 +881,29 @@ func (s *VideoTaskService) quoteVideoTask(ctx context.Context, body []byte, inpu
 	if s.pricingResolver != nil {
 		selection = s.pricingResolver.ResolveVideoTaskPricing(ctx, input)
 	}
-	quote, err := resolveSelectedVideoTaskQuote(ctx, body, selection)
+	referenceSeconds, err := s.referenceVideoSeconds(ctx, body, selection, input.Account)
+	if err != nil {
+		return selection, nil, body, err
+	}
+	quote, err := resolveSelectedVideoTaskQuote(ctx, body, selection, referenceSeconds)
 	if err == nil && quote != nil && isVideoBillingMode(quote.BillingMode) {
 		body, err = applyEffectiveVideoDuration(body, quote.Effective.Seconds)
 	}
 	return selection, quote, body, err
+}
+
+// referenceVideoSeconds 仅在用户侧或账户侧按「参考视频独立单价」计费且带参考视频时读取参考视频总时长。
+// shortcut: 选号重试时会重复下载 URL 参考视频，重试频繁时再按请求缓存。
+func (s *VideoTaskService) referenceVideoSeconds(ctx context.Context, body []byte, selection VideoTaskPricingSelection, account *Account) (int, error) {
+	usesReference := func(p *ChannelModelPricing) bool { return p != nil && p.BillingMode == BillingModeVideoReference }
+	if !usesReference(selection.Pricing) && !usesReference(selection.AccountStatsPricing) {
+		return 0, nil
+	}
+	payload, err := decodeVideoPricingPayload(body)
+	if err != nil || !hasReferenceVideos(payload) {
+		return 0, nil // 请求体错误交给报价校验返回
+	}
+	return probeReferenceVideoSeconds(ctx, account, payload, s.openReferenceVideo)
 }
 
 func applyVideoTaskEstimateQuote(result *VideoTaskEstimateResult, quote VideoTaskQuote) (*VideoTaskEstimateResult, error) {
