@@ -1583,13 +1583,14 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 				continue
 			}
 			targetID := target.TargetGroupID
-			var candidateAccounts []Account
-			var candidateErr error
-			if s.schedulerSnapshot != nil {
-				candidateAccounts, _, candidateErr = s.schedulerSnapshot.ListSchedulableAccounts(ctx, &targetID, target.TargetGroup.Platform, false)
-			} else {
-				candidateAccounts, candidateErr = s.accountRepo.ListModelAvailabilityCandidates(ctx, &targetID, []string{target.TargetGroup.Platform}, false)
-			}
+			platform := target.TargetGroup.Platform
+			candidateAccounts, candidateErr := memoLoad(ctx, func(m *compositeResolveMemo) map[compositeAccountsKey][]Account { return m.accounts }, compositeAccountsKey{targetID, platform}, func() ([]Account, error) {
+				if s.schedulerSnapshot != nil {
+					accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, &targetID, platform, false)
+					return accounts, err
+				}
+				return s.accountRepo.ListModelAvailabilityCandidates(ctx, &targetID, []string{platform}, false)
+			})
 			if candidateErr != nil {
 				return CompositeModelOwnership{}, candidateErr
 			}

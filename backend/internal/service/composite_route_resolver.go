@@ -124,7 +124,9 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 	decision.DynamicTargetsConfigured = len(targets) > 0
 
 	if r != nil && r.repo != nil && groupID > 0 {
-		routes, err := r.repo.ListByGroup(ctx, groupID, false)
+		routes, err := memoLoad(ctx, func(m *compositeResolveMemo) map[int64][]CompositeModelRoute { return m.routes }, groupID, func() ([]CompositeModelRoute, error) {
+			return r.repo.ListByGroup(ctx, groupID, false)
+		})
 		if err != nil {
 			return decision, fmt.Errorf("list composite routes: %w", err)
 		}
@@ -232,7 +234,9 @@ func (r *CompositeRouteResolver) loadTargets(ctx context.Context, groupID int64)
 	if r == nil || r.targetRepo == nil || groupID <= 0 {
 		return nil, nil
 	}
-	return r.targetRepo.ListByCompositeGroup(ctx, groupID, true)
+	return memoLoad(ctx, func(m *compositeResolveMemo) map[int64][]CompositeGroupTarget { return m.targets }, groupID, func() ([]CompositeGroupTarget, error) {
+		return r.targetRepo.ListByCompositeGroup(ctx, groupID, true)
+	})
 }
 
 func applyCompositeTarget(decision *CompositeRouteDecision, targets []CompositeGroupTarget, targetID int64) bool {

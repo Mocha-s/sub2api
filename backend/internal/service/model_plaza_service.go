@@ -270,10 +270,12 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	}
 
 	// 聚合分组要用目标分组已合成好的展示价，所以在所有分组填充完后再展开。
+	// 逐模型解析共用一份 memo，目标分组/路由/候选账号每次构建只加载一次。
+	compositeCtx := withCompositeResolveMemo(ctx)
 	out := make([]PlazaGroup, 0, len(order))
 	for _, gid := range order {
 		pg := byGroup[gid]
-		if models, ok := s.compositePlazaModels(ctx, groupEnt[gid], byGroup); ok {
+		if models, ok := s.compositePlazaModels(compositeCtx, groupEnt[gid], byGroup); ok {
 			pg.Models = models
 		}
 		if len(pg.Models) == 0 {
