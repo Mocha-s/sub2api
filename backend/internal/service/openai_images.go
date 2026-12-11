@@ -697,6 +697,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	native := account.Platform == PlatformGemini
 	var upstreamReq *http.Request
 	var err error
+	var token string
 	if native {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
 		upstreamReq, err = s.buildNativeImageRequest(upstreamCtx, account, upstreamModel, parsed)
@@ -706,7 +707,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		if rewriteErr != nil {
 			return nil, rewriteErr
 		}
-		token, _, tokenErr := s.GetAccessToken(upstreamCtx, account)
+		var tokenErr error
+		token, _, tokenErr = s.GetAccessToken(upstreamCtx, account)
 		if tokenErr != nil {
 			return nil, tokenErr
 		}
@@ -725,6 +727,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	}
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	if err == nil && !native && resp.StatusCode >= 400 && parsed.IsEdits() && !parsed.Multipart {
+		resp, upstreamReq, err = s.retryOpenAIImagesEditsAsMultipart(upstreamCtx, c, account, body, parsed, upstreamModel, token, proxyURL, resp, upstreamReq)
+	}
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
