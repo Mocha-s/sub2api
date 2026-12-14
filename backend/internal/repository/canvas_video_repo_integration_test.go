@@ -50,7 +50,7 @@ func canvasQuoteFixture(t *testing.T, subscription bool) *service.CanvasVideoQuo
 func TestCanvasVideoTeamFundingAndRefundAfterKeyRevocation(t *testing.T) {
 	ctx := context.Background()
 	q := canvasQuoteFixture(t, false)
-	team, _, err := NewTeamRepository(integrationDB).CreateTeamAtomic(ctx, service.TeamCreateInput{OwnerUserID: q.Scope.UserID, Name: "Canvas team", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2})
+	team, _, err := NewTeamRepository(integrationDB).CreateTeamAtomic(ctx, service.TeamCreateInput{OwnerUserID: q.Scope.UserID, Name: "Canvas team", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2, TeamPaymentEnabled: true})
 	require.NoError(t, err)
 	q.Scope.TeamID = &team.ID
 	q.Scope.TeamKeyHash = strings.Repeat("c", 64)

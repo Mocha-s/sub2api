@@ -26,8 +26,8 @@ func TestTeamUsageBillingSettlesOnceAndUsesDissolutionOwner(t *testing.T) {
 	})
 	key := mustCreateApiKey(t, client, &service.APIKey{UserID: member.ID, Key: uuid.NewString(), Name: "team"})
 	var teamID int64
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO teams (owner_user_id,name,balance,daily_limit_usd,daily_usage_usd,daily_window_start)
-		VALUES ($1,'billing',10,2,99,NOW()-INTERVAL '25 hours') RETURNING id`, owner.ID).Scan(&teamID))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO teams (owner_user_id,name,balance,daily_limit_usd,daily_usage_usd,daily_window_start,team_payment_enabled)
+		VALUES ($1,'billing',10,2,99,NOW()-INTERVAL '25 hours',TRUE) RETURNING id`, owner.ID).Scan(&teamID))
 	_, err = integrationDB.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,quota_limit) VALUES ($1,$2,3)`, teamID, member.ID)
 	require.NoError(t, err)
 	_, err = integrationDB.ExecContext(ctx, `UPDATE api_keys SET team_id=$1,group_id=$3,team_key_hash=$4 WHERE id=$2`, teamID, key.ID, group.ID, "original-digest")

@@ -30,7 +30,7 @@ func TestVideoTaskTeamWalletLifecycle(t *testing.T) {
 			f := newVideoSettlementFixture(t, false, false)
 			teams := NewTeamRepository(integrationDB)
 			team, _, err := teams.CreateTeamAtomic(ctx, service.TeamCreateInput{
-				OwnerUserID: f.userID, Name: "Video team", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2,
+				OwnerUserID: f.userID, Name: "Video team", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2, TeamPaymentEnabled: true,
 			})
 			require.NoError(t, err)
 			digest := fmt.Sprintf("%064x", f.apiKeyID)

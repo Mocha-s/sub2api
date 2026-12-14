@@ -69,7 +69,7 @@ func TestTeamAPIKeyLifecycleUsesSeparateCredentialAndScope(t *testing.T) {
 	t.Cleanup(func() { _ = settings.Delete(ctx, service.SettingKeyTeamsEnabled) })
 	teamRepo := NewTeamRepository(integrationDB)
 	team, _, err := teamRepo.CreateTeamAtomic(ctx, service.TeamCreateInput{
-		OwnerUserID: actor.ID, Name: "Team credentials", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2,
+		OwnerUserID: actor.ID, Name: "Team credentials", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2, TeamPaymentEnabled: true,
 	})
 	require.NoError(t, err)
 	keyRepo := NewAPIKeyRepository(client, integrationDB)

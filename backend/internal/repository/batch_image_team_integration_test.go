@@ -18,7 +18,7 @@ func TestBatchImageTeamWalletCancellationAndSettlement(t *testing.T) {
 	client := testEntClient(t)
 	f := newVideoSettlementFixture(t, false, false)
 	team, _, err := NewTeamRepository(integrationDB).CreateTeamAtomic(ctx, service.TeamCreateInput{
-		OwnerUserID: f.userID, Name: "Batch team", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2,
+		OwnerUserID: f.userID, Name: "Batch team", MaxMembers: 2, MaxAPIKeys: 2, MaxOwnedTeams: 2, TeamPaymentEnabled: true,
 	})
 	require.NoError(t, err)
 	hash := strings.Repeat("b", 64)
