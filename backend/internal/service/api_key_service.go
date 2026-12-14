@@ -233,6 +233,7 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h float64 `json:"rate_limit_5h"`
 	RateLimit1d float64 `json:"rate_limit_1d"`
 	RateLimit7d float64 `json:"rate_limit_7d"`
+	Purpose     string  `json:"purpose,omitempty"`
 }
 
 // UpdateAPIKeyRequest 更新API Key请求
@@ -745,7 +746,7 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes {
 		return nil, ErrAPIKeyNotFound
 	}
-	if strings.HasPrefix(key, teamCredentialPrefix) {
+	if strings.HasPrefix(key, teamCredentialPrefix) || strings.HasPrefix(key, teamPaymentCredentialPrefix) {
 		if validTeamCredential(key) {
 			return s.lookupAPIKeyForAuth(ctx, key)
 		}

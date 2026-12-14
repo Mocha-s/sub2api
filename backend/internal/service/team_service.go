@@ -320,6 +320,7 @@ type CreateTeamRequest struct {
 	MaxMembers             *int     `json:"max_members"`
 	MaxAPIKeys             *int     `json:"max_api_keys"`
 	AllowMemberKeyCreation *bool    `json:"allow_member_key_creation"`
+	TeamPaymentEnabled     *bool    `json:"team_payment_enabled"`
 	DailyLimitUSD          *float64 `json:"daily_limit_usd"`
 	MonthlyLimitUSD        *float64 `json:"monthly_limit_usd"`
 }
@@ -330,6 +331,7 @@ type UpdateTeamRequest struct {
 	MaxMembers             *int     `json:"max_members"`
 	MaxAPIKeys             *int     `json:"max_api_keys"`
 	AllowMemberKeyCreation *bool    `json:"allow_member_key_creation"`
+	TeamPaymentEnabled     *bool    `json:"team_payment_enabled"`
 	DailyLimitUSD          *float64 `json:"daily_limit_usd"`
 	ClearDailyLimit        bool     `json:"clear_daily_limit"`
 	MonthlyLimitUSD        *float64 `json:"monthly_limit_usd"`
@@ -350,6 +352,7 @@ type CreateTeamInvitationRequest struct {
 	Role           string `json:"role"`
 	MaxUses        *int   `json:"max_uses"`
 	ExpiresInHours *int   `json:"expires_in_hours"`
+	NeverExpires   bool   `json:"never_expires"`
 }
 
 func (s *TeamService) CreateTeam(ctx context.Context, ownerUserID int64, req CreateTeamRequest) (*TeamDetail, error) {
@@ -386,6 +389,10 @@ func (s *TeamService) CreateTeam(ctx context.Context, ownerUserID int64, req Cre
 	if req.AllowMemberKeyCreation != nil {
 		allowMemberKeys = *req.AllowMemberKeyCreation
 	}
+	teamPaymentEnabled := false
+	if req.TeamPaymentEnabled != nil {
+		teamPaymentEnabled = *req.TeamPaymentEnabled
+	}
 
 	var dailyLimitDec, monthlyLimitDec *decimal.Decimal
 	if req.DailyLimitUSD != nil {
@@ -410,6 +417,7 @@ func (s *TeamService) CreateTeam(ctx context.Context, ownerUserID int64, req Cre
 		MaxMembers:             maxMembers,
 		MaxAPIKeys:             maxAPIKeys,
 		AllowMemberKeyCreation: allowMemberKeys,
+		TeamPaymentEnabled:     teamPaymentEnabled,
 		DailyLimitUSD:          dailyLimitDec,
 		MonthlyLimitUSD:        monthlyLimitDec,
 		MaxOwnedTeams:          TeamDefaultMaxOwnedTeams,
@@ -438,6 +446,7 @@ func buildTeamDetail(team *Team, member *TeamMember, memberCount int64) *TeamDet
 		MaxMembers:             team.MaxMembers,
 		MaxAPIKeys:             team.MaxAPIKeys,
 		AllowMemberKeyCreation: team.AllowMemberKeyCreation,
+		TeamPaymentEnabled:     team.TeamPaymentEnabled,
 		MemberCount:            memberCount,
 		MyRole:                 member.Role,
 		MyStatus:               member.Status,
@@ -532,6 +541,10 @@ func (s *TeamService) UpdateTeam(ctx context.Context, teamID, actorUserID int64,
 	}
 	if req.AllowMemberKeyCreation != nil {
 		repoIn.AllowMemberKeyCreation = req.AllowMemberKeyCreation
+		hasChange = true
+	}
+	if req.TeamPaymentEnabled != nil {
+		repoIn.TeamPaymentEnabled = req.TeamPaymentEnabled
 		hasChange = true
 	}
 	if req.ClearDailyLimit {
@@ -1030,12 +1043,23 @@ func (s *TeamService) CreateInvitation(
 		}
 	}
 
-	ttlHours := TeamDefaultInviteTTLHours
-	if req.ExpiresInHours != nil {
-		if *req.ExpiresInHours < 1 || *req.ExpiresInHours > TeamMaxInviteTTLHours {
-			return nil, teamInvalidInput("expires_in_hours must be between 1 and 720")
+	if req.NeverExpires && inviteType != TeamInviteTypeLink {
+		return nil, teamInvalidInput("never_expires is only valid for link invitations")
+	}
+	if req.NeverExpires && req.ExpiresInHours != nil {
+		return nil, teamInvalidInput("never_expires and expires_in_hours cannot both be set")
+	}
+	var expiresAt *time.Time
+	if !req.NeverExpires {
+		ttlHours := TeamDefaultInviteTTLHours
+		if req.ExpiresInHours != nil {
+			if *req.ExpiresInHours < 1 || *req.ExpiresInHours > TeamMaxInviteTTLHours {
+				return nil, teamInvalidInput("expires_in_hours must be between 1 and 720")
+			}
+			ttlHours = *req.ExpiresInHours
 		}
-		ttlHours = *req.ExpiresInHours
+		expires := time.Now().UTC().Add(time.Duration(ttlHours) * time.Hour)
+		expiresAt = &expires
 	}
 
 	rnd, err := generateTeamRandomHex(24)
@@ -1059,7 +1083,7 @@ func (s *TeamService) CreateInvitation(
 		TokenHash:     tokenHash,
 		TokenPrefix:   tokenPrefix,
 		MaxUses:       maxUses,
-		ExpiresAt:     time.Now().UTC().Add(time.Duration(ttlHours) * time.Hour),
+		ExpiresAt:     expiresAt,
 	})
 	if err != nil {
 		return nil, err

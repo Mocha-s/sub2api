@@ -20,7 +20,7 @@ func (r *apiKeyRepository) withTeamKeyWrite(ctx context.Context, teamID, callerI
 	}
 	defer func() { _ = tx.Rollback() }()
 	team := &service.Team{ID: teamID}
-	err = scanSingleRow(ctx, tx.Client(), `SELECT status, max_api_keys, allow_member_key_creation FROM teams WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, []any{teamID}, &team.Status, &team.MaxAPIKeys, &team.AllowMemberKeyCreation)
+	err = scanSingleRow(ctx, tx.Client(), `SELECT status, max_api_keys, allow_member_key_creation, team_payment_enabled FROM teams WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, []any{teamID}, &team.Status, &team.MaxAPIKeys, &team.AllowMemberKeyCreation, &team.TeamPaymentEnabled)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrTeamNotFound, nil)
 	}
@@ -28,13 +28,7 @@ func (r *apiKeyRepository) withTeamKeyWrite(ctx context.Context, teamID, callerI
 	if err != nil {
 		return err
 	}
-	switch role {
-	case service.TeamRoleOwner, service.TeamRoleAdmin:
-	case service.TeamRoleMember:
-		if !team.AllowMemberKeyCreation {
-			return service.ErrTeamForbidden
-		}
-	default:
+	if role != service.TeamRoleOwner && role != service.TeamRoleAdmin && role != service.TeamRoleMember {
 		return service.ErrTeamForbidden
 	}
 	if err := fn(dbent.NewTxContext(ctx, tx), tx, team, role); err != nil {
@@ -72,9 +66,15 @@ func (r *apiKeyRepository) CreateTeamKey(ctx context.Context, k *service.APIKey)
 	if k == nil || k.TeamID == nil || len(k.TeamKeyHash) != 64 || k.TeamKeyPrefix == "" {
 		return service.ErrTeamInvalidInput
 	}
-	return r.withTeamKeyWrite(ctx, *k.TeamID, k.UserID, func(ctx context.Context, tx *dbent.Tx, team *service.Team, _ string) error {
+	return r.withTeamKeyWrite(ctx, *k.TeamID, k.UserID, func(ctx context.Context, tx *dbent.Tx, team *service.Team, role string) error {
 		if team.Status != service.TeamStatusActive {
 			return service.ErrTeamDisabled
+		}
+		if k.TeamKeyPurpose == service.TeamKeyPurposePayment && !team.TeamPaymentEnabled {
+			return service.ErrTeamPaymentDisabled
+		}
+		if k.TeamKeyPurpose != service.TeamKeyPurposePayment && role == service.TeamRoleMember && !team.AllowMemberKeyCreation {
+			return service.ErrTeamForbidden
 		}
 		if err := validateTeamKeyGroup(ctx, tx, k); err != nil {
 			return err
@@ -96,6 +96,13 @@ func (r *apiKeyRepository) MutateTeamKey(ctx context.Context, teamID, keyID, cal
 		if err != nil {
 			return translatePersistenceError(err, service.ErrAPIKeyNotFound, nil)
 		}
+		paymentKey := service.IsTeamPaymentKeyPrefix(derefString(entity.TeamKeyPrefix))
+		if role == service.TeamRoleMember && !paymentKey && !team.AllowMemberKeyCreation {
+			return service.ErrTeamForbidden
+		}
+		if paymentKey && !team.TeamPaymentEnabled && !remove {
+			return service.ErrTeamPaymentDisabled
+		}
 		if entity.UserID != callerID {
 			if role == service.TeamRoleMember {
 				return service.ErrTeamForbidden
@@ -113,6 +120,9 @@ func (r *apiKeyRepository) MutateTeamKey(ctx context.Context, teamID, keyID, cal
 			return err
 		}
 		k := apiKeyEntityToService(entity)
+		if paymentKey {
+			k.TeamKeyPurpose = service.TeamKeyPurposePayment
+		}
 		fields, err := edit(k)
 		if err != nil {
 			return err

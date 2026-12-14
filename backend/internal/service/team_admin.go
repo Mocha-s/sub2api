@@ -206,6 +206,11 @@ func (s *TeamService) AdminUpdateTeam(ctx context.Context, teamID int64, req Upd
 		repoIn.AllowMemberKeyCreation = &v
 		hasChange = true
 	}
+	if req.TeamPaymentEnabled != nil {
+		v := *req.TeamPaymentEnabled
+		repoIn.TeamPaymentEnabled = &v
+		hasChange = true
+	}
 	if req.ClearDailyLimit {
 		repoIn.ClearDailyLimit = true
 		hasChange = true

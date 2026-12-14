@@ -61,14 +61,15 @@ func checkTeamBillingAdmissionTx(ctx context.Context, tx *sql.Tx, key *service.A
 		targetGroupID = targetOverride
 	}
 	var status string
+	var paymentEnabled bool
 	var balance, dailyLimit, dailyUsage, monthlyLimit, monthlyUsage decimal.Decimal
 	err := tx.QueryRowContext(ctx, `
-		SELECT status, balance, COALESCE(daily_limit_usd, 0),
+		SELECT status, team_payment_enabled, balance, COALESCE(daily_limit_usd, 0),
 			CASE WHEN daily_window_start > clock_timestamp() - INTERVAL '24 hours' THEN daily_usage_usd ELSE 0 END,
 			COALESCE(monthly_limit_usd, 0),
 			CASE WHEN monthly_window_start > clock_timestamp() - INTERVAL '720 hours' THEN monthly_usage_usd ELSE 0 END
 		FROM teams WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, *key.TeamID).
-		Scan(&status, &balance, &dailyLimit, &dailyUsage, &monthlyLimit, &monthlyUsage)
+		Scan(&status, &paymentEnabled, &balance, &dailyLimit, &dailyUsage, &monthlyLimit, &monthlyUsage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrTeamNotFound
 	}
@@ -77,6 +78,9 @@ func checkTeamBillingAdmissionTx(ctx context.Context, tx *sql.Tx, key *service.A
 	}
 	if status != service.TeamStatusActive {
 		return service.ErrTeamDisabled
+	}
+	if !paymentEnabled {
+		return service.ErrTeamPaymentDisabled
 	}
 
 	var memberLimit, memberUsage decimal.Decimal

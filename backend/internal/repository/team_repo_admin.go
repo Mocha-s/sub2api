@@ -95,7 +95,7 @@ func (r *teamRepository) AdminListTeams(ctx context.Context, filters service.Tea
 	offsetArg := addArg(offset)
 	query := `SELECT t.id, t.name, t.description, t.owner_user_id, t.status,
 	        t.balance::double precision, t.frozen_balance::double precision,
-	        t.max_members, t.max_api_keys, t.allow_member_key_creation,
+	        t.max_members, t.max_api_keys, t.allow_member_key_creation, t.team_payment_enabled,
 	        t.daily_limit_usd::double precision, t.daily_usage_usd::double precision, t.daily_window_start,
 	        t.monthly_limit_usd::double precision, t.monthly_usage_usd::double precision, t.monthly_window_start,
 	        t.created_at, t.updated_at, t.deleted_at,
@@ -121,7 +121,7 @@ func (r *teamRepository) AdminListTeams(ctx context.Context, filters service.Tea
 		var dailyWin, monthlyWin, deletedAt sql.NullTime
 		if err := rows.Scan(
 			&item.ID, &item.Name, &item.Description, &item.OwnerUserID, &item.Status,
-			&item.Balance, &item.FrozenBalance, &item.MaxMembers, &item.MaxAPIKeys, &item.AllowMemberKeyCreation,
+			&item.Balance, &item.FrozenBalance, &item.MaxMembers, &item.MaxAPIKeys, &item.AllowMemberKeyCreation, &item.TeamPaymentEnabled,
 			&dailyLimit, &item.DailyUsageUSD, &dailyWin,
 			&monthlyLimit, &item.MonthlyUsageUSD, &monthlyWin,
 			&item.CreatedAt, &item.UpdatedAt, &deletedAt,
@@ -185,7 +185,7 @@ func (r *teamRepository) AdminGetTeamDetail(ctx context.Context, teamID int64) (
 	err := r.db.QueryRowContext(ctx,
 		`SELECT t.id, t.name, t.description, t.owner_user_id, t.status,
 		        t.balance::double precision, t.frozen_balance::double precision,
-		        t.max_members, t.max_api_keys, t.allow_member_key_creation,
+		        t.max_members, t.max_api_keys, t.allow_member_key_creation, t.team_payment_enabled,
 		        t.daily_limit_usd::double precision, t.daily_usage_usd::double precision, t.daily_window_start,
 		        t.monthly_limit_usd::double precision, t.monthly_usage_usd::double precision, t.monthly_window_start,
 		        t.created_at, t.updated_at, t.deleted_at,
@@ -198,7 +198,7 @@ func (r *teamRepository) AdminGetTeamDetail(ctx context.Context, teamID int64) (
 		teamID,
 	).Scan(
 		&team.ID, &team.Name, &team.Description, &team.OwnerUserID, &team.Status,
-		&team.Balance, &team.FrozenBalance, &team.MaxMembers, &team.MaxAPIKeys, &team.AllowMemberKeyCreation,
+		&team.Balance, &team.FrozenBalance, &team.MaxMembers, &team.MaxAPIKeys, &team.AllowMemberKeyCreation, &team.TeamPaymentEnabled,
 		&dailyLimit, &team.DailyUsageUSD, &dailyWin,
 		&monthlyLimit, &team.MonthlyUsageUSD, &monthlyWin,
 		&team.CreatedAt, &team.UpdatedAt, &deletedAt,
@@ -281,6 +281,10 @@ func (r *teamRepository) AdminUpdateTeamAtomic(ctx context.Context, teamID int64
 	if input.AllowMemberKeyCreation != nil {
 		allowMemberKeys = *input.AllowMemberKeyCreation
 	}
+	teamPaymentEnabled := existing.TeamPaymentEnabled
+	if input.TeamPaymentEnabled != nil {
+		teamPaymentEnabled = *input.TeamPaymentEnabled
+	}
 	status := existing.Status
 	statusChanged := false
 	if input.Status != nil && *input.Status != existing.Status {
@@ -304,14 +308,15 @@ func (r *teamRepository) AdminUpdateTeamAtomic(ctx context.Context, teamID int64
 		        description = $2,
 		        max_members = $3,
 		        max_api_keys = $4,
-		        allow_member_key_creation = $5,
-		        daily_limit_usd = CASE WHEN $10 THEN NULL WHEN $6::numeric IS NOT NULL THEN $6::numeric ELSE daily_limit_usd END,
-		        monthly_limit_usd = CASE WHEN $11 THEN NULL WHEN $7::numeric IS NOT NULL THEN $7::numeric ELSE monthly_limit_usd END,
-		        status = $8,
+			    allow_member_key_creation = $5,
+			    team_payment_enabled = $6,
+			    daily_limit_usd = CASE WHEN $11 THEN NULL WHEN $7::numeric IS NOT NULL THEN $7::numeric ELSE daily_limit_usd END,
+			    monthly_limit_usd = CASE WHEN $12 THEN NULL WHEN $8::numeric IS NOT NULL THEN $8::numeric ELSE monthly_limit_usd END,
+			    status = $9,
 		        updated_at = NOW()
-		  WHERE id = $9 AND deleted_at IS NULL
+		  WHERE id = $10 AND deleted_at IS NULL
 		  RETURNING `+teamSelectColumns,
-		name, desc, maxMembers, maxAPIKeys, allowMemberKeys,
+		name, desc, maxMembers, maxAPIKeys, allowMemberKeys, teamPaymentEnabled,
 		dailyLimitArg, monthlyLimitArg, status, teamID, input.ClearDailyLimit, input.ClearMonthlyLimit,
 	))
 	if err != nil {

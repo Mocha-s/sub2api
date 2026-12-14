@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -29,7 +30,7 @@ func TestGeneratedPersonalKeyWithTeamPrefix(t *testing.T) {
 	keys := service.NewAPIKeyService(NewAPIKeyRepository(client, integrationDB), NewUserRepository(client, integrationDB), NewGroupRepository(client, integrationDB), nil, rates, nil, cfg)
 	keys.SetTeamAuthDependencies(NewTeamRepository(integrationDB), service.NewSettingService(settings, cfg))
 	t.Cleanup(func() { _ = settings.Delete(ctx, service.SettingKeyTeamsEnabled) })
-	for _, prefix := range []string{"sk-team.", "sk-team.legacy-"} {
+	for _, prefix := range []string{"sk-team.", "sk-team.legacy-", "sk-team-pay."} {
 		cfg.Default.APIKeyPrefix = prefix
 		issued, err := keys.Create(ctx, actor.ID, service.CreateAPIKeyRequest{Name: "personal", GroupID: &group.ID, IPWhitelist: []string{"192.0.2.1"}})
 		require.NoError(t, err)
@@ -140,4 +141,51 @@ func TestTeamAPIKeyLifecycleUsesSeparateCredentialAndScope(t *testing.T) {
 	require.NoError(t, settings.Set(ctx, service.SettingKeyTeamsEnabled, "false"))
 	_, err = keys.GetByKey(ctx, rotated.Key)
 	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+}
+
+func TestCreateTeamKeyUsesCurrentMembershipRole(t *testing.T) {
+	ctx := context.Background()
+	owner := mustCreateUser(t, integrationEntClient, &service.User{Email: uuid.NewString() + "@example.test"})
+	member := mustCreateUser(t, integrationEntClient, &service.User{Email: uuid.NewString() + "@example.test"})
+	group := mustCreateGroup(t, integrationEntClient, &service.Group{Name: uuid.NewString()})
+	teamRepo := NewTeamRepository(integrationDB)
+	team, _, err := teamRepo.CreateTeamAtomic(ctx, service.TeamCreateInput{
+		OwnerUserID: owner.ID, Name: uuid.NewString(), MaxMembers: 3, MaxAPIKeys: 2, MaxOwnedTeams: 2,
+	})
+	require.NoError(t, err)
+
+	expires := time.Now().Add(time.Hour)
+	adminToken := uuid.NewString()
+	_, err = teamRepo.CreateInvitationAtomic(ctx, service.TeamCreateInvitationInput{
+		TeamID: team.ID, InviterUserID: owner.ID, InviteType: service.TeamInviteTypeLink,
+		Role: service.TeamRoleAdmin, TokenHash: adminToken, TokenPrefix: "admin", MaxUses: 1, ExpiresAt: &expires,
+	})
+	require.NoError(t, err)
+	_, err = teamRepo.AcceptInvitationByTokenHashAtomic(ctx, adminToken, member.ID)
+	require.NoError(t, err)
+	require.NoError(t, teamRepo.RemoveMemberAtomic(ctx, team.ID, owner.ID, member.ID, nil))
+
+	memberToken := uuid.NewString()
+	_, err = teamRepo.CreateInvitationAtomic(ctx, service.TeamCreateInvitationInput{
+		TeamID: team.ID, InviterUserID: owner.ID, InviteType: service.TeamInviteTypeLink,
+		Role: service.TeamRoleMember, TokenHash: memberToken, TokenPrefix: "member", MaxUses: 1, ExpiresAt: &expires,
+	})
+	require.NoError(t, err)
+	_, err = teamRepo.AcceptInvitationByTokenHashAtomic(ctx, memberToken, member.ID)
+	require.NoError(t, err)
+	allowMemberKeyCreation := false
+	_, _, err = teamRepo.UpdateTeamAtomic(ctx, team.ID, owner.ID, service.TeamUpdateInput{AllowMemberKeyCreation: &allowMemberKeyCreation})
+	require.NoError(t, err)
+
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT id FROM teams WHERE id=$1 AND allow_member_key_creation=false`, team.ID).Scan(new(int64)))
+	keyRepo := NewAPIKeyRepository(integrationEntClient, integrationDB)
+	teamKeyRepo, ok := keyRepo.(service.TeamAPIKeyRepository)
+	require.True(t, ok)
+	teamID := team.ID
+	groupID := group.ID
+	err = teamKeyRepo.CreateTeamKey(ctx, &service.APIKey{
+		UserID: member.ID, TeamID: &teamID, GroupID: &groupID, Status: service.StatusActive,
+		TeamKeyHash: strings.Repeat("a", 64), TeamKeyPrefix: "sk-team.aaaaaaaa",
+	})
+	require.ErrorIs(t, err, service.ErrTeamForbidden)
 }

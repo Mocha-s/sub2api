@@ -73,6 +73,7 @@ var (
 	ErrTeamInvitationNotFound          = infraerrors.NotFound("TEAM_INVITATION_NOT_FOUND", "team invitation not found")
 	ErrTeamInvitationInvalid           = infraerrors.BadRequest("TEAM_INVITATION_INVALID", "team invitation is invalid, expired, or exhausted")
 	ErrTeamInvitationWrongTarget       = infraerrors.Forbidden("TEAM_INVITATION_WRONG_TARGET", "team invitation is intended for another user")
+	ErrTeamPaymentDisabled             = infraerrors.Forbidden("TEAM_PAYMENT_DISABLED", "Team payment is turned off for this team")
 	ErrTeamPendingInvitationsLimit     = infraerrors.Conflict("TEAM_PENDING_INVITATIONS_LIMIT", "maximum number of pending invitations reached")
 	ErrTeamInviteeUnavailable          = infraerrors.BadRequest("TEAM_INVITEE_UNAVAILABLE", "target user cannot be invited to this team")
 	ErrTeamInvalidInput                = infraerrors.BadRequest("TEAM_INVALID_INPUT", "invalid team request parameters")
@@ -103,6 +104,7 @@ type Team struct {
 	MaxMembers             int        `json:"max_members"`
 	MaxAPIKeys             int        `json:"max_api_keys"`
 	AllowMemberKeyCreation bool       `json:"allow_member_key_creation"`
+	TeamPaymentEnabled     bool       `json:"team_payment_enabled"`
 	DailyLimitUSD          *float64   `json:"daily_limit_usd,omitempty"`
 	DailyUsageUSD          float64    `json:"daily_usage_usd"`
 	DailyWindowStart       *time.Time `json:"daily_window_start,omitempty"`
@@ -126,6 +128,7 @@ type TeamSummary struct {
 	MyQuotaUsed            float64   `json:"my_quota_used"`
 	MemberCount            int64     `json:"member_count"`
 	AllowMemberKeyCreation bool      `json:"allow_member_key_creation"`
+	TeamPaymentEnabled     bool      `json:"team_payment_enabled"`
 	Balance                *float64  `json:"balance,omitempty"`
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
@@ -140,6 +143,7 @@ type TeamDetail struct {
 	MaxMembers             int        `json:"max_members"`
 	MaxAPIKeys             int        `json:"max_api_keys"`
 	AllowMemberKeyCreation bool       `json:"allow_member_key_creation"`
+	TeamPaymentEnabled     bool       `json:"team_payment_enabled"`
 	MemberCount            int64      `json:"member_count"`
 	MyRole                 string     `json:"my_role"`
 	MyStatus               string     `json:"my_status"`
@@ -187,7 +191,8 @@ type TeamInvitation struct {
 	MaxUses       int        `json:"max_uses"`
 	UsedCount     int        `json:"used_count"`
 	Status        string     `json:"status"`
-	ExpiresAt     time.Time  `json:"expires_at"`
+	ExpiresAt     *time.Time `json:"expires_at"`
+	NeverExpires  bool       `json:"never_expires"`
 	AcceptedBy    *int64     `json:"accepted_by,omitempty"`
 	AcceptedAt    *time.Time `json:"accepted_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -200,17 +205,18 @@ type TeamInvitationCreated struct {
 }
 
 type TeamInvitationPreview struct {
-	TeamID          int64     `json:"team_id"`
-	TeamName        string    `json:"team_name"`
-	TeamDescription string    `json:"team_description"`
-	TeamStatus      string    `json:"team_status"`
-	Role            string    `json:"role"`
-	InviteType      string    `json:"invite_type"`
-	InviterName     string    `json:"inviter_name"`
-	ExpiresAt       time.Time `json:"expires_at"`
-	Valid           bool      `json:"valid"`
-	InvalidReason   string    `json:"invalid_reason,omitempty"`
-	AlreadyMember   bool      `json:"already_member,omitempty"`
+	TeamID          int64      `json:"team_id"`
+	TeamName        string     `json:"team_name"`
+	TeamDescription string     `json:"team_description"`
+	TeamStatus      string     `json:"team_status"`
+	Role            string     `json:"role"`
+	InviteType      string     `json:"invite_type"`
+	InviterName     string     `json:"inviter_name"`
+	ExpiresAt       *time.Time `json:"expires_at"`
+	NeverExpires    bool       `json:"never_expires"`
+	Valid           bool       `json:"valid"`
+	InvalidReason   string     `json:"invalid_reason,omitempty"`
+	AlreadyMember   bool       `json:"already_member,omitempty"`
 }
 
 type TeamWalletLedgerEntry struct {
@@ -289,6 +295,7 @@ type TeamCreateInput struct {
 	MaxMembers             int
 	MaxAPIKeys             int
 	AllowMemberKeyCreation bool
+	TeamPaymentEnabled     bool
 	DailyLimitUSD          *decimal.Decimal
 	MonthlyLimitUSD        *decimal.Decimal
 	MaxOwnedTeams          int
@@ -300,6 +307,7 @@ type TeamUpdateInput struct {
 	MaxMembers             *int
 	MaxAPIKeys             *int
 	AllowMemberKeyCreation *bool
+	TeamPaymentEnabled     *bool
 	DailyLimitUSD          *decimal.Decimal
 	ClearDailyLimit        bool
 	MonthlyLimitUSD        *decimal.Decimal
@@ -323,7 +331,7 @@ type TeamCreateInvitationInput struct {
 	TokenHash     string
 	TokenPrefix   string
 	MaxUses       int
-	ExpiresAt     time.Time
+	ExpiresAt     *time.Time
 }
 
 type TeamInvitationRecord struct {

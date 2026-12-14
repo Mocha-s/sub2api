@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	teamCredentialPrefix = "sk-team."
+	teamCredentialPrefix        = "sk-team."
+	teamPaymentCredentialPrefix = "sk-team-pay."
 	// 个人 Key 的签发前缀可配置，但随机尾部总为十六进制。
 	teamCredentialSuffix = "-t"
 )
@@ -23,8 +24,19 @@ const (
 var ErrTeamAPIKeyLimitReached = infraerrors.Forbidden("TEAM_API_KEY_LIMIT_REACHED", "team API key limit reached")
 
 func validTeamCredential(raw string) bool {
-	secret, ok := strings.CutPrefix(raw, teamCredentialPrefix)
-	return ok && validKeyEntropy(strings.TrimSuffix(secret, teamCredentialSuffix))
+	for _, prefix := range []string{teamCredentialPrefix, teamPaymentCredentialPrefix} {
+		if secret, ok := strings.CutPrefix(raw, prefix); ok && validKeyEntropy(strings.TrimSuffix(secret, teamCredentialSuffix)) {
+			return true
+		}
+	}
+	return false
+}
+
+func teamCredentialPurpose(raw string) string {
+	if strings.HasPrefix(raw, teamPaymentCredentialPrefix) {
+		return TeamKeyPurposePayment
+	}
+	return ""
 }
 
 func validKeyEntropy(secret string) bool {
@@ -47,8 +59,12 @@ func teamCredentialHash(raw string) string {
 func issueTeamCredential(k *APIKey) string {
 	var entropy [32]byte
 	rand.Read(entropy[:])
-	raw := teamCredentialPrefix + hex.EncodeToString(entropy[:]) + teamCredentialSuffix
-	k.TeamKeyHash, k.TeamKeyPrefix = teamCredentialHash(raw), raw[:len(teamCredentialPrefix)+8]
+	prefix := teamCredentialPrefix
+	if k.TeamKeyPurpose == TeamKeyPurposePayment {
+		prefix = teamPaymentCredentialPrefix
+	}
+	raw := prefix + hex.EncodeToString(entropy[:]) + teamCredentialSuffix
+	k.TeamKeyHash, k.TeamKeyPrefix = teamCredentialHash(raw), raw[:len(prefix)+8]
 	return raw
 }
 
@@ -66,8 +82,8 @@ func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw stri
 	}
 	hash := teamCredentialHash(raw)
 	k, err := repo.GetByTeamHashForAuth(ctx, hash)
-	// 旧团队格式与个人签发格式重叠。只有查无团队摘要才继续查个人行，且不能读写个人缓存。
-	if errors.Is(err, ErrAPIKeyNotFound) && !strings.HasSuffix(raw, teamCredentialSuffix) {
+	// 团队格式与个人签发格式可能重叠。团队摘要未命中时回落个人行，且不能读写个人缓存。
+	if errors.Is(err, ErrAPIKeyNotFound) {
 		k, err = repo.GetLegacyPersonalKeyForAuth(ctx, raw, hash)
 		if err != nil {
 			return nil, err
@@ -103,6 +119,9 @@ func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw stri
 	if team == nil || team.ID != *k.TeamID || team.Status != TeamStatusActive {
 		return nil, ErrAPIKeyNotFound
 	}
+	if !team.TeamPaymentEnabled {
+		return nil, ErrTeamPaymentDisabled
+	}
 	member, err := s.teamRepo.GetMember(ctx, team.ID, k.UserID)
 	if errors.Is(err, ErrTeamNotMember) {
 		return nil, ErrAPIKeyNotFound
@@ -115,6 +134,7 @@ func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw stri
 	}
 	k.Team, k.TeamMember, k.Key = team, member, raw
 	k.TeamKeyHash = hash
+	k.TeamKeyPurpose = teamCredentialPurpose(raw)
 	s.compileAPIKeyIPRules(k)
 	return k, nil
 }
@@ -122,6 +142,14 @@ func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw stri
 type TeamAPIKeyService struct {
 	keys  *APIKeyService
 	teams *TeamService
+}
+
+func (s *TeamAPIKeyService) IsPaymentKey(ctx context.Context, teamID, keyID, callerID int64) bool {
+	if s == nil || s.keys == nil || s.keys.apiKeyRepo == nil {
+		return false
+	}
+	k, err := s.keys.apiKeyRepo.GetByID(ctx, keyID)
+	return err == nil && k != nil && k.TeamID != nil && *k.TeamID == teamID && k.UserID == callerID && IsTeamPaymentKeyPrefix(k.TeamKeyPrefix)
 }
 
 func NewTeamAPIKeyService(keys *APIKeyService, teams *TeamService) *TeamAPIKeyService {
@@ -176,6 +204,9 @@ func (s *TeamAPIKeyService) Create(ctx context.Context, teamID, callerID int64, 
 	if req.GroupID == nil || *req.GroupID <= 0 {
 		return nil, ErrGroupNotAllowed
 	}
+	if req.Purpose != "" && req.Purpose != TeamKeyPurposePayment {
+		return nil, ErrTeamInvalidInput
+	}
 	if err := validateCreateAPIKeyRequest(req); err != nil {
 		return nil, err
 	}
@@ -184,6 +215,7 @@ func (s *TeamAPIKeyService) Create(ctx context.Context, teamID, callerID int64, 
 	}
 	k := newAPIKey(callerID, req)
 	k.TeamID = &teamID
+	k.TeamKeyPurpose = req.Purpose
 	raw := issueTeamCredential(k)
 	if err := r.CreateTeamKey(ctx, k); err != nil {
 		return nil, err

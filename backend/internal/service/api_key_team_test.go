@@ -35,6 +35,43 @@ func TestIssuedTeamCredentialHasSeparateNamespace(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestIssuedTeamPaymentCredentialHasPaymentNamespace(t *testing.T) {
+	k := &APIKey{TeamKeyPurpose: TeamKeyPurposePayment}
+	raw := issueTeamCredential(k)
+	require.True(t, validTeamCredential(raw))
+	require.True(t, strings.HasPrefix(raw, "sk-team-pay."))
+	require.True(t, IsTeamPaymentKeyPrefix(k.TeamKeyPrefix))
+}
+
+type teamDigestPersonalFallbackRepo struct {
+	*apiKeyRepoStub
+	personal *APIKey
+}
+
+func (r teamDigestPersonalFallbackRepo) GetByTeamHashForAuth(context.Context, string) (*APIKey, error) {
+	return nil, ErrAPIKeyNotFound
+}
+
+func (r teamDigestPersonalFallbackRepo) GetLegacyPersonalKeyForAuth(context.Context, string, string) (*APIKey, error) {
+	return r.personal, nil
+}
+
+func TestTeamCredentialFallsBackToPersonalKeyWhenTeamDigestIsMissing(t *testing.T) {
+	raw := "sk-team-pay." + strings.Repeat("a", 64)
+	personal := &APIKey{ID: 42, UserID: 7, User: &User{ID: 7}, Key: raw, Status: StatusActive}
+	svc := &APIKeyService{apiKeyRepo: teamDigestPersonalFallbackRepo{
+		apiKeyRepoStub: &apiKeyRepoStub{},
+		personal:       personal,
+	}}
+
+	got, err := svc.authenticateTeamCredential(context.Background(), raw)
+	require.NoError(t, err)
+	require.Equal(t, personal.ID, got.ID)
+	require.Equal(t, personal.UserID, got.UserID)
+	require.Nil(t, got.TeamID)
+	require.Equal(t, raw, got.Key)
+}
+
 type teamDigestLookupErrorRepo struct {
 	*apiKeyRepoStub
 	err error

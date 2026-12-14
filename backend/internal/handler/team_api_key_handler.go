@@ -92,7 +92,10 @@ func (h *TeamAPIKeyHandler) Create(c *gin.Context) {
 		Verification *teamVerificationRequest `json:"verification"`
 		Password     string                   `json:"password"`
 	}
-	if !bindTeamSensitiveBody(c, &req, false) || !h.teams.requireSensitiveVerification(c, userID, req.Verification, req.Password) {
+	if !bindTeamSensitiveBody(c, &req, false) {
+		return
+	}
+	if req.Purpose != service.TeamKeyPurposePayment && !h.teams.requireSensitiveVerification(c, userID, req.Verification, req.Password) {
 		return
 	}
 	key, err := h.keys.Create(c.Request.Context(), teamID, userID, req.CreateAPIKeyRequest)
@@ -137,7 +140,7 @@ func (h *TeamAPIKeyHandler) Update(c *gin.Context) {
 		if err := h.keys.AuthorizeRotation(c.Request.Context(), teamID, keyID, userID); response.ErrorFrom(c, err) {
 			return
 		}
-		if !h.teams.requireSensitiveVerification(c, userID, req.Verification, req.Password) {
+		if !h.keys.IsPaymentKey(c.Request.Context(), teamID, keyID, userID) && !h.teams.requireSensitiveVerification(c, userID, req.Verification, req.Password) {
 			return
 		}
 	}

@@ -31,9 +31,10 @@ func TestTeamRepoWalletAndMembershipTransactions(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrTeamLimitReached)
 	users := NewUserRepository(integrationEntClient, integrationDB)
 	require.ErrorIs(t, users.Delete(ctx, owner.ID), service.ErrUserOwnsTeams)
+	expires := time.Now().Add(time.Hour)
 	_, err = repo.CreateInvitationAtomic(ctx, service.TeamCreateInvitationInput{
 		TeamID: team.ID, InviterUserID: owner.ID, InviteType: service.TeamInviteTypeLink,
-		Role: service.TeamRoleMember, TokenHash: "a10", TokenPrefix: "a10", MaxUses: 2, ExpiresAt: time.Now().Add(time.Hour),
+		Role: service.TeamRoleMember, TokenHash: "a10", TokenPrefix: "a10", MaxUses: 2, ExpiresAt: &expires,
 	})
 	require.NoError(t, err)
 	invites, _, err := repo.ListTeamInvitations(ctx, team.ID, pagination.PaginationParams{})

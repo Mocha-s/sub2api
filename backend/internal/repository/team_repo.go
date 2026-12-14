@@ -101,7 +101,7 @@ func scanTeamRow(scanner interface{ Scan(...any) error }) (*service.Team, error)
 	var dailyWin, monthlyWin, deletedAt sql.NullTime
 	err := scanner.Scan(
 		&t.ID, &t.Name, &t.Description, &t.OwnerUserID, &t.Status,
-		&t.Balance, &t.FrozenBalance, &t.MaxMembers, &t.MaxAPIKeys, &t.AllowMemberKeyCreation,
+		&t.Balance, &t.FrozenBalance, &t.MaxMembers, &t.MaxAPIKeys, &t.AllowMemberKeyCreation, &t.TeamPaymentEnabled,
 		&dailyLimit, &t.DailyUsageUSD, &dailyWin,
 		&monthlyLimit, &t.MonthlyUsageUSD, &monthlyWin,
 		&t.CreatedAt, &t.UpdatedAt, &deletedAt,
@@ -138,7 +138,7 @@ func scanTeamRow(scanner interface{ Scan(...any) error }) (*service.Team, error)
 const teamSelectColumns = `
 	id, name, description, owner_user_id, status,
 	balance::double precision, frozen_balance::double precision,
-	max_members, max_api_keys, allow_member_key_creation,
+	max_members, max_api_keys, allow_member_key_creation, team_payment_enabled,
 	daily_limit_usd::double precision, daily_usage_usd::double precision, daily_window_start,
 	monthly_limit_usd::double precision, monthly_usage_usd::double precision, monthly_window_start,
 	created_at, updated_at, deleted_at`
@@ -190,12 +190,12 @@ func (r *teamRepository) CreateTeamAtomic(ctx context.Context, input service.Tea
 	team, err := scanTeamRow(tx.QueryRowContext(ctx,
 		`INSERT INTO teams (
 			name, description, owner_user_id, status,
-			max_members, max_api_keys, allow_member_key_creation,
+			max_members, max_api_keys, allow_member_key_creation, team_payment_enabled,
 			daily_limit_usd, monthly_limit_usd
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING `+teamSelectColumns,
 		input.Name, input.Description, input.OwnerUserID, service.TeamStatusActive,
-		input.MaxMembers, input.MaxAPIKeys, input.AllowMemberKeyCreation,
+		input.MaxMembers, input.MaxAPIKeys, input.AllowMemberKeyCreation, input.TeamPaymentEnabled,
 		dailyLimitArg, monthlyLimitArg,
 	))
 	if err != nil {
@@ -316,7 +316,7 @@ func (r *teamRepository) ListTeamsByUser(ctx context.Context, userID int64) ([]s
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT t.id, t.name, t.description, t.owner_user_id, t.status,
 		        tm.role, tm.status, tm.quota_limit::double precision, tm.quota_used::double precision,
-		        t.allow_member_key_creation, t.balance::double precision,
+				t.allow_member_key_creation, t.team_payment_enabled, t.balance::double precision,
 		        (SELECT COUNT(*) FROM team_members cm WHERE cm.team_id = t.id AND cm.status = 'active' AND cm.deleted_at IS NULL) AS member_count,
 		        t.created_at, t.updated_at
 		   FROM teams t
@@ -341,7 +341,7 @@ func (r *teamRepository) ListTeamsByUser(ctx context.Context, userID int64) ([]s
 		if err := rows.Scan(
 			&item.ID, &item.Name, &item.Description, &item.OwnerUserID, &item.Status,
 			&item.MyRole, &item.MyStatus, &item.MyQuotaLimit, &item.MyQuotaUsed,
-			&item.AllowMemberKeyCreation, &bal, &item.MemberCount,
+			&item.AllowMemberKeyCreation, &item.TeamPaymentEnabled, &bal, &item.MemberCount,
 			&item.CreatedAt, &item.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan team summary: %w", err)
@@ -439,6 +439,10 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 	if input.AllowMemberKeyCreation != nil {
 		allowMemberKeys = *input.AllowMemberKeyCreation
 	}
+	teamPaymentEnabled := existing.TeamPaymentEnabled
+	if input.TeamPaymentEnabled != nil {
+		teamPaymentEnabled = *input.TeamPaymentEnabled
+	}
 	status := existing.Status
 	statusChanged := false
 	if input.Status != nil && *input.Status != existing.Status {
@@ -466,14 +470,15 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 		        description = $2,
 		        max_members = $3,
 		        max_api_keys = $4,
-		        allow_member_key_creation = $5,
-		        daily_limit_usd = CASE WHEN $10 THEN NULL WHEN $6::numeric IS NOT NULL THEN $6::numeric ELSE daily_limit_usd END,
-		        monthly_limit_usd = CASE WHEN $11 THEN NULL WHEN $7::numeric IS NOT NULL THEN $7::numeric ELSE monthly_limit_usd END,
-		        status = $8,
-		        updated_at = NOW()
-		  WHERE id = $9 AND deleted_at IS NULL
+			    allow_member_key_creation = $5,
+			    team_payment_enabled = $6,
+			    daily_limit_usd = CASE WHEN $11 THEN NULL WHEN $7::numeric IS NOT NULL THEN $7::numeric ELSE daily_limit_usd END,
+			    monthly_limit_usd = CASE WHEN $12 THEN NULL WHEN $8::numeric IS NOT NULL THEN $8::numeric ELSE monthly_limit_usd END,
+			    status = $9,
+			    updated_at = NOW()
+		  WHERE id = $10 AND deleted_at IS NULL
 		  RETURNING `+teamSelectColumns,
-		name, desc, maxMembers, maxAPIKeys, allowMemberKeys,
+		name, desc, maxMembers, maxAPIKeys, allowMemberKeys, teamPaymentEnabled,
 		dailyLimitArg, monthlyLimitArg, status, teamID, input.ClearDailyLimit, input.ClearMonthlyLimit,
 	))
 	if err != nil {
@@ -1842,7 +1847,7 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 		   FROM team_invitations
 		  WHERE team_id = $1
 		    AND status = $2
-		    AND expires_at > NOW()
+			AND (expires_at IS NULL OR expires_at > NOW())
 		    AND used_count < max_uses`,
 		input.TeamID, service.TeamInviteStatusPending,
 	).Scan(&pendingCount); err != nil {
@@ -1907,6 +1912,7 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 
 	var inv service.TeamInvitation
 	var inviterUID, inviteeUID sql.NullInt64
+	var expiresAt sql.NullTime
 	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO team_invitations (
 			team_id, inviter_user_id, invitee_user_id, invitee_email,
@@ -1920,7 +1926,7 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 	).Scan(
 		&inv.ID, &inv.TeamID, &inviterUID, &inviteeUID, &inv.InviteeEmail,
 		&inv.InviteType, &inv.Role, &inv.TokenPrefix, &inv.MaxUses, &inv.UsedCount,
-		&inv.Status, &inv.ExpiresAt, &inv.CreatedAt, &inv.UpdatedAt,
+		&inv.Status, &expiresAt, &inv.CreatedAt, &inv.UpdatedAt,
 	); err != nil {
 		return nil, fmt.Errorf("insert team invitation: %w", err)
 	}
@@ -1930,6 +1936,11 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 	if inviteeUID.Valid {
 		v := inviteeUID.Int64
 		inv.InviteeUserID = &v
+	}
+	if expiresAt.Valid {
+		inv.ExpiresAt = &expiresAt.Time
+	} else {
+		inv.NeverExpires = true
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1977,11 +1988,11 @@ func (r *teamRepository) ListTeamInvitations(
 	for rows.Next() {
 		var inv service.TeamInvitation
 		var inviterUID, inviteeUID, acceptedBy sql.NullInt64
-		var acceptedAt sql.NullTime
+		var expiresAt, acceptedAt sql.NullTime
 		if err := rows.Scan(
 			&inv.ID, &inv.TeamID, &inv.TeamName, &inviterUID, &inv.InviterName,
 			&inviteeUID, &inv.InviteeEmail, &inv.InviteType, &inv.Role, &inv.TokenPrefix,
-			&inv.MaxUses, &inv.UsedCount, &inv.Status, &inv.ExpiresAt, &acceptedBy, &acceptedAt,
+			&inv.MaxUses, &inv.UsedCount, &inv.Status, &expiresAt, &acceptedBy, &acceptedAt,
 			&inv.CreatedAt, &inv.UpdatedAt,
 		); err != nil {
 			return nil, nil, fmt.Errorf("scan team invitation: %w", err)
@@ -2000,6 +2011,11 @@ func (r *teamRepository) ListTeamInvitations(
 		if acceptedAt.Valid {
 			tm := acceptedAt.Time
 			inv.AcceptedAt = &tm
+		}
+		if expiresAt.Valid {
+			inv.ExpiresAt = &expiresAt.Time
+		} else {
+			inv.NeverExpires = true
 		}
 		items = append(items, inv)
 	}
@@ -2101,7 +2117,7 @@ func (r *teamRepository) ListMyInvitations(ctx context.Context, userID int64, us
 		   LEFT JOIN users u ON u.id = i.inviter_user_id
 		  WHERE i.status = 'pending'
 		    AND i.invite_type = 'direct'
-		    AND i.expires_at > NOW()
+		    AND (i.expires_at IS NULL OR i.expires_at > NOW())
 		    AND i.used_count < i.max_uses
 		    AND (i.invitee_user_id = $1 OR ($2 <> '' AND i.invitee_user_id IS NULL AND LOWER(i.invitee_email) = LOWER($2)))
 		  ORDER BY i.created_at DESC, i.id DESC`,
@@ -2116,10 +2132,11 @@ func (r *teamRepository) ListMyInvitations(ctx context.Context, userID int64, us
 	for rows.Next() {
 		var inv service.TeamInvitation
 		var inviterUID, inviteeUID sql.NullInt64
+		var expiresAt sql.NullTime
 		if err := rows.Scan(
 			&inv.ID, &inv.TeamID, &inv.TeamName, &inviterUID, &inv.InviterName,
 			&inviteeUID, &inv.InviteeEmail, &inv.InviteType, &inv.Role, &inv.TokenPrefix,
-			&inv.MaxUses, &inv.UsedCount, &inv.Status, &inv.ExpiresAt, &inv.CreatedAt, &inv.UpdatedAt,
+			&inv.MaxUses, &inv.UsedCount, &inv.Status, &expiresAt, &inv.CreatedAt, &inv.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan my invitation: %w", err)
 		}
@@ -2129,6 +2146,11 @@ func (r *teamRepository) ListMyInvitations(ctx context.Context, userID int64, us
 		if inviteeUID.Valid {
 			v := inviteeUID.Int64
 			inv.InviteeUserID = &v
+		}
+		if expiresAt.Valid {
+			inv.ExpiresAt = &expiresAt.Time
+		} else {
+			inv.NeverExpires = true
 		}
 		items = append(items, inv)
 	}
@@ -2146,6 +2168,7 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 	var status string
 	var maxUses, usedCount int
 	var teamDeletedAt sql.NullTime
+	var expiresAt sql.NullTime
 
 	var inviteeUID sql.NullInt64
 	var inviteeEmail string
@@ -2164,7 +2187,7 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 	).Scan(
 		&p.TeamID, &p.TeamName, &p.TeamDescription, &p.TeamStatus, &teamDeletedAt,
 		&p.Role, &p.InviteType, &p.InviterName,
-		&p.ExpiresAt, &status, &maxUses, &usedCount, &inviteeUID, &inviteeEmail,
+		&expiresAt, &status, &maxUses, &usedCount, &inviteeUID, &inviteeEmail,
 		&inviterRole, &inviterStatus,
 	)
 	if err != nil {
@@ -2185,7 +2208,7 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 	case status != service.TeamInviteStatusPending:
 		p.Valid = false
 		p.InvalidReason = "INVITATION_" + strings.ToUpper(status)
-	case !p.ExpiresAt.After(time.Now()):
+	case expiresAt.Valid && !expiresAt.Time.After(time.Now()):
 		p.Valid = false
 		p.InvalidReason = "INVITATION_EXPIRED"
 	case usedCount >= maxUses:
@@ -2200,6 +2223,11 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 	case p.Role == service.TeamRoleMember && inviterRole.String != service.TeamRoleOwner && inviterRole.String != service.TeamRoleAdmin:
 		p.Valid = false
 		p.InvalidReason = "INVITATION_REVOKED"
+	}
+	if expiresAt.Valid {
+		p.ExpiresAt = &expiresAt.Time
+	} else {
+		p.NeverExpires = true
 	}
 
 	if viewerUserID > 0 {
@@ -2280,7 +2308,7 @@ func (r *teamRepository) acceptInvitationAtomic(ctx context.Context, whereClause
 	var inviterUID, inviteeUID sql.NullInt64
 	var inviteeEmail, inviteType, role, invStatus string
 	var maxUses, usedCount int
-	var expiresAt time.Time
+	var expiresAt sql.NullTime
 	query := `SELECT id, team_id, inviter_user_id, invitee_user_id, invitee_email,
 	                 invite_type, role, max_uses, used_count, status, expires_at
 	            FROM team_invitations ` + whereClause + ` FOR UPDATE`
@@ -2300,7 +2328,7 @@ func (r *teamRepository) acceptInvitationAtomic(ctx context.Context, whereClause
 		return nil, service.ErrTeamInvitationInvalid
 	}
 
-	if invStatus != service.TeamInviteStatusPending || usedCount >= maxUses || !expiresAt.After(time.Now()) {
+	if invStatus != service.TeamInviteStatusPending || usedCount >= maxUses || (expiresAt.Valid && !expiresAt.Time.After(time.Now())) {
 		return nil, service.ErrTeamInvitationInvalid
 	}
 
@@ -2467,7 +2495,7 @@ func (r *teamRepository) DeclineInvitationAtomic(ctx context.Context, inviteID, 
 
 	var inviteeUID sql.NullInt64
 	var inviteeEmail, inviteType, status string
-	var expiresAt time.Time
+	var expiresAt sql.NullTime
 	if err := tx.QueryRowContext(ctx,
 		`SELECT team_id, invitee_user_id, invitee_email, invite_type, status, expires_at
 		   FROM team_invitations
@@ -2480,7 +2508,7 @@ func (r *teamRepository) DeclineInvitationAtomic(ctx context.Context, inviteID, 
 		}
 		return fmt.Errorf("lock invitation for decline: %w", err)
 	}
-	if lockedTeamID != teamID || inviteType != service.TeamInviteTypeDirect || status != service.TeamInviteStatusPending || !expiresAt.After(time.Now()) {
+	if lockedTeamID != teamID || inviteType != service.TeamInviteTypeDirect || status != service.TeamInviteStatusPending || (expiresAt.Valid && !expiresAt.Time.After(time.Now())) {
 		return service.ErrTeamInvitationInvalid
 	}
 
