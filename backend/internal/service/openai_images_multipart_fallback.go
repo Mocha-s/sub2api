@@ -17,12 +17,17 @@ import (
 )
 
 // Some new-api upstreams (e.g. 苍元) reject JSON images[].image_url edits with
-// convert_request_failed but accept the same references as multipart uploads.
+// convert_request_failed (500) or, since 2026-12-14, 400 invalid_request with
+// "Reference image was not delivered correctly" — but accept the same
+// references as multipart uploads.
 func shouldRetryOpenAIImagesEditsAsMultipart(parsed *OpenAIImagesRequest, respBody []byte) bool {
 	if parsed == nil || !parsed.IsEdits() || parsed.Multipart || len(parsed.InputImageURLs) == 0 {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(gjson.GetBytes(respBody, "error.code").String()), "convert_request_failed")
+	if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(respBody, "error.code").String()), "convert_request_failed") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(gjson.GetBytes(respBody, "error.message").String()), "reference image was not delivered")
 }
 
 // retryOpenAIImagesEditsAsMultipart resends a rejected JSON edits request once

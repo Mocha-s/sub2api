@@ -98,6 +98,9 @@ func TestShouldRetryOpenAIImagesEditsAsMultipart(t *testing.T) {
 	convert := []byte(`{"error":{"code":"convert_request_failed"}}`)
 	edits := &OpenAIImagesRequest{Endpoint: openAIImagesEditsEndpoint, InputImageURLs: []string{"https://x/a.png"}}
 	require.True(t, shouldRetryOpenAIImagesEditsAsMultipart(edits, convert))
+	// 2026-12-14 苍元 switched to 400 invalid_request with the same message.
+	require.True(t, shouldRetryOpenAIImagesEditsAsMultipart(edits, []byte(`{"error":{"code":"invalid_request","message":"Reference image was not delivered correctly, please re-upload and retry.","type":"invalid_request_error"}}`)))
+	require.False(t, shouldRetryOpenAIImagesEditsAsMultipart(edits, []byte(`{"error":{"code":"invalid_request","message":"prompt too long"}}`)))
 	require.False(t, shouldRetryOpenAIImagesEditsAsMultipart(edits, []byte(`{"error":{"code":"rate_limit"}}`)))
 	require.False(t, shouldRetryOpenAIImagesEditsAsMultipart(&OpenAIImagesRequest{Endpoint: openAIImagesEditsEndpoint, Multipart: true, InputImageURLs: []string{"x"}}, convert))
 	require.False(t, shouldRetryOpenAIImagesEditsAsMultipart(&OpenAIImagesRequest{Endpoint: "/v1/images/generations"}, convert))
