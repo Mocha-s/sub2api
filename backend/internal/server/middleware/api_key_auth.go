@@ -110,6 +110,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				AbortWithError(c, http.StatusServiceUnavailable, "API_KEY_AUTH_OVERLOADED", "API key authentication is temporarily unavailable")
 				return
 			}
+			if errors.Is(err, service.ErrTeamPaymentDisabled) {
+				AbortWithError(c, http.StatusForbidden, "TEAM_PAYMENT_DISABLED", "Team payment is turned off for this team")
+				return
+			}
 			AbortWithError(c, 500, "INTERNAL_ERROR", "Failed to validate API key")
 			return
 		}

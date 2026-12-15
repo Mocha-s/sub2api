@@ -646,6 +646,14 @@ func TestAPIKeyAuthMarksOnlyExpectedIngressRejections(t *testing.T) {
 			wantCode:   "API_KEY_AUTH_OVERLOADED",
 			wantReason: IngressRejectAPIKeyAuthOverloaded,
 		},
+		{
+			name:       "team payment disabled is a client error, not 500",
+			path:       "/t",
+			key:        "valid-shape",
+			repoErr:    service.ErrTeamPaymentDisabled,
+			wantStatus: http.StatusForbidden,
+			wantCode:   "TEAM_PAYMENT_DISABLED",
+		},
 	}
 
 	for _, tt := range tests {

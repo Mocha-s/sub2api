@@ -73,6 +73,10 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				abortWithGoogleError(c, 503, "API key authentication is temporarily unavailable")
 				return
 			}
+			if errors.Is(err, service.ErrTeamPaymentDisabled) {
+				abortWithGoogleError(c, 403, "Team payment is turned off for this team")
+				return
+			}
 			abortWithGoogleError(c, 500, "Failed to validate API key")
 			return
 		}
