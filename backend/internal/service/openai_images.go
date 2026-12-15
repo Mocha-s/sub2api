@@ -73,37 +73,38 @@ type OpenAIImagesUpload struct {
 }
 
 type OpenAIImagesRequest struct {
-	Endpoint           string
-	ContentType        string
-	Multipart          bool
-	Model              string
-	ExplicitModel      bool
-	Prompt             string
-	Stream             bool
-	N                  int
-	Size               string
-	ExplicitSize       bool
-	SizeTier           string
-	ResponseFormat     string
-	Quality            string
-	Background         string
-	OutputFormat       string
-	Moderation         string
-	InputFidelity      string
-	Style              string
-	ReasoningEffort    string
-	OutputCompression  *int
-	PartialImages      *int
-	HasMask            bool
-	HasNativeOptions   bool
-	RequiredCapability OpenAIImagesCapability
-	InputImageURLs     []string
-	MaskImageURL       string
-	Uploads            []OpenAIImagesUpload
-	MaskUpload         *OpenAIImagesUpload
-	Body               []byte
-	truncatedUpload    bool
-	bodyHash           string
+	Endpoint                 string
+	ContentType              string
+	Multipart                bool
+	Model                    string
+	ExplicitModel            bool
+	Prompt                   string
+	Stream                   bool
+	N                        int
+	Size                     string
+	ExplicitSize             bool
+	SizeTier                 string
+	ResponseFormat           string
+	Quality                  string
+	Background               string
+	OutputFormat             string
+	Moderation               string
+	InputFidelity            string
+	Style                    string
+	ReasoningEffort          string
+	OutputCompression        *int
+	PartialImages            *int
+	HasMask                  bool
+	HasNativeOptions         bool
+	RequiredCapability       OpenAIImagesCapability
+	InputImageURLs           []string
+	MaskImageURL             string
+	MidjourneyTierCandidates []string
+	Uploads                  []OpenAIImagesUpload
+	MaskUpload               *OpenAIImagesUpload
+	Body                     []byte
+	truncatedUpload          bool
+	bodyHash                 string
 }
 
 func resolveOpenAIImageModels(account *Account, requestModel string) (string, string) {
@@ -251,6 +252,9 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	}
 	if err := validateCompatibleImagesModel(req.Model); err != nil {
 		return nil, err
+	}
+	if isMidjourneyImageGenerationModel(req.Model) && !req.Multipart {
+		req.MidjourneyTierCandidates = midjourneyTierCandidatesFromJSON(body)
 	}
 	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
 	req.RequiredCapability = classifyOpenAIImagesCapability(req)
