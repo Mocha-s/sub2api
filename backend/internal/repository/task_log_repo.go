@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lib/pq"
 
@@ -33,7 +34,8 @@ const taskLogUnionSQL = `(
 		COALESCE((s.pricing_snapshot->'effective'->>'seconds')::int,0) AS seconds,
 		0 AS item_count, 0 AS success_count, 0 AS fail_count,
 		COALESCE(s.actual_cost_usd - s.refunded_cost_usd, t.billed_usd)::float8 AS cost_usd,
-		t.prompt AS prompt, COALESCE(t.error_code,'') AS error_code, COALESCE(t.error_message,'') AS error_message,
+		t.prompt AS prompt, COALESCE(t.error_code,'') AS error_code,
+		CASE WHEN t.status IN ('failed','expired','cancelled') THEN COALESCE(t.error_message,'') ELSE '' END AS error_message,
 		(t.status='completed') AS has_result, COALESCE(NULLIF(BTRIM(t.result_url),''),t.result_metadata->>'result_url','') AS result_url,
 		COALESCE(s.state,'') AS settlement_state,
 		COALESCE(s.actual_cost_usd,0)::float8 AS actual_cost_usd, COALESCE(s.refunded_cost_usd,0)::float8 AS refunded_cost_usd,
@@ -131,6 +133,32 @@ func taskLogWhere(f service.TaskLogFilter) (string, []any) {
 		return "", args
 	}
 	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+func (r *taskLogRepository) AdminVideoDiagnostics(ctx context.Context, taskID string) (*service.VideoTaskDiagnostics, error) {
+	if !strings.HasPrefix(taskID, "task_") || strings.HasPrefix(taskID, "task_canvas_") {
+		return nil, service.ErrVideoTaskNotFound
+	}
+	// Same retention window as the video branch of taskLogUnionSQL. Bound both
+	// bytea columns before reading them, including tasks with inline media.
+	cutoff := time.Now().UTC().Add(-service.MediaRetention)
+	var task service.VideoTask
+	err := r.db.QueryRowContext(ctx, `SELECT public_task_id,status,COALESCE(provider_status,''),COALESCE(error_message,''),
+		substr(request_body,1,$1),
+		CASE WHEN status IN ('failed','expired') AND COALESCE(provider_status,'') <> 'local_timeout'
+			AND length(upstream_response_body) < $1 THEN upstream_response_body END
+		FROM video_tasks WHERE public_task_id=$2 AND retention_scrubbed_at IS NULL AND
+		CASE WHEN status IN ('completed','failed','cancelled','expired') THEN COALESCE(completed_at,updated_at) > $3
+		ELSE COALESCE(submitted_at,created_at) > $4 END`,
+		service.VideoDiagnosticsReadLimit+1, taskID, cutoff, cutoff.Add(-24*time.Hour)).
+		Scan(&task.PublicTaskID, &task.Status, &task.ProviderStatus, &task.ErrorMessage, &task.RequestBody, &task.ResponseBody)
+	if err == sql.ErrNoRows {
+		return nil, service.ErrVideoTaskNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return service.NewVideoTaskDiagnostics(&task), nil
 }
 
 func (r *taskLogRepository) VisibleSubmitter(ctx context.Context, viewerID int64, taskType, taskID string) (int64, error) {

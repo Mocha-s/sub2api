@@ -45,3 +45,20 @@ func TestTaskLogRedactForUser(t *testing.T) {
 	row.RedactForUser()
 	require.Equal(t, TaskLog{TaskID: "task_1", CostUSD: 0.5}, row)
 }
+
+func TestVideoFailureLinksHiddenFromUserLogs(t *testing.T) {
+	for _, link := range []string{"https://channel.example/v1?sig=abc", "//channel.example/status", "channel.example/v1", "HTTPS://channel.example"} {
+		reason := link + "，视频生成超时，请稍后重试。"
+		row := TaskLog{Type: TaskLogTypeVideo, ErrorMessage: reason, ResultURL: link}
+		row.RedactForUser()
+		detail := ToUserErrorRequestDetail(&OpsErrorLogDetail{
+			OpsErrorLog: OpsErrorLog{Type: OpsErrorTypeVideoTaskFailed, Message: reason},
+			ErrorBody:   reason,
+		})
+		require.Empty(t, row.ResultURL)
+		for _, msg := range []string{row.ErrorMessage, detail.Message, detail.ErrorBody} {
+			require.NotContains(t, msg, "channel.example")
+			require.Contains(t, msg, "视频生成超时，请稍后重试。")
+		}
+	}
+}

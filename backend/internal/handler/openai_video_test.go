@@ -204,8 +204,7 @@ func TestVideoTaskHandlerCreateGenerationsCompatReturnsAcceptedLocalTaskEnvelope
 			"progress": 0,
 			"duration": 8,
 			"ratio": "16:9",
-			"resolution": "720p",
-			"result_url": "https://cdn.example/video.mp4"
+			"resolution": "720p"
 		}
 	}`, rec.Body.String())
 	require.NotContains(t, rec.Body.String(), "upstream_task_123")
@@ -291,8 +290,7 @@ func TestVideoTaskHandlerFetchGenerationsReturnsLocalTaskEnvelope(t *testing.T) 
 			"object": "video",
 			"status": "completed",
 			"model": "seedance-2.0",
-			"progress": 100,
-			"result_url": "https://cdn.example/video.mp4"
+			"progress": 100
 		}
 	}`, rec.Body.String())
 	require.NotContains(t, rec.Body.String(), "upstream_task_123")
@@ -924,7 +922,7 @@ func TestVideoTaskPublicDataIncludesStoredErrorAndPricing(t *testing.T) {
 		"status":          "failed",
 		"model":           "seedance-2.0",
 		"progress":        100,
-		"error":           gin.H{"code": "VIDEO_GENERATION_FAILED", "message": "Video generation failed"},
+		"error":           gin.H{"code": "VIDEO_GENERATION_FAILED", "message": "insufficient balance at upstream provider"},
 		"billing_mode":    "video",
 		"billing_model":   "seedance-2.0",
 		"effective":       map[string]any{"seconds": 5, "resolution": "1080p", "video_count": 1},
@@ -948,7 +946,7 @@ func TestVideoTaskPublicDataUsesTerminalProgressAndStoredResultURL(t *testing.T)
 	})
 
 	require.Equal(t, 100, data["progress"])
-	require.Equal(t, "https://cdn.example/video.mp4", data["result_url"])
+	require.NotContains(t, data, "result_url")
 }
 
 func TestVideoTaskHandlerCreateRejectsEmptyBody(t *testing.T) {

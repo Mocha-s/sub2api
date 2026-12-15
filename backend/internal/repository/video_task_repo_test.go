@@ -75,6 +75,20 @@ func TestVideoTaskRepositoryProjectsProviderResults(t *testing.T) {
 	}
 }
 
+func TestVideoTaskRepositoryClearsStalePollMessage(t *testing.T) {
+	repo, client := newVideoTaskRepoSQLite(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	id := mustCreateDueVideoTask(t, ctx, client, "task_stale", now)
+	require.NoError(t, client.VideoTask.UpdateOneID(id).SetErrorMessage("success").Exec(ctx))
+	applied, err := repo.UpdateFromProvider(ctx, "task_stale", service.VideoTaskProviderUpdate{Status: service.VideoTaskStatusCompleted})
+	require.NoError(t, err)
+	require.True(t, applied)
+	saved, err := repo.GetByPublicTaskID(ctx, "task_stale")
+	require.NoError(t, err)
+	require.Empty(t, saved.ErrorMessage)
+}
+
 func TestVideoTaskRepositoryNormalizesProgress(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

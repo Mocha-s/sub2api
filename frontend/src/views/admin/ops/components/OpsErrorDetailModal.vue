@@ -12,6 +12,25 @@
     </div>
 
     <div v-else class="space-y-6 p-6">
+      <section v-if="videoTaskId" class="space-y-3 rounded-xl bg-gray-50 p-5 dark:bg-dark-900" aria-labelledby="video-task-result-title">
+        <h3 id="video-task-result-title" class="text-sm font-bold text-gray-900 dark:text-white">{{ t('admin.ops.errorDetail.videoTaskResult') }}</h3>
+        <p v-if="videoTaskDiagnosticsLoading" role="status" class="text-sm text-gray-500 dark:text-gray-400">{{ t('admin.ops.errorDetail.videoTaskLoading') }}</p>
+        <div v-if="videoTaskDiagnostics" class="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+          <div><span class="mr-2 text-gray-500 dark:text-gray-400">{{ t('admin.ops.errorDetail.videoTaskStatus') }}</span><strong>{{ t(`taskLogs.status.${videoTaskDiagnostics.status}`) }}</strong></div>
+          <div v-if="videoTaskDiagnostics.provider_status"><span class="mr-2 text-gray-500 dark:text-gray-400">{{ t('taskLogs.providerStatus') }}</span><span class="font-mono">{{ videoTaskDiagnostics.provider_status }}</span></div>
+        </div>
+        <p v-if="videoTaskDiagnosticsError" role="alert" class="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-300">
+          <span>{{ videoTaskDiagnosticsError }}</span>
+          <button type="button" class="font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500" @click="loadVideoTaskDiagnostics(videoTaskId)">{{ t('common.tryAgain') }}</button>
+        </p>
+        <p v-else-if="videoTaskDiagnostics && !videoTaskDiagnostics.error_message" class="text-sm text-gray-500 dark:text-gray-400">{{ t('admin.ops.errorDetail.videoTaskCauseUnavailable') }}</p>
+      </section>
+
+      <div v-if="rootCauseMessage" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10">
+        <h3 class="text-sm font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorDetail.rootCause') }}</h3>
+        <div class="mt-3 break-words text-sm font-medium text-amber-900 dark:text-amber-100">{{ rootCauseMessage }}</div>
+      </div>
+
       <!-- Summary -->
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
@@ -109,7 +128,7 @@
           </div>
         </div>
 
-        <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
+        <div v-if="!videoTaskId" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
           <div class="text-xs font-bold uppercase tracking-wider text-gray-400">{{ t('admin.ops.errorDetail.message') }}</div>
           <div class="mt-1 break-words text-sm font-medium text-gray-900 dark:text-white" :title="rootCauseMessage">
             {{ rootCauseMessage || '—' }}
@@ -123,11 +142,6 @@
           </div>
         </div>
 
-      </div>
-
-      <div v-if="rootCauseMessage" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10">
-        <h3 class="text-sm font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorDetail.rootCause') }}</h3>
-        <div class="mt-3 break-words text-sm font-medium text-amber-900 dark:text-amber-100">{{ rootCauseMessage }}</div>
       </div>
 
       <div class="rounded-xl bg-gray-50 p-6 dark:bg-dark-900">
@@ -225,12 +239,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
 import { opsAPI, type OpsErrorDetail } from '@/api/admin/ops'
+import { fetchVideoTaskDiagnostics, type VideoTaskDiagnostics } from '@/api/taskLogs'
 import { formatDateTime } from '@/utils/format'
 import { resolveUpstreamPayload } from '../utils/errorDetailResponse'
 
@@ -254,8 +269,18 @@ const appStore = useAppStore()
 
 const loading = ref(false)
 const detail = ref<OpsErrorDetail | null>(null)
+const videoTaskDiagnostics = ref<VideoTaskDiagnostics | null>(null)
+const videoTaskDiagnosticsLoading = ref(false)
+const videoTaskDiagnosticsError = ref('')
+let videoTaskRequest: AbortController | undefined
+let videoTaskRequestSequence = 0
+let detailRequestSequence = 0
 
 const showUpstreamList = computed(() => props.errorType === 'request')
+const videoTaskId = computed(() => {
+  if (detail.value?.type !== 'video_task_failed') return ''
+  return detail.value.request_id.match(/^video:(task_[a-f0-9]{32}):charge$/)?.[1] || ''
+})
 
 const requestId = computed(() => detail.value?.request_id || detail.value?.client_request_id || '')
 
@@ -264,7 +289,8 @@ type DiagnosticPayloadKey = 'client' | 'upstream_message' | 'upstream_detail' | 
 const rootCauseMessage = computed(() => {
   const current = detail.value
   if (!current) return ''
-  for (const candidate of [current.upstream_error_message, current.upstream_error_detail, current.message, current.error_body]) {
+  if (videoTaskId.value) return meaningfulPayload(videoTaskDiagnostics.value?.error_message)
+  for (const candidate of [videoTaskDiagnostics.value?.error_message, current.upstream_error_message, current.upstream_error_detail, current.message, current.error_body]) {
     const value = meaningfulPayload(candidate)
     if (value) return value
   }
@@ -375,6 +401,37 @@ function close() {
   emit('update:show', false)
 }
 
+function resetVideoTaskDiagnostics() {
+  ++videoTaskRequestSequence
+  videoTaskRequest?.abort()
+  videoTaskRequest = undefined
+  videoTaskDiagnostics.value = null
+  videoTaskDiagnosticsLoading.value = false
+  videoTaskDiagnosticsError.value = ''
+}
+
+async function loadVideoTaskDiagnostics(taskId: string) {
+  resetVideoTaskDiagnostics()
+  const sequence = videoTaskRequestSequence
+  const request = new AbortController()
+  videoTaskRequest = request
+  videoTaskDiagnosticsLoading.value = true
+  try {
+    const result = await fetchVideoTaskDiagnostics(taskId, request.signal)
+    if (request.signal.aborted || sequence !== videoTaskRequestSequence || videoTaskId.value !== taskId) return
+    videoTaskDiagnostics.value = result
+  } catch (error) {
+    if (!request.signal.aborted && sequence === videoTaskRequestSequence && videoTaskId.value === taskId) {
+      videoTaskDiagnosticsError.value = (error as { message?: string })?.message || t('admin.ops.errorDetail.videoTaskLoadFailed')
+    }
+  } finally {
+    if (videoTaskRequest === request) {
+      videoTaskRequest = undefined
+      videoTaskDiagnosticsLoading.value = false
+    }
+  }
+}
+
 function goBack() {
   emit('update:show', false)
   emit('back')
@@ -389,30 +446,36 @@ function prettyJSON(raw?: string): string {
   }
 }
 
-async function fetchDetail(id: number) {
+async function fetchDetail(id: number, sequence: number, kind: 'request' | 'upstream') {
   loading.value = true
   try {
-    const kind = props.errorType || (detail.value?.phase === 'upstream' ? 'upstream' : 'request')
     const d = kind === 'upstream' ? await opsAPI.getUpstreamErrorDetail(id) : await opsAPI.getRequestErrorDetail(id)
+    if (sequence !== detailRequestSequence) return
     detail.value = d
+    if (videoTaskId.value) void loadVideoTaskDiagnostics(videoTaskId.value)
   } catch (err: any) {
+    if (sequence !== detailRequestSequence) return
     detail.value = null
     appStore.showError(err?.message || t('admin.ops.failedToLoadErrorDetail'))
   } finally {
-    loading.value = false
+    if (sequence === detailRequestSequence) loading.value = false
   }
 }
 
 watch(
   () => [props.show, props.errorId] as const,
   ([show, id]) => {
+    const sequence = ++detailRequestSequence
+    const kind = props.errorType || (detail.value?.phase === 'upstream' ? 'upstream' : 'request')
+    resetVideoTaskDiagnostics()
+    detail.value = null
+    loading.value = false
     if (!show) {
-      detail.value = null
       return
     }
     if (typeof id === 'number' && id > 0) {
       expandedUpstreamDetailIds.value = new Set()
-      fetchDetail(id)
+      fetchDetail(id, sequence, kind)
       if (props.errorType === 'request') {
         fetchCorrelatedUpstreamErrors(id)
       } else {
@@ -422,6 +485,15 @@ watch(
   },
   { immediate: true }
 )
+
+watch(videoTaskId, taskId => {
+  if (!taskId) resetVideoTaskDiagnostics()
+})
+
+onBeforeUnmount(() => {
+  ++detailRequestSequence
+  resetVideoTaskDiagnostics()
+})
 
 function statusBadgeClass(code: number): string {
   if (code >= 500) return 'bg-red-50 text-red-700 ring-red-600/20 dark:bg-red-900/30 dark:text-red-400 dark:ring-red-500/30'

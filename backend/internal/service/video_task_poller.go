@@ -58,33 +58,35 @@ type videoTaskFailureRecorder interface {
 	RecordError(ctx context.Context, entry *OpsInsertErrorLogInput) error
 }
 
-func (p *VideoTaskPoller) recordTaskFailure(ctx context.Context, task *VideoTask, status VideoTaskStatus, providerStatus, message string) {
+func (p *VideoTaskPoller) recordTaskFailure(ctx context.Context, task *VideoTask, update VideoTaskProviderUpdate, httpCode int) {
 	if p.ops == nil || task == nil {
 		return
 	}
-	source, owner := "upstream_http", "provider"
-	if providerStatus == "local_timeout" {
-		source, owner = "gateway_local", "platform"
-	}
-	code := 200
 	entry := &OpsInsertErrorLogInput{
-		RequestID:          VideoTaskChargeRequestID(task.PublicTaskID),
-		Platform:           task.Platform,
-		Model:              task.Model,
-		RequestedModel:     task.Model,
-		ErrorPhase:         "upstream",
-		ErrorType:          OpsErrorTypeVideoTaskFailed,
-		Severity:           "P3",
-		StatusCode:         code,
-		UpstreamStatusCode: &code,
-		ErrorMessage:       fmt.Sprintf("video task %s %s (provider status %q): %s", task.PublicTaskID, status, providerStatus, message),
-		ErrorSource:        source,
-		ErrorOwner:         owner,
-		CreatedAt:          p.currentTime(),
-		UserID:             &task.UserID,
-		APIKeyID:           &task.APIKeyID,
-		AccountID:          &task.AccountID,
-		GroupID:            &task.GroupID,
+		RequestID:      VideoTaskChargeRequestID(task.PublicTaskID),
+		Platform:       task.Platform,
+		Model:          task.Model,
+		RequestedModel: task.Model,
+		ErrorPhase:     "upstream",
+		ErrorType:      OpsErrorTypeVideoTaskFailed,
+		Severity:       "P3",
+		StatusCode:     httpCode,
+		ErrorMessage:   fmt.Sprintf("video task %s %s (provider status %q): %s", task.PublicTaskID, update.Status, update.ProviderStatus, update.ErrorMessage),
+		ErrorSource:    "upstream_http",
+		ErrorOwner:     "provider",
+		CreatedAt:      p.currentTime(),
+		UserID:         &task.UserID,
+		APIKeyID:       &task.APIKeyID,
+		AccountID:      &task.AccountID,
+		GroupID:        &task.GroupID,
+	}
+	if update.ProviderStatus == "local_timeout" {
+		entry.ErrorSource, entry.ErrorOwner = "gateway_local", "platform"
+	} else {
+		entry.UpstreamErrorMessage = &update.ErrorMessage
+		if httpCode > 0 {
+			entry.UpstreamStatusCode = &httpCode
+		}
 	}
 	// 尽力而为：记录失败只打日志（RecordError 内部已输出），不影响任务落定与退款。
 	_ = p.ops.RecordError(ctx, entry)
@@ -362,7 +364,7 @@ func (p *VideoTaskPoller) pollClaimedTask(ctx context.Context, task *VideoTask, 
 		now := p.currentTime()
 		if !now.Before(deadline) {
 			completedAt := now
-			applied, err := p.persistProviderUpdate(ctx, task.PublicTaskID, leaseToken, completedAt, VideoTaskProviderUpdate{
+			update := VideoTaskProviderUpdate{
 				// local_timeout means our polling window expired, not that the upstream
 				// actually failed; use Expired so a charged settlement is not refunded
 				// (the provider has already incurred the cost).
@@ -371,14 +373,15 @@ func (p *VideoTaskPoller) pollClaimedTask(ctx context.Context, task *VideoTask, 
 				ErrorMessage:    "video task polling deadline exceeded",
 				CompletedAt:     &deadline,
 				ClearNextPollAt: true,
-			})
+			}
+			applied, err := p.persistProviderUpdate(ctx, task.PublicTaskID, leaseToken, completedAt, update)
 			if err != nil {
 				return false, err
 			}
 			if !applied {
 				return true, nil
 			}
-			p.recordTaskFailure(ctx, task, VideoTaskStatusExpired, "local_timeout", "video task polling deadline exceeded")
+			p.recordTaskFailure(ctx, task, update, 0)
 			if p.settlement != nil {
 				if err := p.settlement.ReconcilePersistedTask(ctx, task.PublicTaskID); err != nil {
 					return false, errors.Join(ErrVideoTaskSettlementRetriable, err)
@@ -451,7 +454,7 @@ func (p *VideoTaskPoller) pollClaimedTask(ctx context.Context, task *VideoTask, 
 		ProviderStatus: result.ProviderStatus,
 		ResponseBody:   result.RawBody,
 		Metadata:       result.Metadata,
-		ErrorMessage:   result.ErrorMessage,
+		ErrorMessage:   videoTaskFailureReason(status, result.ErrorMessage),
 		CompletedAt:    providerCompletedAt,
 		ExpiresAt:      result.ExpiresAt,
 	}
@@ -470,7 +473,7 @@ func (p *VideoTaskPoller) pollClaimedTask(ctx context.Context, task *VideoTask, 
 		return true, nil
 	}
 	if status == VideoTaskStatusFailed || status == VideoTaskStatusExpired {
-		p.recordTaskFailure(ctx, task, status, result.ProviderStatus, result.ErrorMessage)
+		p.recordTaskFailure(ctx, task, update, result.HTTPStatusCode)
 	}
 	if status == VideoTaskStatusFailed && p.settlement != nil {
 		persisted, reloadErr := p.repo.GetByPublicTaskID(ctx, task.PublicTaskID)

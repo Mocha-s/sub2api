@@ -695,6 +695,13 @@ func (s *OpsService) GetErrorLogs(ctx context.Context, filter *OpsErrorLogFilter
 		log.Printf("[Ops] GetErrorLogs failed: %v", err)
 		return nil, err
 	}
+	if result != nil {
+		for _, item := range result.Errors {
+			if item != nil && item.Type == OpsErrorTypeVideoTaskFailed {
+				item.Message = SanitizeVideoFailureMessage(item.Message)
+			}
+		}
+	}
 
 	return result, nil
 }
@@ -761,6 +768,15 @@ func (s *OpsService) GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorLo
 	if detail != nil && strings.TrimSpace(detail.UpstreamErrors) != "" {
 		if normalized, normalizeErr := normalizeOpsUpstreamErrorsJSON(detail.UpstreamErrors); normalizeErr == nil {
 			detail.UpstreamErrors = normalized
+		}
+	}
+	if detail != nil && detail.Type == OpsErrorTypeVideoTaskFailed {
+		detail.Message = SanitizeVideoFailureMessage(detail.Message)
+		detail.ErrorBody = SanitizeVideoFailureMessage(detail.ErrorBody)
+		detail.UpstreamErrorMessage = SanitizeVideoFailureMessage(detail.UpstreamErrorMessage)
+		detail.UpstreamErrorDetail = SanitizeVideoFailureMessage(detail.UpstreamErrorDetail)
+		if detail.UpstreamErrors != "" {
+			detail.UpstreamErrors = string(SanitizeVideoTaskPublicResponse([]byte(detail.UpstreamErrors)))
 		}
 	}
 	return detail, nil

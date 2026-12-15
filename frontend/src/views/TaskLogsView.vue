@@ -184,16 +184,52 @@
           </div>
           <div class="whitespace-pre-wrap break-words">{{ detailRow.prompt || '-' }}</div>
         </div>
+        <div v-if="admin && detailRow.type === 'video'" class="space-y-2 rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
+          <div class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('taskLogs.videoTaskResult') }}</div>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <div>
+              <span class="mr-2 text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.columns.status') }}</span>
+              <span class="font-medium">{{ t(`taskLogs.status.${videoDiagnostics?.status || detailRow.status}`) }}</span>
+            </div>
+            <div v-if="videoDiagnostics?.provider_status">
+              <span class="mr-2 text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.providerStatus') }}</span>
+              <span class="font-mono text-xs">{{ videoDiagnostics.provider_status }}</span>
+            </div>
+          </div>
+          <p v-if="videoDiagnosticsLoading" role="status" class="text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.loadingDiagnostics') }}</p>
+          <div v-if="videoDiagnosticsError" role="alert" class="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-300">
+            <span>{{ videoDiagnosticsError }}</span>
+            <button type="button" class="font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500" @click="loadVideoDiagnostics(detailRow.task_id)">{{ t('common.tryAgain') }}</button>
+          </div>
+          <p v-if="videoDiagnostics?.error_message || detailRow.error_message" class="whitespace-pre-wrap break-words text-sm text-red-700 dark:text-red-300">
+            {{ videoDiagnostics?.error_message || detailRow.error_message }}
+          </p>
+        </div>
         <div>
           <div class="mb-1 text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.rawStatus') }}</div>
           <div class="font-mono text-xs">{{ detailRow.raw_status }}</div>
         </div>
-        <div v-if="detailRow.error_code || detailRow.error_message">
+        <div v-if="(!admin || detailRow.type !== 'video') && (detailRow.error_code || detailRow.error_message)">
           <div class="mb-1 text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.error') }}</div>
           <div class="whitespace-pre-wrap break-words text-red-600 dark:text-red-400">
             <span v-if="detailRow.error_code" class="font-mono">[{{ detailRow.error_code }}] </span>{{ detailRow.error_message }}
           </div>
         </div>
+        <section v-if="admin && detailRow.type === 'video'" aria-labelledby="video-request-heading" class="space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h4 id="video-request-heading" class="text-sm font-medium text-gray-900 dark:text-white">{{ t('taskLogs.requestBody') }}</h4>
+            <button
+              v-if="videoDiagnostics?.request_body"
+              type="button"
+              class="btn btn-secondary min-h-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+              @click="copyToClipboard(JSON.stringify(videoDiagnostics.request_body, null, 2), t('taskLogs.requestCopied'))"
+            >{{ t('taskLogs.copyRequestBody') }}</button>
+          </div>
+          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.requestBodySanitized') }}</p>
+          <p v-if="videoDiagnostics?.request_body_truncated" class="text-xs text-amber-700 dark:text-amber-300">{{ t('taskLogs.requestBodyTruncated') }}</p>
+          <pre v-if="videoDiagnostics?.request_body" class="max-h-80 overflow-auto rounded-lg border border-gray-200 bg-white p-3 font-mono text-xs leading-relaxed text-gray-800 dark:border-dark-700 dark:bg-dark-900 dark:text-gray-100"><code>{{ JSON.stringify(videoDiagnostics.request_body, null, 2) }}</code></pre>
+          <p v-else-if="!videoDiagnosticsLoading && !videoDiagnosticsError" class="text-sm text-gray-500 dark:text-gray-400">{{ t('taskLogs.requestBodyUnavailable') }}</p>
+        </section>
         </template>
       </div>
       <template #footer>
@@ -225,7 +261,7 @@ import VideoSettlementModal from '@/components/taskLogs/VideoSettlementModal.vue
 import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatDateTime } from '@/utils/format'
-import { downloadBatchImages, fetchImageContent, fetchVideoContent, listTaskLogs, type TaskLog, type TaskLogStatus } from '@/api/taskLogs'
+import { downloadBatchImages, fetchImageContent, fetchVideoContent, fetchVideoTaskDiagnostics, listTaskLogs, type TaskLog, type TaskLogStatus, type VideoTaskDiagnostics } from '@/api/taskLogs'
 import { searchUsers as searchUsageUsers, type SimpleUser } from '@/api/admin/usage'
 import {
   canSettle,
@@ -301,6 +337,11 @@ function selectUser(value: SelectOption['value'], option: SelectOption | null) {
 }
 
 const detailRow = ref<TaskLog | null>(null)
+const videoDiagnostics = ref<VideoTaskDiagnostics | null>(null)
+const videoDiagnosticsLoading = ref(false)
+const videoDiagnosticsError = ref('')
+let diagnosticsRequest: AbortController | undefined
+let diagnosticsSequence = 0
 const settleRow = ref<TaskLog | null>(null)
 const resultUrl = ref('')
 const previewLoading = ref(false)
@@ -410,21 +451,54 @@ function clearPreview() {
   resultUrl.value = ''
   previewBlob = undefined
 }
+function clearVideoDiagnostics() {
+  ++diagnosticsSequence
+  diagnosticsRequest?.abort()
+  diagnosticsRequest = undefined
+  videoDiagnostics.value = null
+  videoDiagnosticsLoading.value = false
+  videoDiagnosticsError.value = ''
+}
+async function loadVideoDiagnostics(taskId: string) {
+  clearVideoDiagnostics()
+  if (!props.admin) return
+  const sequence = diagnosticsSequence
+  const request = new AbortController()
+  diagnosticsRequest = request
+  videoDiagnosticsLoading.value = true
+  try {
+    const result = await fetchVideoTaskDiagnostics(taskId, request.signal)
+    if (request.signal.aborted || sequence !== diagnosticsSequence || detailRow.value?.task_id !== taskId) return
+    videoDiagnostics.value = result
+  } catch (error) {
+    if (!request.signal.aborted && sequence === diagnosticsSequence && detailRow.value?.task_id === taskId) {
+      videoDiagnosticsError.value = errorText(error, t('taskLogs.diagnosticsLoadFailed'))
+    }
+  } finally {
+    if (diagnosticsRequest === request) {
+      diagnosticsRequest = undefined
+      videoDiagnosticsLoading.value = false
+    }
+  }
+}
 function closeDetail() {
+  clearVideoDiagnostics()
   detailRow.value = null
   clearPreview()
 }
-function openDetail(row: TaskLog) {
+function openDetail(row: TaskLog, loadDiagnostics = true) {
+  clearVideoDiagnostics()
   clearPreview()
   previewMode.value = false
   imageIndex.value = 0
   detailRow.value = row
+  if (loadDiagnostics && props.admin && row.type === 'video') void loadVideoDiagnostics(row.task_id)
 }
 function openResult(row: TaskLog) {
   if (row.type === 'batch_image') {
     void downloadResult(row)
   } else {
-    openDetail(row)
+    openDetail(row, false)
     void loadPreview(row, 0)
   }
 }
@@ -514,6 +588,7 @@ onBeforeUnmount(() => {
   window.clearInterval(timer)
   listRequest?.abort()
   downloadRequest?.abort()
+  clearVideoDiagnostics()
   clearPreview()
 })
 </script>

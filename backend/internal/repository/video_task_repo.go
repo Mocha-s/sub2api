@@ -394,6 +394,10 @@ func applyVideoTaskProviderUpdate(updater *dbent.VideoTaskUpdate, update service
 	}
 	if update.ErrorMessage != "" {
 		updater.SetErrorMessage(update.ErrorMessage)
+	} else if update.Status != "" {
+		// A status-bearing response supersedes any earlier progress message.
+		// Backoff-only writes leave the stored observation untouched.
+		updater.ClearErrorMessage()
 	}
 	if update.CompletedAt != nil {
 		updater.SetCompletedAt(*update.CompletedAt)

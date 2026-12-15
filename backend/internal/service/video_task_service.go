@@ -1018,12 +1018,10 @@ func (s *VideoTaskService) updateVideoTaskFromProviderResult(ctx context.Context
 		return nil, errors.New("video task provider returned nil fetch result")
 	}
 	status := providerResult.Status
-	errorMessage := providerResult.ErrorMessage
+	errorMessage := videoTaskFailureReason(status, providerResult.ErrorMessage)
 	if status == VideoTaskStatusCompleted && !videoTaskHasOutputReference(providerResult.RawBody, providerResult.Metadata) {
 		status = VideoTaskStatusFailed
-		if strings.TrimSpace(errorMessage) == "" {
-			errorMessage = "video provider completed without a usable output reference"
-		}
+		errorMessage = "video provider completed without a usable output reference"
 	}
 	completedAt := providerResult.CompletedAt
 	if completedAt == nil && status.Terminal() {

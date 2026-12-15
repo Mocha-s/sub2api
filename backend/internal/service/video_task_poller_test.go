@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"runtime"
 	"strings"
@@ -157,6 +158,9 @@ func TestVideoTaskPollerExpiresTaskPastLocalDeadlineWithoutProviderFetch(t *test
 	require.Len(t, ops.entries, 1)
 	require.Equal(t, "platform", ops.entries[0].ErrorOwner, "本地轮询超时归因本站")
 	require.Equal(t, "gateway_local", ops.entries[0].ErrorSource)
+	require.Zero(t, ops.entries[0].StatusCode)
+	require.Nil(t, ops.entries[0].UpstreamStatusCode)
+	require.Nil(t, ops.entries[0].UpstreamErrorMessage)
 
 	update, ok := repo.updates["task_expired"]
 	require.True(t, ok)
@@ -311,6 +315,57 @@ func TestVideoTaskPollerPollOnceTreatsLostLeaseAsNormalAndDoesNotRelease(t *test
 	}
 }
 
+func TestVideoTaskPollerFailureDiagnostics(t *testing.T) {
+	mega := NewMegaAiVideoAdapter(nil, nil)
+	newAPI := NewNewAPIVideoGenerationsAdapter(nil)
+	for _, tc := range []struct {
+		name     string
+		provider VideoTaskProvider
+		httpCode int
+		body     string
+		status   VideoTaskStatus
+		reason   string
+	}{
+		{"mega timeout", mega, 200, `{"status":"failed","message":"success","error":{"message":"视频生成超时，请稍后重试。"}}`, VideoTaskStatusFailed, "视频生成超时，请稍后重试。"},
+		{"newapi review", newAPI, 202, `{"status":"FAILED","message":"success","data":{"fail_reason":"输入内容未通过审核，请调整提示词或参考素材。"}}`, VideoTaskStatusFailed, "输入内容未通过审核，请调整提示词或参考素材。"},
+		{"expired", newAPI, 200, `{"status":"expired","error":{"message":"expired test-token"}}`, VideoTaskStatusExpired, "expired [redacted]"},
+		{"seedance", NewSeedanceAPIV1VideoAdapter(nil), 202, `{"code":0,"message":"success","data":{"status":"failed","error":{"message":"denied"}}}`, VideoTaskStatusFailed, "denied"},
+		{"nested message", newAPI, 200, `{"status":"failed","message":"success","data":{"message":"denied"}}`, VideoTaskStatusFailed, "denied"},
+		{"missing", mega, 200, `{"status":"failed"}`, VideoTaskStatusFailed, "Video provider did not return a failure reason."},
+		{"generic", newAPI, 200, `{"status":"failed","message":"success"}`, VideoTaskStatusFailed, "Video provider did not return a failure reason."},
+		{"running", mega, 200, `{"status":"processing","message":"pending"}`, VideoTaskStatusInProgress, ""},
+		{"completed", newAPI, 200, `{"status":"completed","message":"ok","video_url":"https://example.test/output"}`, VideoTaskStatusCompleted, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.httpCode)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			repo := &pollerVideoTaskRepositoryFake{claimed: []*VideoTask{{PublicTaskID: "task_demo", ProviderTaskID: "video_demo", AccountID: 9, Status: VideoTaskStatusQueued}}}
+			accounts := &pollerAccountRepositoryFake{accounts: map[int64]*Account{9: {ID: 9, Credentials: map[string]any{"base_url": server.URL, "api_key": "test-token"}}}}
+			poller := newVideoTaskPoller(repo, accounts, tc.provider)
+			ops := &videoFailureRecorderFake{}
+			poller.ops = ops
+			require.NoError(t, poller.PollOnce(context.Background(), "worker", time.Now()))
+			update := repo.updates["task_demo"]
+			require.Equal(t, tc.status, update.Status)
+			require.Equal(t, tc.reason, update.ErrorMessage)
+			if tc.reason == "" {
+				require.Empty(t, ops.entries)
+				return
+			}
+			require.Len(t, ops.entries, 1)
+			e := ops.entries[0]
+			require.Equal(t, tc.httpCode, e.StatusCode)
+			require.Equal(t, &tc.httpCode, e.UpstreamStatusCode)
+			require.Contains(t, e.ErrorMessage, tc.reason)
+			require.Equal(t, &tc.reason, e.UpstreamErrorMessage)
+			require.Empty(t, e.ErrorBody)
+		})
+	}
+}
+
 func TestVideoTaskPollerReconcilesFailedTaskOnlyAfterLeasedUpdateApplies(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -339,7 +394,8 @@ func TestVideoTaskPollerReconcilesFailedTaskOnlyAfterLeasedUpdateApplies(t *test
 				e := ops.entries[0]
 				require.Equal(t, OpsErrorTypeVideoTaskFailed, e.ErrorType)
 				require.Equal(t, "video:task_1:charge", e.RequestID)
-				require.Equal(t, 200, e.StatusCode)
+				require.Zero(t, e.StatusCode)
+				require.Nil(t, e.UpstreamStatusCode)
 				require.Equal(t, "provider", e.ErrorOwner)
 				require.Contains(t, e.ErrorMessage, "failed")
 				require.Equal(t, int64(9), *e.AccountID)

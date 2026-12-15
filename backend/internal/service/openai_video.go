@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
-	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
@@ -317,6 +316,7 @@ func (p *openAICompatibleVideoProvider) Fetch(ctx context.Context, account *Acco
 
 	return &VideoProviderFetchResult{
 		ProviderTaskID: parsed.providerTaskID,
+		HTTPStatusCode: resp.StatusCode,
 		Status:         parsed.status,
 		ProviderStatus: parsed.providerStatus,
 		ErrorMessage:   redactOpenAIVideoToken(parsed.errorMessage, token),
@@ -394,11 +394,16 @@ func parseOpenAIVideoResponse(rawBody []byte, requestID string) (*parsedOpenAIVi
 		metadata["result_url"] = resultURL
 	}
 
+	status := NormalizeOpenAIVideoStatus(providerStatus)
+	var message string
+	if status == VideoTaskStatusFailed || status == VideoTaskStatusExpired {
+		message = openAIVideoFailureMessage(response)
+	}
 	return &parsedOpenAIVideoResponse{
 		providerTaskID: openAIVideoFirstString(response, "id", "task_id"),
-		status:         NormalizeOpenAIVideoStatus(providerStatus),
+		status:         status,
 		providerStatus: providerStatus,
-		errorMessage:   openAIVideoFailureMessage(response),
+		errorMessage:   message,
 		metadata:       metadata,
 	}, nil
 }
@@ -413,10 +418,13 @@ func openAIVideoFailureMessage(response map[string]any) string {
 			msg = openAIVideoFirstString(fields, "fail_reason", "failure_reason", "error_message", "error")
 		}
 		if msg != "" {
-			return sanitizeUpstreamErrorMessage(logredact.RedactText(msg, "api_key", "authorization", "token"))
+			return sanitizeVideoFailureText(msg)
 		}
 	}
-	return sanitizeUpstreamErrorMessage(logredact.RedactText(openAIVideoFirstString(response, "message", "detail"), "api_key", "authorization", "token"))
+	if msg := openAIVideoFirstString(data, "message", "detail"); msg != "" {
+		return sanitizeVideoFailureText(msg)
+	}
+	return sanitizeVideoFailureText(openAIVideoFirstString(response, "detail", "message"))
 }
 
 func (p *openAICompatibleVideoProvider) openAIVideoEndpoint(account *Account, path string) (string, error) {
