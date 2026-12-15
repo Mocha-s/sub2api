@@ -61,3 +61,19 @@ func stripMidjourneyClientAsync(body []byte, contentType string) ([]byte, error)
 	}
 	return sjson.DeleteBytes(body, "async")
 }
+
+// resolveImageChannelTier 选第一个在渠道档位里有按次价的 MJ 候选；都没有时保持原尺寸档。
+func resolveImageChannelTier(resolved *ResolvedPricing, sizeTier string, candidates []string) string {
+	if resolved == nil {
+		return sizeTier
+	}
+	for _, candidate := range candidates {
+		wanted := NormalizeVideoBillingTierLabel(candidate)
+		for _, tier := range resolved.RequestTiers {
+			if tier.PerRequestPrice != nil && NormalizeVideoBillingTierLabel(tier.TierLabel) == wanted {
+				return wanted
+			}
+		}
+	}
+	return sizeTier
+}

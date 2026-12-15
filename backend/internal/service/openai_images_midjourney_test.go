@@ -62,3 +62,17 @@ func TestParseMidjourneyRequestSetsTiers(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, parsed.MidjourneyTierCandidates)
 }
+
+func TestResolveImageChannelTier(t *testing.T) {
+	price := func(v float64) *float64 { return &v }
+	resolved := &ResolvedPricing{RequestTiers: []PricingInterval{
+		{TierLabel: "fast", PerRequestPrice: price(0.49)},
+		{TierLabel: "Turbo", PerRequestPrice: price(0.59)},
+		{TierLabel: "upscale"}, // 无价格的档位不算匹配
+	}}
+	require.Equal(t, "turbo", resolveImageChannelTier(resolved, "2K", []string{"turbo"}))
+	require.Equal(t, "fast", resolveImageChannelTier(resolved, "2K", []string{"upscale", "fast"}))
+	require.Equal(t, "2K", resolveImageChannelTier(resolved, "2K", []string{"relax"}))
+	require.Equal(t, "2K", resolveImageChannelTier(resolved, "2K", nil))
+	require.Equal(t, "2K", resolveImageChannelTier(nil, "2K", []string{"fast"}))
+}

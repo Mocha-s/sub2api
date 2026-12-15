@@ -272,22 +272,23 @@ type OpenAIForwardResult struct {
 	OpenAIWSMode             bool
 	// UpstreamTerminalEvent is the normalized terminal event observed on an
 	// upstream Responses WebSocket turn. Empty preserves legacy/non-WS success.
-	UpstreamTerminalEvent string
-	ResponseHeaders       http.Header
-	Duration              time.Duration
-	FirstTokenMs          *int
-	ClientDisconnect      bool
-	ImageCount            int
-	RequestedImageCount   int
-	DeliveredImageCount   int
-	ImageSize             string
-	ImageInputSize        string
-	ImageOutputSize       string
-	ImageOutputSizes      []string
-	ImageSizeSource       string
-	ImageSizeBreakdown    map[string]int
-	VideoCount            int
-	VideoResolution       string
+	UpstreamTerminalEvent      string
+	ResponseHeaders            http.Header
+	Duration                   time.Duration
+	FirstTokenMs               *int
+	ClientDisconnect           bool
+	ImageCount                 int
+	RequestedImageCount        int
+	DeliveredImageCount        int
+	ImageBillingTierCandidates []string
+	ImageSize                  string
+	ImageInputSize             string
+	ImageOutputSize            string
+	ImageOutputSizes           []string
+	ImageSizeSource            string
+	ImageSizeBreakdown         map[string]int
+	VideoCount                 int
+	VideoResolution            string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
 	videoTaskQuote       *VideoTaskQuote
