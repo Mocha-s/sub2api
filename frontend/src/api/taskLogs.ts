@@ -40,6 +40,15 @@ export interface TaskLog {
   user_email?: string
 }
 
+export interface VideoTaskDiagnostics {
+  task_id: string
+  status: string
+  provider_status: string
+  error_message: string
+  request_body: Record<string, unknown> | null
+  request_body_truncated: boolean
+}
+
 export interface TaskLogQuery {
   page?: number
   page_size?: number
@@ -56,6 +65,14 @@ const base = (admin: boolean) => (admin ? '/admin/task-logs' : '/task-logs')
 
 export async function listTaskLogs(admin: boolean, params: TaskLogQuery, signal?: AbortSignal): Promise<PaginatedResponse<TaskLog>> {
   const { data } = await apiClient.get(base(admin), { params, signal })
+  return data
+}
+
+export async function fetchVideoTaskDiagnostics(taskId: string, signal?: AbortSignal): Promise<VideoTaskDiagnostics> {
+  const { data } = await apiClient.get<VideoTaskDiagnostics>(
+    `/admin/task-logs/video/${encodeURIComponent(taskId)}/diagnostics`,
+    { signal }
+  )
   return data
 }
 

@@ -56,6 +56,10 @@ type TaskLog struct {
 
 // RedactForUser 清掉仅管理端可见的字段（上游地址、结算、用户身份）。
 func (t *TaskLog) RedactForUser() {
+	if t.Type == TaskLogTypeVideo {
+		t.ErrorMessage = sanitizeVideoFailureText(t.ErrorMessage)
+		t.ErrorCode = sanitizeVideoFailureText(t.ErrorCode)
+	}
 	t.ResultURL, t.SettlementState, t.UserEmail = "", "", ""
 	t.ActualCostUSD, t.RefundedCostUSD, t.UserID = 0, 0, 0
 }
@@ -73,6 +77,7 @@ type TaskLogFilter struct {
 
 type TaskLogRepository interface {
 	List(ctx context.Context, params pagination.PaginationParams, filter TaskLogFilter) ([]TaskLog, *pagination.PaginationResult, error)
+	AdminVideoDiagnostics(ctx context.Context, taskID string) (*VideoTaskDiagnostics, error)
 	// 查到可见任务时返回提交者 ID，无匹配时返回 0。
 	VisibleSubmitter(ctx context.Context, viewerID int64, taskType, taskID string) (int64, error)
 }

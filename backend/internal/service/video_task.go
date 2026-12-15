@@ -684,6 +684,7 @@ type VideoProviderCreateResult struct {
 
 type VideoProviderFetchResult struct {
 	ProviderTaskID string
+	HTTPStatusCode int // Status query response, independent of the task outcome.
 	Status         VideoTaskStatus
 	ProviderStatus string
 	RawBody        []byte
@@ -691,6 +692,20 @@ type VideoProviderFetchResult struct {
 	ErrorMessage   string
 	CompletedAt    *time.Time
 	ExpiresAt      *time.Time
+}
+
+const videoFailureReasonUnavailable = "Video provider did not return a failure reason."
+
+func videoTaskFailureReason(status VideoTaskStatus, message string) string {
+	if status != VideoTaskStatusFailed && status != VideoTaskStatusExpired {
+		return ""
+	}
+	message = strings.TrimSpace(message)
+	switch strings.ToLower(message) {
+	case "", "ok", "success", "succeeded", "processing", "pending", "running", "queued", "failed", "expired", "成功", "请求成功", "查询成功":
+		return videoFailureReasonUnavailable
+	}
+	return message
 }
 
 type VideoContentStream struct {

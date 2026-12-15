@@ -18,6 +18,7 @@ import (
 )
 
 type taskLogRepoFake struct {
+	service.TaskLogRepository
 	submitter int64
 	filter    service.TaskLogFilter
 	params    pagination.PaginationParams
@@ -101,7 +102,7 @@ func TestTaskLogHandlerListIsScopedAndRedacted(t *testing.T) {
 	require.Equal(t, "running", repo.filter.Status)
 	require.Equal(t, 100, repo.params.PageSize)
 	require.Equal(t, "task_1", item["task_id"])
-	for _, key := range []string{"result_url", "settlement_state", "actual_cost_usd", "user_id", "user_email"} {
+	for _, key := range []string{"result_url", "settlement_state", "actual_cost_usd", "user_id", "user_email", "request_body"} {
 		require.NotContains(t, item, key)
 	}
 }
@@ -116,6 +117,7 @@ func TestTaskLogHandlerAdminListKeepsAdminFields(t *testing.T) {
 	require.False(t, repo.filter.ExcludeUserDeleted)
 	require.NotContains(t, item, "result_url")
 	require.Equal(t, "charged", item["settlement_state"])
+	require.NotContains(t, item, "request_body")
 }
 
 func TestTaskLogHandlerListRejectsBadTime(t *testing.T) {

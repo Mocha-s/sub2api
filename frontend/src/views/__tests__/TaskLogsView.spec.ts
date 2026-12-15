@@ -5,10 +5,10 @@ import TaskLogsView from '../TaskLogsView.vue'
 import Select from '@/components/common/Select.vue'
 import type { TaskLog } from '@/api/taskLogs'
 
-const { get, showError, showSuccess, saveAs } = vi.hoisted(() => ({ get: vi.fn(), showError: vi.fn(), showSuccess: vi.fn(), saveAs: vi.fn() }))
+const { get, showError, showSuccess, saveAs, copyToClipboard } = vi.hoisted(() => ({ get: vi.fn(), showError: vi.fn(), showSuccess: vi.fn(), saveAs: vi.fn(), copyToClipboard: vi.fn() }))
 vi.mock('@/api/client', () => ({ apiClient: { get } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess }) }))
-vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: vi.fn() }) }))
+vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard }) }))
 vi.mock('file-saver', () => ({ saveAs }))
 vi.mock('vue-i18n', async importOriginal => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
@@ -49,6 +49,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  copyToClipboard.mockReset()
   vi.useFakeTimers()
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
@@ -120,6 +121,102 @@ describe('task log user filter', () => {
     await vi.advanceTimersByTimeAsync(300)
     expect(wrapper!.find('[role=option]').exists()).toBe(false)
     expect(wrapper!.text()).not.toContain('common.loading')
+  })
+})
+
+describe('video task details', () => {
+  it('loads the redacted request and upstream reason only after an admin opens the detail', async () => {
+    get.mockResolvedValueOnce(page([task({ status: 'failed', raw_status: 'failed', has_result: false })]))
+      .mockResolvedValueOnce({ data: {
+        task_id: 'task_1', status: 'failed', provider_status: 'FAILED',
+        error_message: '视频生成超时，请稍后重试。',
+        request_body: { model: 'sora-2', input: '[redacted]' }, request_body_truncated: false
+      } })
+    render(true)
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+    await button('taskLogs.view').trigger('click')
+    await flushPromises()
+    const dialog = wrapper!.get('[role=dialog]')
+    expect(dialog.text()).toContain('视频生成超时，请稍后重试。')
+    expect(dialog.text()).toContain('FAILED')
+    expect(dialog.text()).toContain('"input": "[redacted]"')
+    expect(get).toHaveBeenCalledWith('/admin/task-logs/video/task_1/diagnostics', expect.anything())
+    await button('taskLogs.copyRequestBody').trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith(JSON.stringify({ model: 'sora-2', input: '[redacted]' }, null, 2), 'taskLogs.requestCopied')
+  })
+
+  it('shows when request JSON is missing or truncated and offers recovery when loading fails', async () => {
+    get.mockResolvedValueOnce(page([task({ status: 'failed', has_result: false })]))
+      .mockResolvedValueOnce({ data: {
+        task_id: 'task_1', status: 'failed', provider_status: 'failed', error_message: '',
+        request_body: null, request_body_truncated: true
+      } })
+    render(true)
+    await flushPromises()
+    await button('taskLogs.view').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role=dialog]').text()).toContain('taskLogs.requestBodyUnavailable')
+    expect(wrapper!.get('[role=dialog]').text()).toContain('taskLogs.requestBodyTruncated')
+
+    await button('common.close').trigger('click')
+    get.mockRejectedValueOnce(new Error('Diagnostics unavailable'))
+    await button('taskLogs.view').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role=alert]').text()).toContain('Diagnostics unavailable')
+    expect(wrapper!.get('[role=alert]').text()).toContain('common.tryAgain')
+  })
+
+  it('shows loading while task diagnostics are pending and discards them after closing', async () => {
+    const pending = deferred<{ data: { task_id: string; status: string; provider_status: string; error_message: string; request_body: Record<string, unknown>; request_body_truncated: boolean } }>()
+    get.mockResolvedValueOnce(page([task({ status: 'failed', has_result: false })])).mockReturnValueOnce(pending.promise)
+    render(true)
+    await flushPromises()
+    await button('taskLogs.view').trigger('click')
+    expect(wrapper!.get('[role=status]').text()).toContain('taskLogs.loadingDiagnostics')
+    await button('common.close').trigger('click')
+    pending.resolve({ data: {
+      task_id: 'task_1', status: 'failed', provider_status: 'failed', error_message: 'STALE RESULT',
+      request_body: { prompt: 'stale' }, request_body_truncated: false
+    } })
+    await flushPromises()
+    expect(wrapper!.find('[role=dialog]').exists()).toBe(false)
+    expect(wrapper!.text()).not.toContain('STALE RESULT')
+  })
+
+  it('never requests or renders request JSON on the user page', async () => {
+    get.mockResolvedValueOnce(page([task({ status: 'failed', has_result: false })]))
+    render()
+    await flushPromises()
+    await button('taskLogs.view').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(wrapper!.text()).not.toContain('taskLogs.requestBody')
+  })
+
+  it('ignores a late diagnostics response after the administrator changes tasks', async () => {
+    const pending = deferred<{ data: { task_id: string; status: string; provider_status: string; error_message: string; request_body: Record<string, unknown>; request_body_truncated: boolean } }>()
+    get.mockResolvedValueOnce(page([
+      task({ status: 'failed', has_result: false }),
+      task({ task_id: 'task_2', status: 'failed', has_result: false })
+    ])).mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ data: {
+      task_id: 'task_2', status: 'failed', provider_status: 'failed', error_message: 'Task two failed',
+      request_body: { prompt: 'second task' }, request_body_truncated: false
+    } })
+    render(true)
+    await flushPromises()
+    const views = wrapper!.findAll('button').filter(node => node.text() === 'taskLogs.view')
+    await views[0].trigger('click')
+    await views[1].trigger('click')
+    await flushPromises()
+    pending.resolve({ data: {
+      task_id: 'task_1', status: 'failed', provider_status: 'failed', error_message: 'STALE TASK ONE',
+      request_body: { prompt: 'first task' }, request_body_truncated: false
+    } })
+    await flushPromises()
+    expect(wrapper!.get('[role=dialog]').text()).toContain('Task two failed')
+    expect(wrapper!.get('[role=dialog]').text()).not.toContain('STALE TASK ONE')
+    expect(wrapper!.get('[role=dialog]').text()).not.toContain('first task')
   })
 })
 

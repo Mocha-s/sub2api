@@ -316,9 +316,10 @@ func (p *openAICompatibleVideoProvider) Fetch(ctx context.Context, account *Acco
 
 	return &VideoProviderFetchResult{
 		ProviderTaskID: parsed.providerTaskID,
+		HTTPStatusCode: resp.StatusCode,
 		Status:         parsed.status,
 		ProviderStatus: parsed.providerStatus,
-		ErrorMessage:   parsed.errorMessage,
+		ErrorMessage:   redactOpenAIVideoToken(parsed.errorMessage, token),
 		RawBody:        rawBody,
 		Metadata:       parsed.metadata,
 	}, nil
@@ -393,13 +394,37 @@ func parseOpenAIVideoResponse(rawBody []byte, requestID string) (*parsedOpenAIVi
 		metadata["result_url"] = resultURL
 	}
 
+	status := NormalizeOpenAIVideoStatus(providerStatus)
+	var message string
+	if status == VideoTaskStatusFailed || status == VideoTaskStatusExpired {
+		message = openAIVideoFailureMessage(response)
+	}
 	return &parsedOpenAIVideoResponse{
 		providerTaskID: openAIVideoFirstString(response, "id", "task_id"),
-		status:         NormalizeOpenAIVideoStatus(providerStatus),
+		status:         status,
 		providerStatus: providerStatus,
-		errorMessage:   strings.TrimSpace(openAIVideoFirstString(response, "message", "error_message")),
+		errorMessage:   message,
 		metadata:       metadata,
 	}, nil
+}
+
+func openAIVideoFailureMessage(response map[string]any) string {
+	// A successful status query can carry a generic message alongside a failed task.
+	data, _ := response["data"].(map[string]any)
+	for _, fields := range []map[string]any{response, data} {
+		detail, _ := fields["error"].(map[string]any)
+		msg := openAIVideoFirstString(detail, "message", "detail", "reason")
+		if msg == "" {
+			msg = openAIVideoFirstString(fields, "fail_reason", "failure_reason", "error_message", "error")
+		}
+		if msg != "" {
+			return sanitizeVideoFailureText(msg)
+		}
+	}
+	if msg := openAIVideoFirstString(data, "message", "detail"); msg != "" {
+		return sanitizeVideoFailureText(msg)
+	}
+	return sanitizeVideoFailureText(openAIVideoFirstString(response, "detail", "message"))
 }
 
 func (p *openAICompatibleVideoProvider) openAIVideoEndpoint(account *Account, path string) (string, error) {

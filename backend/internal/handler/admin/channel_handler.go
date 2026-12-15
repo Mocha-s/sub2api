@@ -378,6 +378,15 @@ func intervalToResponse(iv service.PricingInterval) pricingIntervalResponse {
 	}
 }
 
+// pricingTierLabelForMode 只把视频计费档位归一化成分辨率（hd→720p）；按次/图片档位按原样保存，
+// 否则 MJ 的 hd/sd 档位会被改写成 720p/480p。计费匹配两侧都会归一化，存原样不影响命中。
+func pricingTierLabelForMode(label string, mode service.BillingMode) string {
+	if mode == service.BillingModeVideo || mode == service.BillingModeVideoReference {
+		return service.NormalizeVideoBillingTierLabel(label)
+	}
+	return strings.TrimSpace(label)
+}
+
 func pricingRequestToService(reqs []channelModelPricingRequest, scope any) []service.ChannelModelPricing {
 	allowChannelMultipliers := true
 	if value, ok := scope.(bool); ok {
@@ -404,7 +413,7 @@ func pricingRequestToService(reqs []channelModelPricingRequest, scope any) []ser
 			intervals = append(intervals, service.PricingInterval{
 				MinTokens:                    iv.MinTokens,
 				MaxTokens:                    iv.MaxTokens,
-				TierLabel:                    service.NormalizeVideoBillingTierLabel(iv.TierLabel),
+				TierLabel:                    pricingTierLabelForMode(iv.TierLabel, billingMode),
 				InputPrice:                   iv.InputPrice,
 				OutputPrice:                  iv.OutputPrice,
 				CacheWritePrice:              iv.CacheWritePrice,

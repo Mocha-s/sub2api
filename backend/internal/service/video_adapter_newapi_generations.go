@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -123,26 +122,14 @@ func (a *newAPIVideoGenerationsAdapter) Fetch(ctx context.Context, account *Acco
 	if err != nil {
 		return nil, err
 	}
-	if result.ProviderTaskID == "" {
-		result.ProviderTaskID = providerTaskID
-	}
-	var rawMsg struct {
-		Message string `json:"message"`
-		ErrMsg  string `json:"error_message"`
-	}
-	_ = json.Unmarshal(raw, &rawMsg)
-	errorMessage := strings.TrimSpace(rawMsg.Message)
-	if errorMessage == "" {
-		errorMessage = strings.TrimSpace(rawMsg.ErrMsg)
-	}
 	return &VideoProviderFetchResult{
-		ProviderTaskID: result.ProviderTaskID,
-		Status:         result.Status,
-		ProviderStatus: result.ProviderStatus,
-		ErrorMessage:   errorMessage,
-		RawBody:        result.RawBody,
-		Metadata:       result.Metadata,
-		ExpiresAt:      result.ExpiresAt,
+		ProviderTaskID: result.providerTaskID,
+		HTTPStatusCode: resp.StatusCode,
+		Status:         result.status,
+		ProviderStatus: result.providerStatus,
+		ErrorMessage:   redactOpenAIVideoToken(result.errorMessage, token),
+		RawBody:        raw,
+		Metadata:       result.metadata,
 	}, nil
 }
 
@@ -192,10 +179,20 @@ func (a *newAPIVideoGenerationsAdapter) openAIProvider() (*openAICompatibleVideo
 }
 
 func parseNewAPIVideoGenerationsResult(raw []byte, requestID string) (*VideoProviderCreateResult, error) {
-	return parseNewAPIVideoGenerationsResultWithFallback(raw, requestID, "")
+	parsed, err := parseNewAPIVideoGenerationsResultWithFallback(raw, requestID, "")
+	if err != nil {
+		return nil, err
+	}
+	return &VideoProviderCreateResult{
+		ProviderTaskID: parsed.providerTaskID,
+		Status:         parsed.status,
+		ProviderStatus: parsed.providerStatus,
+		RawBody:        raw,
+		Metadata:       parsed.metadata,
+	}, nil
 }
 
-func parseNewAPIVideoGenerationsResultWithFallback(raw []byte, requestID string, fallbackTaskID string) (*VideoProviderCreateResult, error) {
+func parseNewAPIVideoGenerationsResultWithFallback(raw []byte, requestID string, fallbackTaskID string) (*parsedOpenAIVideoResponse, error) {
 	parsed, err := parseOpenAIVideoResponse(raw, requestID)
 	if err != nil {
 		return nil, err
@@ -206,17 +203,11 @@ func parseNewAPIVideoGenerationsResultWithFallback(raw []byte, requestID string,
 	if parsed.providerTaskID == "" {
 		return nil, errors.New("newapi video response missing id or task_id")
 	}
-	metadata := stampVideoAdapterMetadata(parsed.metadata, VideoAdapterNewAPIVideoGenerations)
-	if videoTaskMetadataString(metadata, "result_url") == "" {
+	parsed.metadata = stampVideoAdapterMetadata(parsed.metadata, VideoAdapterNewAPIVideoGenerations)
+	if videoTaskMetadataString(parsed.metadata, "result_url") == "" {
 		if resultURL := openAIDurationResultURL(raw); resultURL != "" {
-			metadata["result_url"] = resultURL
+			parsed.metadata["result_url"] = resultURL
 		}
 	}
-	return &VideoProviderCreateResult{
-		ProviderTaskID: parsed.providerTaskID,
-		Status:         parsed.status,
-		ProviderStatus: parsed.providerStatus,
-		RawBody:        raw,
-		Metadata:       metadata,
-	}, nil
+	return parsed, nil
 }

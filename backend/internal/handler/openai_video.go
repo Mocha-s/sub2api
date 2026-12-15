@@ -597,7 +597,7 @@ func videoTaskAuthContext(c *gin.Context) (*service.APIKey, middleware2.AuthSubj
 }
 
 func videoTaskRawJSON(c *gin.Context, status int, body []byte) {
-	c.Data(status, "application/json", body)
+	c.Data(status, "application/json", service.SanitizeVideoTaskPublicResponse(body))
 }
 
 func videoTaskControlPlaneResponse(c *gin.Context, status int, message string, data any) {
@@ -636,9 +636,6 @@ func videoTaskPublicData(task *service.VideoTask) gin.H {
 	if value, ok := videoTaskPublicMetadataValue(task.Metadata, "resolution"); ok {
 		data["resolution"] = value
 	}
-	if resultURL := strings.TrimSpace(videoTaskPublicString(task.Metadata, "result_url")); resultURL != "" {
-		data["result_url"] = resultURL
-	}
 	if errorData := videoTaskPublicError(task); errorData != nil {
 		data["error"] = errorData
 	}
@@ -669,17 +666,20 @@ func videoTaskPublicError(task *service.VideoTask) gin.H {
 	if task == nil {
 		return nil
 	}
-	message := strings.TrimSpace(task.ErrorMessage)
+	message := service.SanitizeVideoFailureMessage(task.ErrorMessage)
 	if message == "" {
-		message = strings.TrimSpace(videoTaskPublicString(task.Metadata, "error_message"))
+		message = service.SanitizeVideoFailureMessage(videoTaskPublicString(task.Metadata, "error_message"))
 	}
 	code := strings.TrimSpace(videoTaskPublicString(task.Metadata, "error_code"))
 	if message == "" && code == "" && task.Status != service.VideoTaskStatusFailed && task.Status != service.VideoTaskStatusExpired {
 		return nil
 	}
+	if message == "" {
+		message = "Video generation failed"
+	}
 	return gin.H{
 		"code":    "VIDEO_GENERATION_FAILED",
-		"message": "Video generation failed",
+		"message": message,
 	}
 }
 

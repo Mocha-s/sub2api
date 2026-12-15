@@ -85,8 +85,12 @@ func (h *TaskLogHandler) list(c *gin.Context, filter service.TaskLogFilter, admi
 		return
 	}
 	for i := range rows {
-		// Media is served through authenticated proxies for both roles.
+		// Media is served through authenticated proxies for both roles. Failure
+		// text may contain provider-owned links, so sanitize it for every viewer.
 		rows[i].ResultURL = ""
+		if rows[i].Type == service.TaskLogTypeVideo {
+			rows[i].ErrorMessage = service.SanitizeVideoFailureMessage(rows[i].ErrorMessage)
+		}
 		if !admin {
 			rows[i].RedactForUser()
 		}
@@ -129,6 +133,16 @@ func (h *TaskLogHandler) VideoContent(c *gin.Context) {
 		return
 	}
 	writeVideoTaskContentStream(c, stream)
+}
+
+func (h *TaskLogHandler) AdminVideoDiagnostics(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	detail, err := h.repo.AdminVideoDiagnostics(c.Request.Context(), c.Param("task_id"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, detail)
 }
 
 func (h *TaskLogHandler) AdminVideoContent(c *gin.Context) {

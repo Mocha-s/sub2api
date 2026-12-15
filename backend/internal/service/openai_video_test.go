@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1044,4 +1045,23 @@ func (c *openAIVideoTokenCache) AcquireRefreshLock(ctx context.Context, cacheKey
 
 func (c *openAIVideoTokenCache) ReleaseRefreshLock(ctx context.Context, cacheKey string) error {
 	return nil
+}
+
+func TestOpenAICompatibleVideoProviderFetchFailureReason(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"status":"failed","message":"success","error":{"message":"视频生成超时，请稍后重试。"}}`, "视频生成超时，请稍后重试。"},
+		{`{"status":"failed","fail_reason":"输入内容未通过审核，请调整提示词或参考素材。"}`, "输入内容未通过审核，请调整提示词或参考素材。"},
+		{`{"status":"failed","error":"invalid test-token"}`, "invalid [redacted]"},
+		{`{"status":"failed","message":"legacy"}`, "legacy"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		account := &Account{Credentials: map[string]any{"base_url": server.URL, "api_key": "test-token"}}
+		result, err := NewOpenAICompatibleVideoProvider(server.Client()).Fetch(context.Background(), account, &VideoTask{ProviderTaskID: "video_test"})
+		server.Close()
+		require.NoError(t, err)
+		require.Equal(t, VideoTaskStatusFailed, result.Status)
+		assert.Equal(t, tc.want, result.ErrorMessage)
+	}
 }
