@@ -44,6 +44,7 @@ func (s *OpenAIGatewayService) retryOpenAIImagesEditsAsMultipart(
 	proxyURL string,
 	resp *http.Response,
 	req *http.Request,
+	midjourneyAsync bool,
 ) (*http.Response, *http.Request, error) {
 	respBody := s.readUpstreamErrorBody(resp)
 	_ = resp.Body.Close()
@@ -51,7 +52,16 @@ func (s *OpenAIGatewayService) retryOpenAIImagesEditsAsMultipart(
 	if !shouldRetryOpenAIImagesEditsAsMultipart(parsed, respBody) {
 		return resp, req, nil
 	}
+	if isMidjourneyImageGenerationModel(model) {
+		// 与 JSON 首发一致：客户端 async 不转发，桥开启时再补 async=true。
+		if stripped, stripErr := stripMidjourneyClientAsync(body, "application/json"); stripErr == nil {
+			body = stripped
+		}
+	}
 	mpBody, mpType, err := s.buildOpenAIImagesEditsMultipartBody(ctx, account, body, parsed, model)
+	if err == nil && midjourneyAsync {
+		mpBody, mpType, err = setMidjourneyAsyncFlag(mpBody, mpType)
+	}
 	if err != nil {
 		logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images edits multipart retry skipped account_id=%d err=%s", account.ID, sanitizeUpstreamErrorMessage(err.Error()))
 		return resp, req, nil

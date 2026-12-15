@@ -73,37 +73,38 @@ type OpenAIImagesUpload struct {
 }
 
 type OpenAIImagesRequest struct {
-	Endpoint           string
-	ContentType        string
-	Multipart          bool
-	Model              string
-	ExplicitModel      bool
-	Prompt             string
-	Stream             bool
-	N                  int
-	Size               string
-	ExplicitSize       bool
-	SizeTier           string
-	ResponseFormat     string
-	Quality            string
-	Background         string
-	OutputFormat       string
-	Moderation         string
-	InputFidelity      string
-	Style              string
-	ReasoningEffort    string
-	OutputCompression  *int
-	PartialImages      *int
-	HasMask            bool
-	HasNativeOptions   bool
-	RequiredCapability OpenAIImagesCapability
-	InputImageURLs     []string
-	MaskImageURL       string
-	Uploads            []OpenAIImagesUpload
-	MaskUpload         *OpenAIImagesUpload
-	Body               []byte
-	truncatedUpload    bool
-	bodyHash           string
+	Endpoint                 string
+	ContentType              string
+	Multipart                bool
+	Model                    string
+	ExplicitModel            bool
+	Prompt                   string
+	Stream                   bool
+	N                        int
+	Size                     string
+	ExplicitSize             bool
+	SizeTier                 string
+	ResponseFormat           string
+	Quality                  string
+	Background               string
+	OutputFormat             string
+	Moderation               string
+	InputFidelity            string
+	Style                    string
+	ReasoningEffort          string
+	OutputCompression        *int
+	PartialImages            *int
+	HasMask                  bool
+	HasNativeOptions         bool
+	RequiredCapability       OpenAIImagesCapability
+	InputImageURLs           []string
+	MaskImageURL             string
+	MidjourneyTierCandidates []string
+	Uploads                  []OpenAIImagesUpload
+	MaskUpload               *OpenAIImagesUpload
+	Body                     []byte
+	truncatedUpload          bool
+	bodyHash                 string
 }
 
 func resolveOpenAIImageModels(account *Account, requestModel string) (string, string) {
@@ -251,6 +252,9 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	}
 	if err := validateCompatibleImagesModel(req.Model); err != nil {
 		return nil, err
+	}
+	if isMidjourneyImageGenerationModel(req.Model) && !req.Multipart {
+		req.MidjourneyTierCandidates = midjourneyTierCandidatesFromJSON(body)
 	}
 	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
 	req.RequiredCapability = classifyOpenAIImagesCapability(req)
@@ -516,7 +520,8 @@ func isOpenAIImageGenerationModel(model string) bool {
 // IsGPTImageGenerationModel identifies the GPT native image-generation model family.
 func IsGPTImageGenerationModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(model, "gpt-image-")
+	// gpt-image-mj 是 aicost 的 Midjourney 模型，不是 GPT 原生图片模型。
+	return strings.HasPrefix(model, "gpt-image-") && model != "gpt-image-mj"
 }
 
 func isGrokImageGenerationModel(model string) bool {
@@ -528,7 +533,8 @@ func isGrokImageGenerationModel(model string) bool {
 
 func isMidjourneyImageGenerationModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	return model == "midjourney" || strings.HasPrefix(model, "midjourney-")
+	return model == "midjourney" || model == "gpt-image-mj" ||
+		strings.HasPrefix(model, "midjourney-") || strings.HasPrefix(model, "mj2-")
 }
 
 // isOpenAICompatibleThirdPartyImageModel identifies third-party image families
@@ -698,6 +704,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	var upstreamReq *http.Request
 	var err error
 	var token string
+	asyncPoll := false
 	if native {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
 		upstreamReq, err = s.buildNativeImageRequest(upstreamCtx, account, upstreamModel, parsed)
@@ -706,6 +713,25 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		forwardBody, forwardType, rewriteErr := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
 		if rewriteErr != nil {
 			return nil, rewriteErr
+		}
+		// 客户端的 async 一律删掉，需要时由异步桥重新加上。
+		if isMidjourneyImageGenerationModel(upstreamModel) {
+			if forwardBody, rewriteErr = stripMidjourneyClientAsync(forwardBody, forwardType); rewriteErr != nil {
+				return nil, rewriteErr
+			}
+		}
+		asyncPoll = midjourneyAsyncPollEnabled(account, upstreamModel) && !parsed.Stream
+		if parsed.Stream && midjourneyAsyncPollEnabled(account, upstreamModel) {
+			// 同步模式排队超时会 504 并换号重提造成重复扣费，桥接账号不支持 stream。
+			streamErr := &OpenAIImagesUpstreamError{StatusCode: http.StatusBadRequest, ErrorType: "invalid_request_error", Code: "midjourney_stream_unsupported", Message: "stream is not supported for Midjourney models on this channel"}
+			writeOpenAIImagesUpstreamErrorResponse(c, streamErr)
+			return nil, streamErr
+		}
+		if asyncPoll {
+			forwardBody, forwardType, rewriteErr = setMidjourneyAsyncFlag(forwardBody, forwardType)
+			if rewriteErr != nil {
+				return nil, rewriteErr
+			}
 		}
 		var tokenErr error
 		token, _, tokenErr = s.GetAccessToken(upstreamCtx, account)
@@ -728,7 +754,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err == nil && !native && resp.StatusCode >= 400 && parsed.IsEdits() && !parsed.Multipart {
-		resp, upstreamReq, err = s.retryOpenAIImagesEditsAsMultipart(upstreamCtx, c, account, body, parsed, upstreamModel, token, proxyURL, resp, upstreamReq)
+		resp, upstreamReq, err = s.retryOpenAIImagesEditsAsMultipart(upstreamCtx, c, account, body, parsed, upstreamModel, token, proxyURL, resp, upstreamReq, asyncPoll)
 	}
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
@@ -796,6 +822,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if asyncPoll {
+		finalResp, pollErr := s.awaitMidjourneyAsyncTask(upstreamCtx, c, account, token, proxyURL, parsed.Endpoint, resp)
+		if pollErr != nil {
+			return nil, pollErr
+		}
+		resp = finalResp
+	}
 
 	var usage OpenAIUsage
 	deliveredImageCount := 0
@@ -805,21 +838,22 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		if err != nil {
 			if streamCount > 0 {
 				return &OpenAIForwardResult{
-					RequestID:           resp.Header.Get("x-request-id"),
-					UpstreamHeaders:     resp.Header,
-					Usage:               streamUsage,
-					Model:               requestModel,
-					UpstreamModel:       upstreamModel,
-					Stream:              parsed.Stream,
-					ResponseHeaders:     resp.Header.Clone(),
-					Duration:            time.Since(startTime),
-					FirstTokenMs:        ttft,
-					ImageCount:          parsed.N,
-					RequestedImageCount: parsed.N,
-					DeliveredImageCount: streamCount,
-					ImageSize:           parsed.SizeTier,
-					ImageInputSize:      parsed.Size,
-					ImageOutputSizes:    streamSizes,
+					RequestID:                  resp.Header.Get("x-request-id"),
+					UpstreamHeaders:            resp.Header,
+					Usage:                      streamUsage,
+					Model:                      requestModel,
+					UpstreamModel:              upstreamModel,
+					Stream:                     parsed.Stream,
+					ResponseHeaders:            resp.Header.Clone(),
+					Duration:                   time.Since(startTime),
+					FirstTokenMs:               ttft,
+					ImageCount:                 parsed.N,
+					RequestedImageCount:        parsed.N,
+					DeliveredImageCount:        streamCount,
+					ImageSize:                  parsed.SizeTier,
+					ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
+					ImageInputSize:             parsed.Size,
+					ImageOutputSizes:           streamSizes,
 				}, err
 			}
 			return nil, err
@@ -829,21 +863,22 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		imageOutputSizes := streamSizes
 		firstTokenMs = ttft
 		return &OpenAIForwardResult{
-			RequestID:           resp.Header.Get("x-request-id"),
-			UpstreamHeaders:     resp.Header,
-			Usage:               usage,
-			Model:               requestModel,
-			UpstreamModel:       upstreamModel,
-			Stream:              parsed.Stream,
-			ResponseHeaders:     resp.Header.Clone(),
-			Duration:            time.Since(startTime),
-			FirstTokenMs:        firstTokenMs,
-			ImageCount:          parsed.N,
-			RequestedImageCount: parsed.N,
-			DeliveredImageCount: deliveredImageCount,
-			ImageSize:           parsed.SizeTier,
-			ImageInputSize:      parsed.Size,
-			ImageOutputSizes:    imageOutputSizes,
+			RequestID:                  resp.Header.Get("x-request-id"),
+			UpstreamHeaders:            resp.Header,
+			Usage:                      usage,
+			Model:                      requestModel,
+			UpstreamModel:              upstreamModel,
+			Stream:                     parsed.Stream,
+			ResponseHeaders:            resp.Header.Clone(),
+			Duration:                   time.Since(startTime),
+			FirstTokenMs:               firstTokenMs,
+			ImageCount:                 parsed.N,
+			RequestedImageCount:        parsed.N,
+			DeliveredImageCount:        deliveredImageCount,
+			ImageSize:                  parsed.SizeTier,
+			ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
+			ImageInputSize:             parsed.Size,
+			ImageOutputSizes:           imageOutputSizes,
 		}, nil
 	} else {
 		var nonStreamUsage OpenAIUsage
@@ -862,22 +897,27 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 		usage = nonStreamUsage
 		deliveredImageCount = nonStreamCount
+		// MJ 文本类结果（describe 等）没有图片但上游已扣费，不能让 handler 按未交付退款。
+		if !native && (isMidjourneyImageGenerationModel(upstreamModel) || isMidjourneyImageGenerationModel(requestModel)) && deliveredImageCount < parsed.N {
+			deliveredImageCount = parsed.N
+		}
 		return &OpenAIForwardResult{
-			RequestID:           resp.Header.Get("x-request-id"),
-			UpstreamHeaders:     resp.Header,
-			Usage:               usage,
-			Model:               requestModel,
-			UpstreamModel:       upstreamModel,
-			Stream:              parsed.Stream,
-			ResponseHeaders:     resp.Header.Clone(),
-			Duration:            time.Since(startTime),
-			FirstTokenMs:        firstTokenMs,
-			ImageCount:          parsed.N,
-			RequestedImageCount: parsed.N,
-			DeliveredImageCount: deliveredImageCount,
-			ImageSize:           parsed.SizeTier,
-			ImageInputSize:      parsed.Size,
-			ImageOutputSizes:    nonStreamSizes,
+			RequestID:                  resp.Header.Get("x-request-id"),
+			UpstreamHeaders:            resp.Header,
+			Usage:                      usage,
+			Model:                      requestModel,
+			UpstreamModel:              upstreamModel,
+			Stream:                     parsed.Stream,
+			ResponseHeaders:            resp.Header.Clone(),
+			Duration:                   time.Since(startTime),
+			FirstTokenMs:               firstTokenMs,
+			ImageCount:                 parsed.N,
+			RequestedImageCount:        parsed.N,
+			DeliveredImageCount:        deliveredImageCount,
+			ImageSize:                  parsed.SizeTier,
+			ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
+			ImageInputSize:             parsed.Size,
+			ImageOutputSizes:           nonStreamSizes,
 		}, nil
 	}
 }
@@ -891,17 +931,9 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 	token string,
 	endpoint string,
 ) (*http.Request, error) {
-	targetURL := openAIImagesGenerationsURL
-	if endpoint == openAIImagesEditsEndpoint {
-		targetURL = openAIImagesEditsURL
-	}
-	baseURL := account.GetOpenAIBaseURL()
-	if baseURL != "" {
-		validatedURL, err := s.validateUpstreamBaseURL(baseURL)
-		if err != nil {
-			return nil, err
-		}
-		targetURL = buildOpenAIImagesURL(validatedURL, endpoint)
+	targetURL, err := s.openAIImagesTargetURL(account, endpoint)
+	if err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
@@ -936,6 +968,22 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）
 	account.ApplyHeaderOverrides(req.Header)
 	return req, nil
+}
+
+// openAIImagesTargetURL 返回图片创建端点的完整 URL；自定义 base_url 先过 allowlist 校验。
+func (s *OpenAIGatewayService) openAIImagesTargetURL(account *Account, endpoint string) (string, error) {
+	baseURL := account.GetOpenAIBaseURL()
+	if baseURL == "" {
+		if endpoint == openAIImagesEditsEndpoint {
+			return openAIImagesEditsURL, nil
+		}
+		return openAIImagesGenerationsURL, nil
+	}
+	validatedURL, err := s.validateUpstreamBaseURL(baseURL)
+	if err != nil {
+		return "", err
+	}
+	return buildOpenAIImagesURL(validatedURL, endpoint), nil
 }
 
 func buildOpenAIImagesURL(base string, endpoint string) string {
