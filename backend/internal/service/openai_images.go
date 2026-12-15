@@ -516,7 +516,8 @@ func isOpenAIImageGenerationModel(model string) bool {
 // IsGPTImageGenerationModel identifies the GPT native image-generation model family.
 func IsGPTImageGenerationModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(model, "gpt-image-")
+	// gpt-image-mj 是 aicost 的 Midjourney 模型，不是 GPT 原生图片模型。
+	return strings.HasPrefix(model, "gpt-image-") && model != "gpt-image-mj"
 }
 
 func isGrokImageGenerationModel(model string) bool {
@@ -528,7 +529,8 @@ func isGrokImageGenerationModel(model string) bool {
 
 func isMidjourneyImageGenerationModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	return model == "midjourney" || strings.HasPrefix(model, "midjourney-")
+	return model == "midjourney" || model == "gpt-image-mj" ||
+		strings.HasPrefix(model, "midjourney-") || strings.HasPrefix(model, "mj2-")
 }
 
 // isOpenAICompatibleThirdPartyImageModel identifies third-party image families
