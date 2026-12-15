@@ -612,6 +612,10 @@ func NormalizeVideoResolutionTier(value string) string {
 	case "3840x2160", "2160x3840", "2160p", "4k":
 		return "4k"
 	default:
+		// 按次档位按原样保存（hd/sd 等），视频结算仍按分辨率别名命中。
+		if normalized, ok := LookupVideoBillingResolution(value); ok {
+			return normalized
+		}
 		return value
 	}
 }

@@ -109,3 +109,22 @@ func TestVideoPricingAPIRequestRejectsNormalizedBlankAndDuplicateTierLabels(t *t
 		})
 	}
 }
+
+func TestPerRequestPricingKeepsMidjourneyTierLabels(t *testing.T) {
+	req := channelModelPricingRequest{
+		Models:          []string{"Midjourney-v8.1"},
+		BillingMode:     "per_request",
+		PerRequestPrice: float64Ptr(0.39),
+		Intervals: []pricingIntervalRequest{
+			{TierLabel: " sd ", PerRequestPrice: float64Ptr(0.29)},
+			{TierLabel: "hd", PerRequestPrice: float64Ptr(0.39)},
+			{TierLabel: "Fast", PerRequestPrice: float64Ptr(0.49)},
+		},
+	}
+
+	pricing := pricingRequestToService([]channelModelPricingRequest{req}, pricingScopePrimary)[0]
+	require.Equal(t, "sd", pricing.Intervals[0].TierLabel)
+	require.Equal(t, "hd", pricing.Intervals[1].TierLabel)
+	require.Equal(t, "Fast", pricing.Intervals[2].TierLabel)
+	require.NoError(t, service.ValidateIntervals(pricing.Intervals, pricing.BillingMode))
+}

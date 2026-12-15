@@ -777,3 +777,10 @@ func TestHasReferenceVideosRecognizesAdapterFields(t *testing.T) {
 	require.Equal(t, 0.6, quote.UnitPriceUSD)
 	require.InDelta(t, 3.0, quote.GrossCostUSD, 1e-9)
 }
+
+func TestNormalizeVideoResolutionTierAcceptsBillingAliases(t *testing.T) {
+	require.Equal(t, "720p", NormalizeVideoResolutionTier("HD"))
+	require.Equal(t, "480p", NormalizeVideoResolutionTier(" sd "))
+	require.Equal(t, "1080p", NormalizeVideoResolutionTier("fhd"))
+	require.Equal(t, "cinema", NormalizeVideoResolutionTier("Cinema"))
+}
