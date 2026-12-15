@@ -154,12 +154,97 @@ func TestForwardMidjourneyCangyuanAsyncFailedIsNotFailover(t *testing.T) {
 	require.NoError(t, err)
 	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k", "base_url": "https://ai.cangyuansuanli.cn"}}
 
-	_, err = svc.ForwardImages(c.Request.Context(), c, account, parsed.Body, parsed, "")
+	result, err := svc.ForwardImages(c.Request.Context(), c, account, parsed.Body, parsed, "")
+	require.Nil(t, result) // 上游明确失败会退款，本站不计费
 	var upstreamErr *OpenAIImagesUpstreamError
 	require.ErrorAs(t, err, &upstreamErr)
 	require.Contains(t, upstreamErr.Message, "banned prompt")
+	require.Equal(t, "midjourney_task_failed", upstreamErr.Code)
 	var failover *UpstreamFailoverError
 	require.False(t, errors.As(err, &failover))
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+}
+
+// runMidjourneyAsync 用给定的上游响应序列跑一次苍元 MJ 生成请求。
+func runMidjourneyAsync(t *testing.T, timeout time.Duration, responses ...*http.Response) (*OpenAIForwardResult, error, *gin.Context, *httptest.ResponseRecorder, *httpUpstreamSequenceRecorder) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	oldInterval, oldTimeout := midjourneyAsyncPollInterval, midjourneyAsyncPollTimeout
+	t.Cleanup(func() { midjourneyAsyncPollInterval, midjourneyAsyncPollTimeout = oldInterval, oldTimeout })
+	midjourneyAsyncPollInterval, midjourneyAsyncPollTimeout = time.Millisecond, timeout
+	upstream := &httpUpstreamSequenceRecorder{responses: responses}
+	body := []byte(`{"model":"midjourney","prompt":"cat"}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, openAIImagesGenerationsEndpoint, bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k", "base_url": "https://ai.cangyuansuanli.cn", "user_agent": "mj-test-ua"}}
+	result, err := svc.ForwardImages(c.Request.Context(), c, account, body, parsed, "")
+	return result, err, c, rec, upstream
+}
+
+// requireMidjourneyUnresolved 检查"结局未知"的统一口径：不计费、不进健康熔断、留对账记录。
+func requireMidjourneyUnresolved(t *testing.T, result *OpenAIForwardResult, err error, c *gin.Context, taskID string) {
+	t.Helper()
+	require.Nil(t, result)
+	var unresolved *midjourneyTaskUnresolvedError
+	require.ErrorAs(t, err, &unresolved)
+	require.Equal(t, taskID, unresolved.TaskID)
+	var imageErr *OpenAIImagesUpstreamError
+	require.False(t, errors.As(err, &imageErr), "must not reach the API-key health breaker")
+	v, ok := c.Get(OpsUpstreamErrorsKey)
+	require.True(t, ok)
+	events := v.([]*OpsUpstreamErrorEvent)
+	require.NotEmpty(t, events)
+	last := events[len(events)-1]
+	require.Equal(t, "midjourney_task_unresolved", last.Kind)
+	require.Contains(t, last.Message, taskID)
+}
+
+func mjResp(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestForwardMidjourneyAsyncSafetyCapIsUnresolved(t *testing.T) {
+	// 序列最后一个响应会被重复返回，每次都要新 Body
+	upstream := []*http.Response{mjResp(200, `{"id":"task_t","status":"queued"}`)}
+	for i := 0; i < 200; i++ {
+		upstream = append(upstream, mjResp(200, `{"id":"task_t","status":"in_progress"}`))
+	}
+	result, err, c, rec, _ := runMidjourneyAsync(t, 30*time.Millisecond, upstream...)
+	requireMidjourneyUnresolved(t, result, err, c, "task_t")
+	require.Equal(t, http.StatusGatewayTimeout, rec.Code)
+}
+
+func TestForwardMidjourneyAsyncPoll429IsTransient(t *testing.T) {
+	result, err, _, _, upstream := runMidjourneyAsync(t, time.Second,
+		mjResp(200, `{"id":"task_r","status":"queued"}`),
+		mjResp(http.StatusTooManyRequests, `{"error":{"message":"slow down"}}`),
+		mjResp(200, `{"id":"task_r","status":"completed","data":[{"url":"https://r/1.png"}]}`),
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ImageCount)
+	require.Equal(t, 1, result.DeliveredImageCount)
+	require.Equal(t, "mj-test-ua", upstream.reqs[1].Header.Get("User-Agent"))
+}
+
+func TestForwardMidjourneyAsyncPoll401IsUnresolved(t *testing.T) {
+	result, err, c, rec, _ := runMidjourneyAsync(t, time.Second,
+		mjResp(200, `{"id":"task_u","status":"queued"}`),
+		mjResp(http.StatusUnauthorized, `{"error":{"message":"bad token"}}`),
+	)
+	requireMidjourneyUnresolved(t, result, err, c, "task_u")
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+}
+
+func TestForwardMidjourneyAsyncReceiptWithoutTaskIDIsNotBilled(t *testing.T) {
+	result, err, _, rec, _ := runMidjourneyAsync(t, time.Second, mjResp(200, `{"status":"queued"}`))
+	require.Error(t, err)
+	require.Nil(t, result)
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 }
 

@@ -10,12 +10,15 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"go.uber.org/zap"
 )
 
 // midjourneySpeedFlags 与苍元 billing_expr 一致：prompt 末尾的速度参数也决定计价档位。
@@ -93,7 +96,7 @@ const ImageTaskModeCredential = "image_task_mode"
 
 var (
 	midjourneyAsyncPollInterval = 5 * time.Second
-	midjourneyAsyncPollTimeout  = 30 * time.Minute
+	midjourneyAsyncPollTimeout  = 2 * time.Hour // 只防卡死任务永久占住请求，不是计费判定
 )
 
 // midjourneyAsyncPollEnabled：苍元 MJ（尤其 mj2-*）要求 async:true + 按创建路径轮询；同步模式排队超时会 504，换号重提会重复扣费。
@@ -180,7 +183,20 @@ func midjourneyTaskState(body []byte) (done bool, failed bool, message string) {
 	return false, false, ""
 }
 
+// midjourneyTaskUnresolvedError：任务已在上游创建但没拿到终态，不计费、留待人工对账。
+// 刻意不 Unwrap 成 OpenAIImagesUpstreamError：否则 ≥500 会进 API key 健康熔断，把健康账号冷却掉。
+type midjourneyTaskUnresolvedError struct {
+	TaskID string
+	Reason string
+}
+
+func (e *midjourneyTaskUnresolvedError) Error() string {
+	return "midjourney task unresolved: task_id=" + e.TaskID + ": " + e.Reason
+}
+
 // awaitMidjourneyAsyncTask 把苍元异步回执转换成最终的同步响应；任务创建后的失败一律不 failover，避免重复提交。
+// 计费只看上游终态（与视频任务结算一致）：completed 走正常计费，failed/cancelled 返回 422 不计费，
+// 其余（超出安全上限、非瞬时 4xx 等）返回 midjourneyTaskUnresolvedError 并记录待对账。
 func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *gin.Context, account *Account, token, proxyURL, endpoint string, resp *http.Response) (*http.Response, error) {
 	receipt, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	_ = resp.Body.Close()
@@ -190,7 +206,7 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 	if done, failed, msg := midjourneyTaskState(receipt); done {
 		return rebuildMidjourneyResponse(resp, receipt), nil
 	} else if failed {
-		return nil, s.midjourneyTaskError(c, http.StatusBadGateway, sanitizeUpstreamErrorMessage(msg))
+		return nil, s.midjourneyTaskFailed(c, msg)
 	}
 	taskID := strings.TrimSpace(gjson.GetBytes(receipt, "id").String())
 	if taskID == "" {
@@ -199,57 +215,107 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 	if taskID == "" {
 		return nil, s.midjourneyTaskError(c, http.StatusBadGateway, "upstream async receipt has no task id")
 	}
+	lastStatus := strings.TrimSpace(gjson.GetBytes(receipt, "status").String())
+	pollURL := ""
+	unresolved := func(clientStatus int, reason string) error {
+		logger.L().Warn("openai.images.midjourney_task_unresolved",
+			zap.Int64("account_id", account.ID),
+			zap.String("upstream_task_id", taskID),
+			zap.String("endpoint", endpoint),
+			zap.String("last_status", lastStatus),
+			zap.String("reason", reason),
+		)
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+			ProxyID:     opsUpstreamProxyID(account),
+			ProxyName:   opsUpstreamProxyName(account),
+			Platform:    account.Platform,
+			AccountID:   account.ID,
+			AccountName: account.Name,
+			UpstreamURL: safeUpstreamURL(pollURL),
+			Kind:        "midjourney_task_unresolved",
+			Message:     "midjourney task " + taskID + " unresolved (last status " + lastStatus + "): " + reason,
+		})
+		// 返回值不是 OpenAIImagesUpstreamError，handler 会走通用兜底分支；标记已写出，避免再追加 502。
+		if writeOpenAIImagesUpstreamErrorResponse(c, &OpenAIImagesUpstreamError{StatusCode: clientStatus, ErrorType: "upstream_error", Message: "midjourney task unresolved: " + taskID}) {
+			MarkResponseCommitted(c)
+		}
+		return &midjourneyTaskUnresolvedError{TaskID: taskID, Reason: reason}
+	}
 	createURL, err := s.openAIImagesTargetURL(account, endpoint)
 	if err != nil {
-		return nil, err
+		return nil, unresolved(http.StatusBadGateway, "invalid poll url")
 	}
-	pollURL := createURL + "/" + url.PathEscape(taskID)
-	deadline := time.Now().Add(midjourneyAsyncPollTimeout)
-	for time.Now().Before(deadline) {
+	pollURL = createURL + "/" + url.PathEscape(taskID)
+	// upstreamCtx 是 WithoutCancel 的，安全上限必须自己设，否则卡住的任务会一直占着请求。
+	pollCtx, cancel := context.WithDeadline(ctx, time.Now().Add(midjourneyAsyncPollTimeout))
+	defer cancel()
+	for {
+		timer := time.NewTimer(midjourneyAsyncPollInterval)
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(midjourneyAsyncPollInterval):
+		case <-pollCtx.Done():
+			timer.Stop()
+			if ctx.Err() == nil {
+				return nil, unresolved(http.StatusGatewayTimeout, "poll safety cap reached")
+			}
+			return nil, unresolved(http.StatusBadGateway, "polling aborted: "+ctx.Err().Error())
+		case <-timer.C:
 		}
-		req, err := http.NewRequestWithContext(WithHTTPUpstreamProfile(ctx, HTTPUpstreamProfileOpenAI), http.MethodGet, pollURL, nil)
+		req, err := http.NewRequestWithContext(WithHTTPUpstreamProfile(pollCtx, HTTPUpstreamProfileOpenAI), http.MethodGet, pollURL, nil)
 		if err != nil {
-			return nil, err
+			return nil, unresolved(http.StatusBadGateway, "build poll request: "+err.Error())
 		}
-		headers, err := s.buildOpenAIAuthenticationHeaders(ctx, account, token)
+		headers, err := s.buildOpenAIAuthenticationHeaders(pollCtx, account, token)
 		if err != nil {
-			return nil, err
+			return nil, unresolved(http.StatusBadGateway, "build poll auth headers: "+err.Error())
 		}
 		for k, vs := range headers {
 			for _, v := range vs {
 				req.Header.Add(k, v)
 			}
 		}
+		if customUA := account.GetOpenAIUserAgent(); customUA != "" {
+			req.Header.Set("User-Agent", customUA)
+		}
 		account.ApplyHeaderOverrides(req.Header)
 		pollResp, err := s.doOpenAIUpstream(req, proxyURL, account)
 		if err != nil {
 			continue // 网络抖动：任务仍在上游，继续查
 		}
-		body, readErr := ReadUpstreamResponseBody(pollResp.Body, s.cfg, c, openAITooLargeError)
+		body, readErr := ReadUpstreamResponseBody(pollResp.Body, s.cfg, c, nil)
 		_ = pollResp.Body.Close()
-		if readErr != nil || pollResp.StatusCode >= 500 {
+		if readErr != nil {
 			continue
 		}
-		if pollResp.StatusCode >= 400 {
-			return nil, s.midjourneyTaskError(c, http.StatusBadGateway, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)))
+		switch code := pollResp.StatusCode; {
+		case code >= 500, code == http.StatusNotFound, code == http.StatusRequestTimeout, code == http.StatusTooManyRequests:
+			lastStatus = "http " + strconv.Itoa(code)
+			continue // 404 可能是任务尚未可见
+		case code >= 400:
+			lastStatus = "http " + strconv.Itoa(code)
+			return nil, unresolved(http.StatusBadGateway, "poll returned http "+strconv.Itoa(code)+": "+sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)))
+		}
+		if status := strings.TrimSpace(gjson.GetBytes(body, "status").String()); status != "" {
+			lastStatus = status
 		}
 		if done, failed, msg := midjourneyTaskState(body); done {
 			return rebuildMidjourneyResponse(pollResp, body), nil
 		} else if failed {
-			return nil, s.midjourneyTaskError(c, http.StatusBadGateway, sanitizeUpstreamErrorMessage(msg))
+			return nil, s.midjourneyTaskFailed(c, msg)
 		}
 	}
-	return nil, s.midjourneyTaskError(c, http.StatusGatewayTimeout, "midjourney task timed out: "+taskID)
 }
 
 func rebuildMidjourneyResponse(resp *http.Response, body []byte) *http.Response {
 	header := resp.Header.Clone()
 	header.Del("Content-Length")
 	return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(body))}
+}
+
+// midjourneyTaskFailed：上游明确判任务失败多为内容拒绝，用 4xx 免得触发账号健康熔断。
+func (s *OpenAIGatewayService) midjourneyTaskFailed(c *gin.Context, message string) error {
+	err := &OpenAIImagesUpstreamError{StatusCode: http.StatusUnprocessableEntity, ErrorType: "invalid_request_error", Code: "midjourney_task_failed", Message: sanitizeUpstreamErrorMessage(message)}
+	writeOpenAIImagesUpstreamErrorResponse(c, err)
+	return err
 }
 
 func (s *OpenAIGatewayService) midjourneyTaskError(c *gin.Context, status int, message string) error {
