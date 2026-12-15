@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
@@ -318,7 +319,7 @@ func (p *openAICompatibleVideoProvider) Fetch(ctx context.Context, account *Acco
 		ProviderTaskID: parsed.providerTaskID,
 		Status:         parsed.status,
 		ProviderStatus: parsed.providerStatus,
-		ErrorMessage:   parsed.errorMessage,
+		ErrorMessage:   redactOpenAIVideoToken(parsed.errorMessage, token),
 		RawBody:        rawBody,
 		Metadata:       parsed.metadata,
 	}, nil
@@ -397,9 +398,25 @@ func parseOpenAIVideoResponse(rawBody []byte, requestID string) (*parsedOpenAIVi
 		providerTaskID: openAIVideoFirstString(response, "id", "task_id"),
 		status:         NormalizeOpenAIVideoStatus(providerStatus),
 		providerStatus: providerStatus,
-		errorMessage:   strings.TrimSpace(openAIVideoFirstString(response, "message", "error_message")),
+		errorMessage:   openAIVideoFailureMessage(response),
 		metadata:       metadata,
 	}, nil
+}
+
+func openAIVideoFailureMessage(response map[string]any) string {
+	// A successful status query can carry a generic message alongside a failed task.
+	data, _ := response["data"].(map[string]any)
+	for _, fields := range []map[string]any{response, data} {
+		detail, _ := fields["error"].(map[string]any)
+		msg := openAIVideoFirstString(detail, "message", "detail", "reason")
+		if msg == "" {
+			msg = openAIVideoFirstString(fields, "fail_reason", "failure_reason", "error_message", "error")
+		}
+		if msg != "" {
+			return sanitizeUpstreamErrorMessage(logredact.RedactText(msg, "api_key", "authorization", "token"))
+		}
+	}
+	return sanitizeUpstreamErrorMessage(logredact.RedactText(openAIVideoFirstString(response, "message", "detail"), "api_key", "authorization", "token"))
 }
 
 func (p *openAICompatibleVideoProvider) openAIVideoEndpoint(account *Account, path string) (string, error) {
