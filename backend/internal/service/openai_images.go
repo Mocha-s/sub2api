@@ -704,6 +704,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	var upstreamReq *http.Request
 	var err error
 	var token string
+	asyncPoll := false
 	if native {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
 		upstreamReq, err = s.buildNativeImageRequest(upstreamCtx, account, upstreamModel, parsed)
@@ -712,6 +713,19 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		forwardBody, forwardType, rewriteErr := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
 		if rewriteErr != nil {
 			return nil, rewriteErr
+		}
+		// 客户端的 async 一律删掉，需要时由异步桥重新加上。
+		if isMidjourneyImageGenerationModel(upstreamModel) {
+			if forwardBody, rewriteErr = stripMidjourneyClientAsync(forwardBody, forwardType); rewriteErr != nil {
+				return nil, rewriteErr
+			}
+		}
+		asyncPoll = midjourneyAsyncPollEnabled(account, upstreamModel) && !parsed.Stream
+		if asyncPoll {
+			forwardBody, forwardType, rewriteErr = setMidjourneyAsyncFlag(forwardBody, forwardType)
+			if rewriteErr != nil {
+				return nil, rewriteErr
+			}
 		}
 		var tokenErr error
 		token, _, tokenErr = s.GetAccessToken(upstreamCtx, account)
@@ -734,7 +748,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err == nil && !native && resp.StatusCode >= 400 && parsed.IsEdits() && !parsed.Multipart {
-		resp, upstreamReq, err = s.retryOpenAIImagesEditsAsMultipart(upstreamCtx, c, account, body, parsed, upstreamModel, token, proxyURL, resp, upstreamReq)
+		resp, upstreamReq, err = s.retryOpenAIImagesEditsAsMultipart(upstreamCtx, c, account, body, parsed, upstreamModel, token, proxyURL, resp, upstreamReq, asyncPoll)
 	}
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
@@ -802,6 +816,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if asyncPoll {
+		finalResp, pollErr := s.awaitMidjourneyAsyncTask(upstreamCtx, c, account, token, proxyURL, parsed.Endpoint, resp)
+		if pollErr != nil {
+			return nil, pollErr
+		}
+		resp = finalResp
+	}
 
 	var usage OpenAIUsage
 	deliveredImageCount := 0
@@ -900,17 +921,9 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 	token string,
 	endpoint string,
 ) (*http.Request, error) {
-	targetURL := openAIImagesGenerationsURL
-	if endpoint == openAIImagesEditsEndpoint {
-		targetURL = openAIImagesEditsURL
-	}
-	baseURL := account.GetOpenAIBaseURL()
-	if baseURL != "" {
-		validatedURL, err := s.validateUpstreamBaseURL(baseURL)
-		if err != nil {
-			return nil, err
-		}
-		targetURL = buildOpenAIImagesURL(validatedURL, endpoint)
+	targetURL, err := s.openAIImagesTargetURL(account, endpoint)
+	if err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
@@ -945,6 +958,22 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）
 	account.ApplyHeaderOverrides(req.Header)
 	return req, nil
+}
+
+// openAIImagesTargetURL 返回图片创建端点的完整 URL；自定义 base_url 先过 allowlist 校验。
+func (s *OpenAIGatewayService) openAIImagesTargetURL(account *Account, endpoint string) (string, error) {
+	baseURL := account.GetOpenAIBaseURL()
+	if baseURL == "" {
+		if endpoint == openAIImagesEditsEndpoint {
+			return openAIImagesEditsURL, nil
+		}
+		return openAIImagesGenerationsURL, nil
+	}
+	validatedURL, err := s.validateUpstreamBaseURL(baseURL)
+	if err != nil {
+		return "", err
+	}
+	return buildOpenAIImagesURL(validatedURL, endpoint), nil
 }
 
 func buildOpenAIImagesURL(base string, endpoint string) string {

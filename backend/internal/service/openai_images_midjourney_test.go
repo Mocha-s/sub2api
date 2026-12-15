@@ -4,10 +4,20 @@ package service
 
 import (
 	"bytes"
+	"encoding/base64"
+	"errors"
+	"image"
+	"image/png"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -75,4 +85,129 @@ func TestResolveImageChannelTier(t *testing.T) {
 	require.Equal(t, "2K", resolveImageChannelTier(resolved, "2K", []string{"relax"}))
 	require.Equal(t, "2K", resolveImageChannelTier(resolved, "2K", nil))
 	require.Equal(t, "2K", resolveImageChannelTier(nil, "2K", []string{"fast"}))
+}
+
+func TestMidjourneyAsyncPollEnabled(t *testing.T) {
+	cy := &Account{Credentials: map[string]any{"base_url": "https://direct-api.cangyuansuanli.cn"}}
+	require.True(t, midjourneyAsyncPollEnabled(cy, "mj2-midjourney"))
+	require.False(t, midjourneyAsyncPollEnabled(cy, "gpt-image-2"))
+	cy.Credentials["image_task_mode"] = "sync"
+	require.False(t, midjourneyAsyncPollEnabled(cy, "midjourney"))
+	other := &Account{Credentials: map[string]any{"base_url": "https://www.aicost.me", "image_task_mode": "async_poll"}}
+	require.True(t, midjourneyAsyncPollEnabled(other, "midjourney"))
+	require.False(t, midjourneyAsyncPollEnabled(&Account{Credentials: map[string]any{"base_url": "https://www.aicost.me"}}, "midjourney"))
+}
+
+func TestForwardMidjourneyCangyuanAsyncPolls(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	defer func(i, d time.Duration) { midjourneyAsyncPollInterval, midjourneyAsyncPollTimeout = i, d }(midjourneyAsyncPollInterval, midjourneyAsyncPollTimeout)
+	midjourneyAsyncPollInterval, midjourneyAsyncPollTimeout = time.Millisecond, time.Second
+
+	jsonResp := func(body string) *http.Response {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	upstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{
+		jsonResp(`{"id":"task_1","object":"image.generation","status":"queued"}`),
+		jsonResp(`{"id":"task_1","status":"in_progress","progress":"40%"}`),
+		jsonResp(`{"id":"task_1","status":"completed","data":[{"url":"https://r/1.png"},{"url":"https://r/2.png"},{"url":"https://r/3.png"},{"url":"https://r/4.png"}]}`),
+	}}
+	body := []byte(`{"model":"midjourney","prompt":"cat","speed":"fast"}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, openAIImagesGenerationsEndpoint, bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k", "base_url": "https://ai.cangyuansuanli.cn"}}
+
+	clientBody := []byte(`{"model":"midjourney","prompt":"cat","speed":"fast","async":false}`)
+	result, err := svc.ForwardImages(c.Request.Context(), c, account, clientBody, parsed, "")
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ImageCount)
+	require.Equal(t, 4, result.DeliveredImageCount)
+	require.True(t, gjson.GetBytes(upstream.bodies[0], "async").Bool())
+	require.Equal(t, http.MethodGet, upstream.reqs[1].Method)
+	require.Equal(t, "https://ai.cangyuansuanli.cn/v1/images/generations/task_1", upstream.reqs[1].URL.String())
+	require.Equal(t, "Bearer k", upstream.reqs[1].Header.Get("Authorization"))
+	require.Equal(t, 4, len(gjson.GetBytes(rec.Body.Bytes(), "data").Array()))
+}
+
+func TestForwardMidjourneyCangyuanAsyncFailedIsNotFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	defer func(i time.Duration) { midjourneyAsyncPollInterval = i }(midjourneyAsyncPollInterval)
+	midjourneyAsyncPollInterval = time.Millisecond
+	jsonResp := func(body string) *http.Response {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	upstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{
+		jsonResp(`{"id":"task_2","status":"queued"}`),
+		jsonResp(`{"id":"task_2","status":"failed","error":{"message":"banned prompt"}}`),
+	}}
+	body := []byte(`{"model":"mj2-midjourney","prompt":"cat"}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, openAIImagesGenerationsEndpoint, bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k", "base_url": "https://ai.cangyuansuanli.cn"}}
+
+	_, err = svc.ForwardImages(c.Request.Context(), c, account, parsed.Body, parsed, "")
+	var upstreamErr *OpenAIImagesUpstreamError
+	require.ErrorAs(t, err, &upstreamErr)
+	require.Contains(t, upstreamErr.Message, "banned prompt")
+	var failover *UpstreamFailoverError
+	require.False(t, errors.As(err, &failover))
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+}
+
+// JSON edits rejected by 苍元 are retried as multipart; with the bridge on, that retry must carry async=true and be polled too.
+func TestForwardMidjourneyEditsMultipartRetryKeepsAsync(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	defer func(i time.Duration) { midjourneyAsyncPollInterval = i }(midjourneyAsyncPollInterval)
+	midjourneyAsyncPollInterval = time.Millisecond
+	var pngBuf bytes.Buffer
+	require.NoError(t, png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+	body := []byte(`{"model":"midjourney","prompt":"blend","async":false,"images":[{"image_url":"` + dataURL + `"}]}`)
+	resp := func(status int, body string) *http.Response {
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	upstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{
+		resp(http.StatusBadRequest, `{"error":{"type":"invalid_request","message":"Reference image was not delivered correctly"}}`),
+		resp(http.StatusOK, `{"id":"task_3","status":"queued"}`),
+		resp(http.StatusOK, `{"id":"task_3","status":"completed","data":[{"url":"https://r/1.png"}]}`),
+	}}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, openAIImagesEditsEndpoint, bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k", "base_url": "https://ai.cangyuansuanli.cn"}}
+
+	result, err := svc.ForwardImages(c.Request.Context(), c, account, body, parsed, "")
+	require.NoError(t, err)
+	require.Equal(t, 1, result.DeliveredImageCount)
+	require.Len(t, upstream.reqs, 3)
+	_, params, err := mime.ParseMediaType(upstream.reqs[1].Header.Get("Content-Type"))
+	require.NoError(t, err)
+	var asyncValues []string
+	reader := multipart.NewReader(bytes.NewReader(upstream.bodies[1]), params["boundary"])
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		data, _ := io.ReadAll(part)
+		if part.FormName() == "async" {
+			asyncValues = append(asyncValues, string(data))
+		}
+	}
+	require.Equal(t, []string{"true"}, asyncValues)
+	require.Equal(t, "https://ai.cangyuansuanli.cn/v1/images/edits/task_3", upstream.reqs[2].URL.String())
 }
