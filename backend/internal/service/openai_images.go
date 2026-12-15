@@ -721,6 +721,12 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			}
 		}
 		asyncPoll = midjourneyAsyncPollEnabled(account, upstreamModel) && !parsed.Stream
+		if parsed.Stream && midjourneyAsyncPollEnabled(account, upstreamModel) {
+			// 同步模式排队超时会 504 并换号重提造成重复扣费，桥接账号不支持 stream。
+			streamErr := &OpenAIImagesUpstreamError{StatusCode: http.StatusBadRequest, ErrorType: "invalid_request_error", Code: "midjourney_stream_unsupported", Message: "stream is not supported for Midjourney models on this channel"}
+			writeOpenAIImagesUpstreamErrorResponse(c, streamErr)
+			return nil, streamErr
+		}
 		if asyncPoll {
 			forwardBody, forwardType, rewriteErr = setMidjourneyAsyncFlag(forwardBody, forwardType)
 			if rewriteErr != nil {
@@ -891,6 +897,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 		usage = nonStreamUsage
 		deliveredImageCount = nonStreamCount
+		// MJ 文本类结果（describe 等）没有图片但上游已扣费，不能让 handler 按未交付退款。
+		if !native && (isMidjourneyImageGenerationModel(upstreamModel) || isMidjourneyImageGenerationModel(requestModel)) && deliveredImageCount < parsed.N {
+			deliveredImageCount = parsed.N
+		}
 		return &OpenAIForwardResult{
 			RequestID:                  resp.Header.Get("x-request-id"),
 			UpstreamHeaders:            resp.Header,

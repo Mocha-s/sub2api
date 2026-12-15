@@ -4,6 +4,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -193,7 +194,11 @@ func requireMidjourneyUnresolved(t *testing.T, result *OpenAIForwardResult, err 
 	require.Nil(t, result)
 	var unresolved *midjourneyTaskUnresolvedError
 	require.ErrorAs(t, err, &unresolved)
-	require.Equal(t, taskID, unresolved.TaskID)
+	if taskID == "unknown" {
+		require.Empty(t, unresolved.TaskID)
+	} else {
+		require.Equal(t, taskID, unresolved.TaskID)
+	}
 	var imageErr *OpenAIImagesUpstreamError
 	require.False(t, errors.As(err, &imageErr), "must not reach the API-key health breaker")
 	v, ok := c.Get(OpsUpstreamErrorsKey)
@@ -218,6 +223,7 @@ func TestForwardMidjourneyAsyncSafetyCapIsUnresolved(t *testing.T) {
 	result, err, c, rec, _ := runMidjourneyAsync(t, 30*time.Millisecond, upstream...)
 	requireMidjourneyUnresolved(t, result, err, c, "task_t")
 	require.Equal(t, http.StatusGatewayTimeout, rec.Code)
+	require.NotContains(t, rec.Body.String(), "task_t") // 任务号不对客户端暴露
 }
 
 func TestForwardMidjourneyAsyncPoll429IsTransient(t *testing.T) {
@@ -242,10 +248,62 @@ func TestForwardMidjourneyAsyncPoll401IsUnresolved(t *testing.T) {
 }
 
 func TestForwardMidjourneyAsyncReceiptWithoutTaskIDIsNotBilled(t *testing.T) {
-	result, err, _, rec, _ := runMidjourneyAsync(t, time.Second, mjResp(200, `{"status":"queued"}`))
-	require.Error(t, err)
-	require.Nil(t, result)
+	result, err, c, rec, _ := runMidjourneyAsync(t, time.Second, mjResp(200, `{"status":"queued"}`))
+	requireMidjourneyUnresolved(t, result, err, c, "unknown")
 	require.Equal(t, http.StatusBadGateway, rec.Code)
+}
+
+func TestForwardMidjourneyTextOnlyResultCountsAsDelivered(t *testing.T) {
+	result, err, _, _, _ := runMidjourneyAsync(t, time.Second,
+		mjResp(200, `{"id":"task_d","status":"queued"}`),
+		mjResp(200, `{"id":"task_d","status":"completed","data":[{"url":"","revised_prompt":"a cat"}]}`),
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ImageCount)
+	require.GreaterOrEqual(t, result.DeliveredImageCount, 1)
+}
+
+func TestForwardMidjourneyStreamOnBridgedAccountIsRejected(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := &httpUpstreamSequenceRecorder{}
+	body := []byte(`{"model":"midjourney","prompt":"cat","stream":true}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, openAIImagesGenerationsEndpoint, bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "k", "base_url": "https://ai.cangyuansuanli.cn"}}
+	result, err := svc.ForwardImages(c.Request.Context(), c, account, body, parsed, "")
+	require.Nil(t, result)
+	var upstreamErr *OpenAIImagesUpstreamError
+	require.ErrorAs(t, err, &upstreamErr)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "midjourney_stream_unsupported", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+	require.Empty(t, upstream.reqs)
+}
+
+func TestCalculateOpenAIImageCostUsesMidjourneyTier(t *testing.T) {
+	groupID := int64(77)
+	model := "midjourney"
+	resolver := newOpenAIImageChannelPricingResolverForTest(t, groupID, model, 0.10)
+	cache := resolver.channelService.cache.Load().(*channelCache)
+	pricing := cache.pricingByGroupModel[channelModelKey{groupID: groupID, model: model}]
+	pricing.BillingMode = BillingModePerRequest
+	fast, hd := 0.30, 0.50
+	pricing.Intervals = []PricingInterval{{TierLabel: "fast", PerRequestPrice: &fast}, {TierLabel: "hd", PerRequestPrice: &hd}}
+	apiKey := &APIKey{GroupID: &groupID, Group: &Group{ID: groupID}}
+	svc := &OpenAIGatewayService{billingService: resolver.billingService, resolver: resolver}
+	cost := func(candidates []string) float64 {
+		c := svc.calculateOpenAIImageCost(context.Background(), model, apiKey,
+			&OpenAIForwardResult{ImageCount: 1, ImageSize: "2K", ImageBillingTierCandidates: candidates}, 1)
+		require.NotNil(t, c)
+		return c.TotalCost
+	}
+	require.InDelta(t, 0.30, cost([]string{"fast"}), 1e-12)
+	require.InDelta(t, 0.50, cost([]string{"hd"}), 1e-12)
+	require.InDelta(t, 0.10, cost(nil), 1e-12)
 }
 
 // JSON edits rejected by 苍元 are retried as multipart; with the bridge on, that retry must carry async=true and be polled too.

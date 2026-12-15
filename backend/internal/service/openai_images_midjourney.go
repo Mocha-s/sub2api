@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -212,9 +213,6 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 	if taskID == "" {
 		taskID = strings.TrimSpace(resp.Header.Get("X-Cangyuan-Task-Id"))
 	}
-	if taskID == "" {
-		return nil, s.midjourneyTaskError(c, http.StatusBadGateway, "upstream async receipt has no task id")
-	}
 	lastStatus := strings.TrimSpace(gjson.GetBytes(receipt, "status").String())
 	pollURL := ""
 	unresolved := func(clientStatus int, reason string) error {
@@ -225,6 +223,10 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 			zap.String("last_status", lastStatus),
 			zap.String("reason", reason),
 		)
+		idText := taskID
+		if idText == "" {
+			idText = "unknown"
+		}
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:     opsUpstreamProxyID(account),
 			ProxyName:   opsUpstreamProxyName(account),
@@ -233,14 +235,27 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 			AccountName: account.Name,
 			UpstreamURL: safeUpstreamURL(pollURL),
 			Kind:        "midjourney_task_unresolved",
-			Message:     "midjourney task " + taskID + " unresolved (last status " + lastStatus + "): " + reason,
+			Message:     "midjourney task " + idText + " unresolved (last status " + lastStatus + "): " + reason,
 		})
 		// 返回值不是 OpenAIImagesUpstreamError，handler 会走通用兜底分支；标记已写出，避免再追加 502。
-		if writeOpenAIImagesUpstreamErrorResponse(c, &OpenAIImagesUpstreamError{StatusCode: clientStatus, ErrorType: "upstream_error", Message: "midjourney task unresolved: " + taskID}) {
+		// 对客户端不暴露上游任务号，只写日志与 ops 事件。
+		if writeOpenAIImagesUpstreamErrorResponse(c, &OpenAIImagesUpstreamError{StatusCode: clientStatus, ErrorType: "upstream_error", Message: "midjourney task result unavailable; it will be reconciled"}) {
 			MarkResponseCommitted(c)
 		}
 		return &midjourneyTaskUnresolvedError{TaskID: taskID, Reason: reason}
 	}
+	if taskID == "" {
+		return nil, unresolved(http.StatusBadGateway, "upstream async receipt has no task id")
+	}
+	createdFields := []zap.Field{
+		zap.Int64("account_id", account.ID),
+		zap.String("upstream_task_id", taskID),
+		zap.String("endpoint", endpoint),
+	}
+	if rid, _ := ctx.Value(ctxkey.ClientRequestID).(string); strings.TrimSpace(rid) != "" {
+		createdFields = append(createdFields, zap.String("client_request_id", rid))
+	}
+	logger.L().Info("openai.images.midjourney_task_created", createdFields...)
 	createURL, err := s.openAIImagesTargetURL(account, endpoint)
 	if err != nil {
 		return nil, unresolved(http.StatusBadGateway, "invalid poll url")
@@ -254,10 +269,7 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 		select {
 		case <-pollCtx.Done():
 			timer.Stop()
-			if ctx.Err() == nil {
-				return nil, unresolved(http.StatusGatewayTimeout, "poll safety cap reached")
-			}
-			return nil, unresolved(http.StatusBadGateway, "polling aborted: "+ctx.Err().Error())
+			return nil, unresolved(http.StatusGatewayTimeout, "poll safety cap reached")
 		case <-timer.C:
 		}
 		req, err := http.NewRequestWithContext(WithHTTPUpstreamProfile(pollCtx, HTTPUpstreamProfileOpenAI), http.MethodGet, pollURL, nil)
@@ -314,12 +326,6 @@ func rebuildMidjourneyResponse(resp *http.Response, body []byte) *http.Response 
 // midjourneyTaskFailed：上游明确判任务失败多为内容拒绝，用 4xx 免得触发账号健康熔断。
 func (s *OpenAIGatewayService) midjourneyTaskFailed(c *gin.Context, message string) error {
 	err := &OpenAIImagesUpstreamError{StatusCode: http.StatusUnprocessableEntity, ErrorType: "invalid_request_error", Code: "midjourney_task_failed", Message: sanitizeUpstreamErrorMessage(message)}
-	writeOpenAIImagesUpstreamErrorResponse(c, err)
-	return err
-}
-
-func (s *OpenAIGatewayService) midjourneyTaskError(c *gin.Context, status int, message string) error {
-	err := &OpenAIImagesUpstreamError{StatusCode: status, ErrorType: "upstream_error", Message: message}
 	writeOpenAIImagesUpstreamErrorResponse(c, err)
 	return err
 }
