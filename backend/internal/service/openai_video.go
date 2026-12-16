@@ -137,6 +137,7 @@ func (s *OpenAIGatewayService) resolveVideoTaskPricingAt(ctx context.Context, in
 type OpenAIVideoUpstreamError struct {
 	StatusCode int
 	Body       string
+	RawBody    []byte
 }
 
 type OpenAIVideoProtocolError struct {
@@ -531,7 +532,7 @@ func openAIVideoProviderTaskID(task *VideoTask) (string, error) {
 func openAIVideoStatusError(resp *http.Response, token string) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, openAIVideoMaxErrorBodySize))
 	bodyText := sanitizeOpenAIVideoErrorBody(body, token)
-	return &OpenAIVideoUpstreamError{StatusCode: resp.StatusCode, Body: bodyText}
+	return &OpenAIVideoUpstreamError{StatusCode: resp.StatusCode, Body: bodyText, RawBody: append([]byte(nil), body...)}
 }
 
 func sanitizeOpenAIVideoErrorBody(body []byte, token string) string {

@@ -44,6 +44,7 @@ func (h *GatewayHandler) startGeminiImageTaskLog(c *gin.Context, model string, b
 	if raw, ok := c.Get(imageTaskLogEntryKey); ok {
 		entry := raw.(*service.ImageTaskLogEntry)
 		entry.Model = model
+		entry.RequestBody, entry.RequestBodyTruncated = service.SanitizeImageTaskLogRequestBody(body)
 		var texts []string
 		for _, content := range gjson.GetBytes(body, "contents").Array() {
 			for _, part := range content.Get("parts").Array() {
@@ -66,8 +67,10 @@ func startChatImageTaskLog(c *gin.Context, logs *service.ImageTaskLogService, mo
 	if logs == nil {
 		return func() {}
 	}
+	requestBody, requestTruncated := service.SanitizeImageTaskLogRequestBody(body)
 	return startImageTaskLogEntry(c, logs, &service.ImageTaskLogEntry{
 		Model: model, Prompt: service.ExtractContentModerationText(service.ContentModerationProtocolOpenAIChat, body),
+		RequestBody: requestBody, RequestBodyTruncated: requestTruncated,
 	})
 }
 
@@ -93,6 +96,7 @@ func startImageTaskLogEntry(c *gin.Context, logs *service.ImageTaskLogService, e
 			return
 		}
 		body, failed := writer.capture.Result(writer.sse)
+		writer.capture.ApplyDiagnostics(entry)
 		status := writer.Status()
 		if c.Request.Context().Err() != nil && len(body) == 0 {
 			status = http.StatusGatewayTimeout
@@ -127,7 +131,7 @@ func (h *OpenAIGatewayHandler) rejectedAsyncImageTaskLog(c *gin.Context) func() 
 	}
 }
 
-func (h *OpenAIGatewayHandler) imageTaskLogMetadata(c *gin.Context, model, prompt string, count int) {
+func (h *OpenAIGatewayHandler) imageTaskLogMetadata(c *gin.Context, model, prompt string, count int, requestBody ...[]byte) {
 	raw, ok := c.Get(imageTaskLogEntryKey)
 	if !ok || h.imageLogs == nil {
 		return
@@ -136,9 +140,27 @@ func (h *OpenAIGatewayHandler) imageTaskLogMetadata(c *gin.Context, model, promp
 	entry.Model = model
 	entry.Prompt = prompt
 	entry.ItemCount = max(1, count)
+	if len(requestBody) > 0 {
+		h.imageTaskLogRequest(c, requestBody[0])
+	}
 	if key, ok := middleware2.GetAPIKeyFromContext(c); ok {
 		entry.Platform = effectiveAPIKeyPlatform(c, key)
 	}
+	if entry.TaskID != "" {
+		h.imageLogs.Save(c.Request.Context(), entry)
+	}
+}
+
+func (h *OpenAIGatewayHandler) imageTaskLogRequest(c *gin.Context, body []byte) {
+	if h == nil || h.imageLogs == nil {
+		return
+	}
+	raw, ok := c.Get(imageTaskLogEntryKey)
+	if !ok {
+		return
+	}
+	entry := raw.(*service.ImageTaskLogEntry)
+	entry.RequestBody, entry.RequestBodyTruncated = service.SanitizeImageTaskLogRequestBody(body)
 	if entry.TaskID != "" {
 		h.imageLogs.Save(c.Request.Context(), entry)
 	}

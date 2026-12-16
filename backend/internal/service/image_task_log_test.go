@@ -82,6 +82,13 @@ func (r *imageLogMemoryRepo) Get(_ context.Context, id string, owner int64, inde
 	}
 	return &e, nil
 }
+func (r *imageLogMemoryRepo) AdminDiagnostics(_ context.Context, id string) (*ImageTaskLogEntry, error) {
+	if id != r.entry.TaskID {
+		return nil, ErrImageTaskNotFound
+	}
+	e := r.entry
+	return &e, nil
+}
 func TestImageTaskLogPersistsOriginalResultsAndScopesContent(t *testing.T) {
 	r := &imageLogMemoryRepo{}
 	s := NewImageTaskLogService(r, nil)
@@ -168,6 +175,49 @@ func TestImageTaskLogErrorDoesNotRetainCredentials(t *testing.T) {
 	require.Equal(t, "failed", r.entry.Status)
 	require.NotContains(t, r.entry.ErrorMessage, "verySecretToken123456")
 	require.NotContains(t, r.entry.ErrorMessage, "key=secret")
+}
+
+func TestImageTaskLogDiagnosticsRedactRequestAndUpstreamJSON(t *testing.T) {
+	r := &imageLogMemoryRepo{}
+	s := NewImageTaskLogService(r, nil)
+	defer s.Stop()
+	e := &ImageTaskLogEntry{
+		TaskID: "diagnostic-image", UserID: 7, RequestMode: "sync",
+		RequestBody:          []byte(`{"model":"mj2-midjourney","prompt":"keep the bowl","images":["https://cdn.example/bowl.webp?token=private"],"image":"data:image/png;base64,SECRET","authorization":"Bearer verySecretToken123456"}`),
+		UpstreamResponseBody: []byte(`{"error":{"code":"invalid_request_error","message":"references must contain at most 10 images"},"request_id":"rid-1","debug":"https://provider.example/result?sig=private","data":"base64secret"}`),
+		UpstreamStatusCode:   400,
+	}
+	s.Start(context.Background(), e)
+	detail, err := s.Diagnostics(context.Background(), e.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, 400, detail.UpstreamStatusCode)
+	require.Equal(t, "mj2-midjourney", detail.RequestBody["model"])
+	require.Equal(t, "https://cdn.example/bowl.webp", detail.RequestBody["images"].([]any)[0])
+	require.Equal(t, imageTaskLogRedacted, detail.RequestBody["image"])
+	require.Equal(t, imageTaskLogRedacted, detail.RequestBody["authorization"])
+	upstreamError := detail.UpstreamResponseBody["error"].(map[string]any)
+	require.Equal(t, "references must contain at most 10 images", upstreamError["message"])
+	require.Equal(t, "rid-1", detail.UpstreamResponseBody["request_id"])
+	require.Equal(t, "[upstream URL redacted]", detail.UpstreamResponseBody["debug"])
+	require.Equal(t, imageTaskLogRedacted, detail.UpstreamResponseBody["data"])
+	encoded, err := json.Marshal(detail)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "private")
+	require.NotContains(t, string(encoded), "verySecretToken")
+	require.NotContains(t, string(encoded), "base64secret")
+}
+
+func TestSanitizeImageTaskLogDiagnosticJSONBoundsOutput(t *testing.T) {
+	body := []byte(`{"prompt":"` + strings.Repeat("x", imageTaskLogDiagnosticsJSONLimit+1) + `"}`)
+	clean, truncated := sanitizeImageTaskLogDiagnosticJSON(body, false)
+	require.Nil(t, clean)
+	require.True(t, truncated)
+	clean, truncated = sanitizeImageTaskLogDiagnosticJSON([]byte(`not json`), false)
+	require.Nil(t, clean)
+	require.False(t, truncated)
+	clean, truncated = sanitizeImageTaskLogDiagnosticJSON([]byte(`upstream temporarily unavailable`), true)
+	require.JSONEq(t, `{"message":"upstream temporarily unavailable"}`, string(clean))
+	require.False(t, truncated)
 }
 
 func TestImageTaskLogCaptureOverflowDoesNotTurnSuccessfulStreamIntoFailure(t *testing.T) {

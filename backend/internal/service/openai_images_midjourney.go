@@ -207,6 +207,7 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 	if done, failed, msg := midjourneyTaskState(receipt); done {
 		return rebuildMidjourneyResponse(resp, receipt), nil
 	} else if failed {
+		RecordImageTaskLogUpstreamResponse(c, resp.StatusCode, receipt)
 		return nil, s.midjourneyTaskFailed(c, msg)
 	}
 	taskID := strings.TrimSpace(gjson.GetBytes(receipt, "id").String())
@@ -310,6 +311,7 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 			continue // 404 可能是任务尚未可见
 		case code >= 400:
 			lastStatus = "http " + strconv.Itoa(code)
+			RecordImageTaskLogUpstreamResponse(c, code, body)
 			return nil, unresolved(http.StatusBadGateway, "poll returned http "+strconv.Itoa(code)+": "+sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)))
 		}
 		if status := strings.TrimSpace(gjson.GetBytes(body, "status").String()); status != "" {
@@ -318,6 +320,7 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 		if done, failed, msg := midjourneyTaskState(body); done {
 			return rebuildMidjourneyResponse(pollResp, body), nil
 		} else if failed {
+			RecordImageTaskLogUpstreamResponse(c, pollResp.StatusCode, body)
 			return nil, s.midjourneyTaskFailed(c, msg)
 		}
 	}

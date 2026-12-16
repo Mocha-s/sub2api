@@ -32,6 +32,9 @@ func (r *imageLogQueueRepo) Save(_ context.Context, e *ImageTaskLogEntry) error 
 func (*imageLogQueueRepo) Get(context.Context, string, int64, int) (*ImageTaskLogEntry, error) {
 	return nil, ErrImageTaskNotFound
 }
+func (*imageLogQueueRepo) AdminDiagnostics(context.Context, string) (*ImageTaskLogEntry, error) {
+	return nil, ErrImageTaskNotFound
+}
 
 type imageLogQueueUpstream struct {
 	HTTPUpstream

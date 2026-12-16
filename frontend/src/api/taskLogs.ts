@@ -47,6 +47,18 @@ export interface VideoTaskDiagnostics {
   error_message: string
   request_body: Record<string, unknown> | null
   request_body_truncated: boolean
+  upstream_response_body: Record<string, unknown> | null
+  upstream_response_body_truncated: boolean
+  upstream_status_code?: number
+}
+
+export interface ImageTaskDiagnostics {
+  task_id: string
+  request_body: Record<string, unknown> | null
+  request_body_truncated: boolean
+  upstream_status_code?: number
+  upstream_response_body: Record<string, unknown> | null
+  upstream_response_body_truncated: boolean
 }
 
 export interface TaskLogQuery {
@@ -71,6 +83,14 @@ export async function listTaskLogs(admin: boolean, params: TaskLogQuery, signal?
 export async function fetchVideoTaskDiagnostics(taskId: string, signal?: AbortSignal): Promise<VideoTaskDiagnostics> {
   const { data } = await apiClient.get<VideoTaskDiagnostics>(
     `/admin/task-logs/video/${encodeURIComponent(taskId)}/diagnostics`,
+    { signal }
+  )
+  return data
+}
+
+export async function fetchImageTaskDiagnostics(taskId: string, signal?: AbortSignal): Promise<ImageTaskDiagnostics> {
+  const { data } = await apiClient.get<ImageTaskDiagnostics>(
+    `/admin/task-logs/image/${encodeURIComponent(taskId)}/diagnostics`,
     { signal }
   )
   return data

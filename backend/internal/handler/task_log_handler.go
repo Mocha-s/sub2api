@@ -145,6 +145,16 @@ func (h *TaskLogHandler) AdminVideoDiagnostics(c *gin.Context) {
 	response.Success(c, detail)
 }
 
+func (h *TaskLogHandler) AdminImageDiagnostics(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	detail, err := h.images.Diagnostics(c.Request.Context(), strings.TrimSpace(c.Param("task_id")))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, detail)
+}
+
 func (h *TaskLogHandler) AdminVideoContent(c *gin.Context) {
 	taskID := strings.TrimSpace(c.Param("task_id"))
 	var stream *service.VideoContentStream

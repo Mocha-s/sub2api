@@ -67,6 +67,7 @@ func taskLogRequest(h *TaskLogHandler, userID int64, target string, headers map[
 	r.GET("/admin/task-logs", h.AdminList)
 	r.GET("/task-logs/video/:task_id/content", h.VideoContent)
 	r.GET("/admin/task-logs/video/:task_id/content", h.AdminVideoContent)
+	r.GET("/admin/task-logs/image/:task_id/diagnostics", h.AdminImageDiagnostics)
 	r.GET("/task-logs/image/:task_id/content", h.ImageContent)
 	r.GET("/admin/task-logs/image/:task_id/content", h.AdminImageContent)
 	r.GET("/task-logs/batch-image/:batch_id/download", h.BatchImageDownload)
@@ -180,4 +181,21 @@ func TestTaskLogImageContentOwnerIndexAndBinary(t *testing.T) {
 	require.Equal(t, 400, w.Code)
 	w = taskLogRequest(h, 7, "/task-logs/image/image1/content?index=1", nil)
 	require.Equal(t, 404, w.Code)
+}
+
+func TestTaskLogAdminImageDiagnosticsReturnsSanitizedJSON(t *testing.T) {
+	repo := &handlerImageLogRepo{rows: map[string]service.ImageTaskLogEntry{
+		"img_1": {TaskID: "img_1", RequestBody: []byte(`{"model":"mj2-midjourney","prompt":"keep bowl"}`),
+			UpstreamResponseBody: []byte(`{"error":{"code":"invalid_request_error","message":"references must contain at most 10 images"}}`), UpstreamStatusCode: 400},
+	}}
+	h := &TaskLogHandler{images: service.NewImageTaskLogService(repo, nil)}
+	w := taskLogRequest(h, 1, "/admin/task-logs/image/img_1/diagnostics", nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	detail := body["data"].(map[string]any)
+	require.Equal(t, "mj2-midjourney", detail["request_body"].(map[string]any)["model"])
+	require.Equal(t, float64(400), detail["upstream_status_code"])
+	require.Equal(t, "references must contain at most 10 images", detail["upstream_response_body"].(map[string]any)["error"].(map[string]any)["message"])
 }

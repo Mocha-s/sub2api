@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 
@@ -17,12 +18,14 @@ const (
 
 // VideoTaskDiagnostics is only returned by the admin task detail route.
 type VideoTaskDiagnostics struct {
-	TaskID               string         `json:"task_id"`
-	Status               string         `json:"status"`
-	ProviderStatus       string         `json:"provider_status"`
-	ErrorMessage         string         `json:"error_message"`
-	RequestBody          map[string]any `json:"request_body"`
-	RequestBodyTruncated bool           `json:"request_body_truncated"`
+	TaskID                        string         `json:"task_id"`
+	Status                        string         `json:"status"`
+	ProviderStatus                string         `json:"provider_status"`
+	ErrorMessage                  string         `json:"error_message"`
+	RequestBody                   map[string]any `json:"request_body"`
+	RequestBodyTruncated          bool           `json:"request_body_truncated"`
+	UpstreamResponseBody          map[string]any `json:"upstream_response_body"`
+	UpstreamResponseBodyTruncated bool           `json:"upstream_response_body_truncated"`
 }
 
 // SanitizeVideoTaskPublicResponse removes provider-owned links from JSON sent to API clients.
@@ -79,6 +82,7 @@ func NewVideoTaskDiagnostics(task *VideoTask) *VideoTaskDiagnostics {
 		}
 	}
 	detail.RequestBody, detail.RequestBodyTruncated = videoDiagnosticsRequest(task.RequestBody)
+	detail.UpstreamResponseBody, detail.UpstreamResponseBodyTruncated = videoDiagnosticsResponse(task.ResponseBody)
 	return detail
 }
 
@@ -110,6 +114,54 @@ func videoDiagnosticsRequest(raw []byte) (map[string]any, bool) {
 		return nil, true
 	}
 	return body, false
+}
+
+func videoDiagnosticsResponse(raw []byte) (map[string]any, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	if len(raw) > VideoDiagnosticsReadLimit {
+		return nil, true
+	}
+	if !json.Valid(raw) {
+		return nil, false
+	}
+	var body map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&body) != nil || body == nil {
+		return nil, false
+	}
+	var safe any = body
+	sanitizeVideoPublicResponseValue(&safe)
+	body = sanitizeMediaDiagnosticResponseValue(safe).(map[string]any)
+	encoded, err := json.Marshal(body)
+	if err != nil || len(encoded) > videoDiagnosticsRequestLimit {
+		return nil, true
+	}
+	return body, false
+}
+
+// sanitizeVideoUpstreamDiagnosticBody is for newly persisted HTTP error bodies.
+// It leaves provider control flow and client-facing errors untouched.
+func sanitizeVideoUpstreamDiagnosticBody(raw []byte) []byte {
+	body, truncated := videoDiagnosticsResponse(raw)
+	if body == nil || truncated {
+		return nil
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+func videoTaskUpstreamErrorResponse(err error) []byte {
+	var upstreamErr *OpenAIVideoUpstreamError
+	if !errors.As(err, &upstreamErr) || upstreamErr == nil {
+		return nil
+	}
+	return sanitizeVideoUpstreamDiagnosticBody(upstreamErr.RawBody)
 }
 
 var (

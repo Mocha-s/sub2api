@@ -224,6 +224,15 @@ func (r *handlerImageLogRepo) Get(_ context.Context, id string, userID int64, in
 	}
 	return &e, nil
 }
+func (r *handlerImageLogRepo) AdminDiagnostics(_ context.Context, id string) (*service.ImageTaskLogEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.rows[id]
+	if !ok {
+		return nil, service.ErrImageTaskNotFound
+	}
+	return &e, nil
+}
 func TestImageTaskLogObserverPreservesStreamAndMetadata(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := &handlerImageLogRepo{rows: map[string]service.ImageTaskLogEntry{}}

@@ -459,7 +459,10 @@ func (r *videoTaskSettlementRepository) FailSubmission(ctx context.Context, cmd 
 		if err != nil {
 			return nil, err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE video_tasks SET status=$1,provider_status=$1,error_message=$2,result_metadata=COALESCE(result_metadata,'{}'::jsonb)||$3::jsonb,completed_at=NOW(),next_poll_at=NULL,updated_at=NOW() WHERE id=$4`, string(service.VideoTaskStatusFailed), strings.TrimSpace(cmd.ErrorMessage), metadata, task.id)
+		res, err := tx.ExecContext(ctx, `UPDATE video_tasks SET status=$1,provider_status=$1,error_message=$2,result_metadata=COALESCE(result_metadata,'{}'::jsonb)||$3::jsonb,
+			upstream_response_body=CASE WHEN octet_length($4::bytea)>0 THEN $4::bytea ELSE upstream_response_body END,
+			completed_at=NOW(),next_poll_at=NULL,updated_at=NOW() WHERE id=$5`,
+			string(service.VideoTaskStatusFailed), strings.TrimSpace(cmd.ErrorMessage), metadata, cmd.UpstreamResponseBody, task.id)
 		if err != nil {
 			return nil, err
 		}

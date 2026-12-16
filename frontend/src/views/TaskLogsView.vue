@@ -60,8 +60,8 @@
             <button
               type="button"
               class="font-mono text-xs text-gray-700 hover:text-primary-600 dark:text-gray-300"
-              :title="t('taskLogs.copyTaskId')"
-              @click="copyToClipboard(row.task_id)"
+              :title="t(admin && row.type !== 'batch_image' ? 'taskLogs.openJsonLog' : 'taskLogs.copyTaskId')"
+              @click="openTaskJson(row)"
             >
               {{ row.task_id }}
             </button>
@@ -215,27 +215,51 @@
             <span v-if="detailRow.error_code" class="font-mono">[{{ detailRow.error_code }}] </span>{{ detailRow.error_message }}
           </div>
         </div>
-        <section v-if="admin && detailRow.type === 'video'" aria-labelledby="video-request-heading" class="space-y-2">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h4 id="video-request-heading" class="text-sm font-medium text-gray-900 dark:text-white">{{ t('taskLogs.requestBody') }}</h4>
-            <button
-              v-if="videoDiagnostics?.request_body"
-              type="button"
-              class="btn btn-secondary min-h-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
-              @click="copyToClipboard(JSON.stringify(videoDiagnostics.request_body, null, 2), t('taskLogs.requestCopied'))"
-            >{{ t('taskLogs.copyRequestBody') }}</button>
-          </div>
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.requestBodySanitized') }}</p>
-          <p v-if="videoDiagnostics?.request_body_truncated" class="text-xs text-amber-700 dark:text-amber-300">{{ t('taskLogs.requestBodyTruncated') }}</p>
-          <pre v-if="videoDiagnostics?.request_body" class="max-h-80 overflow-auto rounded-lg border border-gray-200 bg-white p-3 font-mono text-xs leading-relaxed text-gray-800 dark:border-dark-700 dark:bg-dark-900 dark:text-gray-100"><code>{{ JSON.stringify(videoDiagnostics.request_body, null, 2) }}</code></pre>
-          <p v-else-if="!videoDiagnosticsLoading && !videoDiagnosticsError" class="text-sm text-gray-500 dark:text-gray-400">{{ t('taskLogs.requestBodyUnavailable') }}</p>
-        </section>
         </template>
       </div>
       <template #footer>
         <button v-if="detailRow && hasResultLink(detailRow) && !resultUrl && !previewLoading && detailRow.type !== 'batch_image'" type="button" class="btn btn-secondary" @click="loadPreview(detailRow, imageIndex)">{{ t('taskLogs.preview') }}</button>
         <button v-if="detailRow && hasResultLink(detailRow)" type="button" class="btn btn-primary" :disabled="!!busyId || previewLoading" @click="downloadResult(detailRow, imageIndex)">{{ busyId === detailRow.task_id ? `${t('taskLogs.downloading')}${downloadProgress}` : t('taskLogs.download') }}</button>
         <button type="button" class="btn btn-ghost" @click="closeDetail">{{ t('common.close') }}</button>
+      </template>
+    </BaseDialog>
+
+    <BaseDialog :show="!!jsonLogRow" :title="t('taskLogs.jsonLogTitle')" width="wide" @close="closeTaskJson">
+      <div v-if="jsonLogRow" class="space-y-5 text-sm">
+        <div>
+          <div class="mb-1 text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.columns.taskId') }}</div>
+          <div class="font-mono text-xs">{{ jsonLogRow.task_id }}</div>
+        </div>
+        <p v-if="jsonLogLoading" role="status" class="py-5 text-center text-gray-500 dark:text-gray-400">{{ t('taskLogs.loadingJsonLog') }}</p>
+        <div v-if="jsonLogError" role="alert" class="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-300">
+          <span>{{ jsonLogError }}</span>
+          <button type="button" class="font-medium underline underline-offset-2" @click="loadTaskJson(jsonLogRow)">{{ t('common.tryAgain') }}</button>
+        </div>
+        <template v-if="taskJsonDiagnostics">
+          <section class="space-y-2" aria-labelledby="task-json-request-heading">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 id="task-json-request-heading" class="font-medium text-gray-900 dark:text-white">{{ t('taskLogs.requestBody') }}</h4>
+              <button v-if="taskJsonDiagnostics.request_body" type="button" class="btn btn-secondary min-h-9" @click="copyToClipboard(JSON.stringify(taskJsonDiagnostics.request_body, null, 2), t('taskLogs.requestCopied'))">{{ t('taskLogs.copyRequestBody') }}</button>
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.requestBodySanitized') }}</p>
+            <p v-if="taskJsonDiagnostics.request_body_truncated" class="text-xs text-amber-700 dark:text-amber-300">{{ t('taskLogs.requestBodyTruncated') }}</p>
+            <pre v-if="taskJsonDiagnostics.request_body" class="max-h-80 overflow-auto rounded-lg border border-gray-200 bg-white p-3 font-mono text-xs leading-relaxed text-gray-800 dark:border-dark-700 dark:bg-dark-900 dark:text-gray-100"><code>{{ JSON.stringify(taskJsonDiagnostics.request_body, null, 2) }}</code></pre>
+            <p v-else class="text-sm text-gray-500 dark:text-gray-400">{{ t('taskLogs.requestBodyUnavailable') }}</p>
+          </section>
+          <section class="space-y-2" aria-labelledby="task-json-upstream-heading">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 id="task-json-upstream-heading" class="font-medium text-gray-900 dark:text-white">{{ t('taskLogs.upstreamResponseBody') }}</h4>
+              <span v-if="taskJsonDiagnostics.upstream_status_code" class="text-xs text-gray-500 dark:text-gray-400">HTTP {{ taskJsonDiagnostics.upstream_status_code }}</span>
+              <button v-if="taskJsonDiagnostics.upstream_response_body" type="button" class="btn btn-secondary min-h-9" @click="copyToClipboard(JSON.stringify(taskJsonDiagnostics.upstream_response_body, null, 2), t('taskLogs.upstreamResponseCopied'))">{{ t('taskLogs.copyUpstreamResponseBody') }}</button>
+            </div>
+            <p v-if="taskJsonDiagnostics.upstream_response_body_truncated" class="text-xs text-amber-700 dark:text-amber-300">{{ t('taskLogs.upstreamResponseTruncated') }}</p>
+            <pre v-if="taskJsonDiagnostics.upstream_response_body" class="max-h-96 overflow-auto rounded-lg border border-gray-200 bg-white p-3 font-mono text-xs leading-relaxed text-gray-800 dark:border-dark-700 dark:bg-dark-900 dark:text-gray-100"><code>{{ JSON.stringify(taskJsonDiagnostics.upstream_response_body, null, 2) }}</code></pre>
+            <p v-else class="text-sm text-gray-500 dark:text-gray-400">{{ t('taskLogs.upstreamResponseUnavailable') }}</p>
+          </section>
+        </template>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn-ghost" @click="closeTaskJson">{{ t('common.close') }}</button>
       </template>
     </BaseDialog>
 
@@ -261,7 +285,7 @@ import VideoSettlementModal from '@/components/taskLogs/VideoSettlementModal.vue
 import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatDateTime } from '@/utils/format'
-import { downloadBatchImages, fetchImageContent, fetchVideoContent, fetchVideoTaskDiagnostics, listTaskLogs, type TaskLog, type TaskLogStatus, type VideoTaskDiagnostics } from '@/api/taskLogs'
+import { downloadBatchImages, fetchImageContent, fetchImageTaskDiagnostics, fetchVideoContent, fetchVideoTaskDiagnostics, listTaskLogs, type ImageTaskDiagnostics, type TaskLog, type TaskLogStatus, type VideoTaskDiagnostics } from '@/api/taskLogs'
 import { searchUsers as searchUsageUsers, type SimpleUser } from '@/api/admin/usage'
 import {
   canSettle,
@@ -337,6 +361,12 @@ function selectUser(value: SelectOption['value'], option: SelectOption | null) {
 }
 
 const detailRow = ref<TaskLog | null>(null)
+const jsonLogRow = ref<TaskLog | null>(null)
+const taskJsonDiagnostics = ref<VideoTaskDiagnostics | ImageTaskDiagnostics | null>(null)
+const jsonLogLoading = ref(false)
+const jsonLogError = ref('')
+let jsonLogRequest: AbortController | undefined
+let jsonLogSequence = 0
 const videoDiagnostics = ref<VideoTaskDiagnostics | null>(null)
 const videoDiagnosticsLoading = ref(false)
 const videoDiagnosticsError = ref('')
@@ -429,6 +459,7 @@ async function load(silent = false) {
 
 function reload() {
   closeDetail()
+  closeTaskJson()
   page.value = 1
   void load()
 }
@@ -459,6 +490,52 @@ function clearVideoDiagnostics() {
   videoDiagnosticsLoading.value = false
   videoDiagnosticsError.value = ''
 }
+function closeTaskJson() {
+  ++jsonLogSequence
+  jsonLogRequest?.abort()
+  jsonLogRequest = undefined
+  jsonLogRow.value = null
+  taskJsonDiagnostics.value = null
+  jsonLogLoading.value = false
+  jsonLogError.value = ''
+}
+function openTaskJson(row: TaskLog) {
+  if (!props.admin || row.type === 'batch_image') {
+    copyToClipboard(row.task_id)
+    return
+  }
+  closeDetail()
+  closeTaskJson()
+  jsonLogRow.value = row
+  void loadTaskJson(row)
+}
+async function loadTaskJson(row: TaskLog) {
+  if (!props.admin || row.type === 'batch_image') return
+  ++jsonLogSequence
+  jsonLogRequest?.abort()
+  const sequence = jsonLogSequence
+  const request = new AbortController()
+  jsonLogRequest = request
+  taskJsonDiagnostics.value = null
+  jsonLogError.value = ''
+  jsonLogLoading.value = true
+  try {
+    const result = row.type === 'video'
+      ? await fetchVideoTaskDiagnostics(row.task_id, request.signal)
+      : await fetchImageTaskDiagnostics(row.task_id, request.signal)
+    if (request.signal.aborted || sequence !== jsonLogSequence || jsonLogRow.value?.task_id !== row.task_id) return
+    taskJsonDiagnostics.value = result
+  } catch (error) {
+    if (!request.signal.aborted && sequence === jsonLogSequence && jsonLogRow.value?.task_id === row.task_id) {
+      jsonLogError.value = errorText(error, t('taskLogs.jsonLogLoadFailed'))
+    }
+  } finally {
+    if (jsonLogRequest === request) {
+      jsonLogRequest = undefined
+      jsonLogLoading.value = false
+    }
+  }
+}
 async function loadVideoDiagnostics(taskId: string) {
   clearVideoDiagnostics()
   if (!props.admin) return
@@ -487,6 +564,7 @@ function closeDetail() {
   clearPreview()
 }
 function openDetail(row: TaskLog, loadDiagnostics = true) {
+  closeTaskJson()
   clearVideoDiagnostics()
   clearPreview()
   previewMode.value = false
@@ -569,6 +647,7 @@ watch(() => props.admin, () => {
   filters.user_id = undefined
   downloadRequest?.abort()
   closeDetail()
+  closeTaskJson()
   settleRow.value = null
   rows.value = []
   reload()
@@ -589,6 +668,7 @@ onBeforeUnmount(() => {
   listRequest?.abort()
   downloadRequest?.abort()
   clearVideoDiagnostics()
+  closeTaskJson()
   clearPreview()
 })
 </script>

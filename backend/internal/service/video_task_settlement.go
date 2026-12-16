@@ -212,7 +212,10 @@ func (s *VideoTaskSettlementService) FailAndRelease(ctx context.Context, publicT
 	if cause != nil {
 		message = cause.Error()
 	}
-	result, err := s.repo.FailSubmission(ctx, &VideoTaskSettlementFailCommand{PublicTaskID: strings.TrimSpace(publicTaskID), ErrorMessage: message, Metadata: videoTaskMetadataFromError(cause)})
+	result, err := s.repo.FailSubmission(ctx, &VideoTaskSettlementFailCommand{
+		PublicTaskID: strings.TrimSpace(publicTaskID), ErrorMessage: message,
+		Metadata: videoTaskMetadataFromError(cause), UpstreamResponseBody: videoTaskUpstreamErrorResponse(cause),
+	})
 	if err != nil {
 		return err
 	}
@@ -568,9 +571,10 @@ type VideoTaskSettlementReleaseCommand struct {
 }
 
 type VideoTaskSettlementFailCommand struct {
-	PublicTaskID string
-	ErrorMessage string
-	Metadata     map[string]any
+	PublicTaskID         string
+	ErrorMessage         string
+	Metadata             map[string]any
+	UpstreamResponseBody []byte
 }
 
 type VideoTaskSettlementRefundCommand struct {

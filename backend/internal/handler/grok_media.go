@@ -106,6 +106,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 			return
 		}
+		h.imageTaskLogRequest(c, body)
 	}
 
 	contentType := c.GetHeader("Content-Type")
@@ -118,7 +119,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 	}
 	requestModel := requestInfo.Model
-	h.imageTaskLogMetadata(c, clientRequestedModel(c, requestModel), requestInfo.Prompt, requestInfo.N)
+	h.imageTaskLogMetadata(c, clientRequestedModel(c, requestModel), requestInfo.Prompt, requestInfo.N, body)
 	routingModel := service.NormalizeGrokMediaModelForEndpoint(endpoint, requestModel, requestInfo.HasInputImage())
 	if endpoint.IsGenerationRequest() && strings.TrimSpace(requestModel) == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")

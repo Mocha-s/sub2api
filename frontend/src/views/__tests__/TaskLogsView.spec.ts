@@ -125,7 +125,7 @@ describe('task log user filter', () => {
 })
 
 describe('video task details', () => {
-  it('loads the redacted request and upstream reason only after an admin opens the detail', async () => {
+  it('loads task status details without placing JSON logs in the detail dialog', async () => {
     get.mockResolvedValueOnce(page([task({ status: 'failed', raw_status: 'failed', has_result: false })]))
       .mockResolvedValueOnce({ data: {
         task_id: 'task_1', status: 'failed', provider_status: 'FAILED',
@@ -140,13 +140,11 @@ describe('video task details', () => {
     const dialog = wrapper!.get('[role=dialog]')
     expect(dialog.text()).toContain('视频生成超时，请稍后重试。')
     expect(dialog.text()).toContain('FAILED')
-    expect(dialog.text()).toContain('"input": "[redacted]"')
+    expect(dialog.text()).not.toContain('taskLogs.requestBody')
     expect(get).toHaveBeenCalledWith('/admin/task-logs/video/task_1/diagnostics', expect.anything())
-    await button('taskLogs.copyRequestBody').trigger('click')
-    expect(copyToClipboard).toHaveBeenCalledWith(JSON.stringify({ model: 'sora-2', input: '[redacted]' }, null, 2), 'taskLogs.requestCopied')
   })
 
-  it('shows when request JSON is missing or truncated and offers recovery when loading fails', async () => {
+  it('shows missing or truncated request JSON from the task ID popup and offers recovery', async () => {
     get.mockResolvedValueOnce(page([task({ status: 'failed', has_result: false })]))
       .mockResolvedValueOnce({ data: {
         task_id: 'task_1', status: 'failed', provider_status: 'failed', error_message: '',
@@ -154,14 +152,14 @@ describe('video task details', () => {
       } })
     render(true)
     await flushPromises()
-    await button('taskLogs.view').trigger('click')
+    await button('task_1').trigger('click')
     await flushPromises()
     expect(wrapper!.get('[role=dialog]').text()).toContain('taskLogs.requestBodyUnavailable')
     expect(wrapper!.get('[role=dialog]').text()).toContain('taskLogs.requestBodyTruncated')
 
     await button('common.close').trigger('click')
     get.mockRejectedValueOnce(new Error('Diagnostics unavailable'))
-    await button('taskLogs.view').trigger('click')
+    await button('task_1').trigger('click')
     await flushPromises()
     expect(wrapper!.get('[role=alert]').text()).toContain('Diagnostics unavailable')
     expect(wrapper!.get('[role=alert]').text()).toContain('common.tryAgain')
@@ -217,6 +215,28 @@ describe('video task details', () => {
     expect(wrapper!.get('[role=dialog]').text()).toContain('Task two failed')
     expect(wrapper!.get('[role=dialog]').text()).not.toContain('STALE TASK ONE')
     expect(wrapper!.get('[role=dialog]').text()).not.toContain('first task')
+  })
+
+  it('opens image request and upstream error JSON from the task ID', async () => {
+    get.mockResolvedValueOnce(page([task({ type: 'image', task_id: 'img_1', model: 'mj2-midjourney', has_result: false })]))
+      .mockResolvedValueOnce({ data: {
+        task_id: 'img_1', request_body: { model: 'mj2-midjourney', images: ['[REDACTED]'] }, request_body_truncated: false,
+        upstream_status_code: 400,
+        upstream_response_body: { error: { message: 'references must contain at most 10 images' } },
+        upstream_response_body_truncated: false
+      } })
+    render(true)
+    await flushPromises()
+    await button('img_1').trigger('click')
+    await flushPromises()
+    const dialog = wrapper!.get('[role=dialog]')
+    expect(dialog.text()).toContain('"model": "mj2-midjourney"')
+    expect(dialog.text()).toContain('references must contain at most 10 images')
+    expect(dialog.text()).toContain('HTTP 400')
+    expect(get).toHaveBeenCalledWith('/admin/task-logs/image/img_1/diagnostics', expect.anything())
+    await button('common.close').trigger('click')
+    await button('taskLogs.view').trigger('click')
+    expect(wrapper!.get('[role=dialog]').text()).not.toContain('taskLogs.requestBody')
   })
 })
 

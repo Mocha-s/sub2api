@@ -23,7 +23,7 @@ func TestVideoTaskDiagnosticsRedaction(t *testing.T) {
 			"comment":"api_key=omit-19","image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABomit-20",
 			"authorization_note":"Authorization: Bearer omit-21",
 			"referenceImages":["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABomit-22","https://cdn.example/a?token=omit-23"]}`),
-		ResponseBody: []byte(`{"status":"failed","fail_reason":"输入内容未通过审核，请调整提示词或参考素材。","unrelated":"omit-16"}`),
+		ResponseBody: []byte(`{"status":"failed","fail_reason":"输入内容未通过审核，请调整提示词或参考素材。","unrelated":"safe-detail"}`),
 	}
 	detail := NewVideoTaskDiagnostics(task)
 	require.Equal(t, "输入内容未通过审核，请调整提示词或参考素材。", detail.ErrorMessage)
@@ -31,10 +31,30 @@ func TestVideoTaskDiagnosticsRedaction(t *testing.T) {
 	require.Equal(t, json.Number("9007199254740993"), detail.RequestBody["seed"])
 	require.Equal(t, []any{"[REDACTED]", "https://cdn.example/a"}, detail.RequestBody["referenceImages"])
 	require.False(t, detail.RequestBodyTruncated)
+	require.Equal(t, "failed", detail.UpstreamResponseBody["status"])
+	require.Equal(t, "输入内容未通过审核，请调整提示词或参考素材。", detail.UpstreamResponseBody["fail_reason"])
+	require.False(t, detail.UpstreamResponseBodyTruncated)
 	out, err := json.Marshal(detail)
 	require.NoError(t, err)
 	require.NotContains(t, string(out), "omit-")
 	require.Equal(t, "success", task.ErrorMessage)
+}
+
+func TestVideoTaskDiagnosticsSanitizesUpstreamResponseBody(t *testing.T) {
+	task := &VideoTask{
+		Status:       VideoTaskStatusFailed,
+		ResponseBody: []byte(`{"error":{"code":"invalid_request_error","message":"references must contain at most 10 images"},"request_id":"rid-1","data":"base64secret","image_url":"https://provider.example/output.png?sig=secret"}`),
+	}
+	detail := NewVideoTaskDiagnostics(task)
+	require.Equal(t, "invalid_request_error", detail.UpstreamResponseBody["error"].(map[string]any)["code"])
+	require.Equal(t, "references must contain at most 10 images", detail.UpstreamResponseBody["error"].(map[string]any)["message"])
+	require.Equal(t, "rid-1", detail.UpstreamResponseBody["request_id"])
+	require.Equal(t, videoRedacted, detail.UpstreamResponseBody["data"])
+	require.NotContains(t, detail.UpstreamResponseBody, "image_url")
+	encoded, err := json.Marshal(detail)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "secret")
+	require.NotContains(t, string(encoded), "provider.example")
 }
 
 func TestVideoTaskDiagnosticsLimits(t *testing.T) {

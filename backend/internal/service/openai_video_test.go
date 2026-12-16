@@ -21,6 +21,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenAIVideoStatusErrorRetainsRedactedDiagnosticBody(t *testing.T) {
+	raw := `{"error":{"code":"invalid_request_error","message":"references must contain at most 10 images"},"token":"secret-token-value"}`
+	err := openAIVideoStatusError(&http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(raw))}, "secret-token-value")
+	var upstreamErr *OpenAIVideoUpstreamError
+	require.ErrorAs(t, err, &upstreamErr)
+	require.Contains(t, upstreamErr.Body, "references must contain at most 10 images")
+	require.NotContains(t, upstreamErr.Body, "secret-token-value")
+	require.JSONEq(t, raw, string(upstreamErr.RawBody))
+	diagnostic := videoTaskUpstreamErrorResponse(err)
+	require.NotContains(t, string(diagnostic), "secret-token-value")
+	require.Contains(t, string(diagnostic), `"code":"invalid_request_error"`)
+	require.Contains(t, string(diagnostic), "references must contain at most 10 images")
+}
+
 func TestOpenAICompatibleVideoProviderCreateSendsRequestAndParsesResponse(t *testing.T) {
 	body := []byte(`{"model":"video-ds-2.0-fast","prompt":"slow dolly","seconds":"15","aspect_ratio":"9:16"}`)
 	contentType := "application/json; charset=utf-8"

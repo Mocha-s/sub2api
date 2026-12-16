@@ -21,6 +21,9 @@ import (
 // Bounds apply per request, including SSE final events. Partial previews are never persisted.
 const ImageTaskLogMaxResultBytes = 64 << 20
 const imageTaskLogMaxItems = 256
+const ImageTaskLogDiagnosticsReadLimit = 4 << 20
+const imageTaskLogDiagnosticsJSONLimit = 64 << 10
+const imageTaskLogRedacted = "[REDACTED]"
 
 type ImageTaskLogResult struct {
 	Data        []byte `json:"data,omitempty"`
@@ -37,11 +40,26 @@ type ImageTaskLogEntry struct {
 	CreatedAt                                                       time.Time
 	FinishedAt                                                      *time.Time
 	Results                                                         []ImageTaskLogResult
+	RequestBody                                                     []byte
+	RequestBodyTruncated                                            bool
+	UpstreamResponseBody                                            []byte
+	UpstreamResponseBodyTruncated                                   bool
+	UpstreamStatusCode                                              int
 }
 
 type ImageTaskLogRepository interface {
 	Save(context.Context, *ImageTaskLogEntry) error
 	Get(ctx context.Context, taskID string, userID int64, index int) (*ImageTaskLogEntry, error)
+	AdminDiagnostics(ctx context.Context, taskID string) (*ImageTaskLogEntry, error)
+}
+
+type ImageTaskLogDiagnostics struct {
+	TaskID                        string         `json:"task_id"`
+	RequestBody                   map[string]any `json:"request_body"`
+	RequestBodyTruncated          bool           `json:"request_body_truncated"`
+	UpstreamStatusCode            int            `json:"upstream_status_code,omitempty"`
+	UpstreamResponseBody          map[string]any `json:"upstream_response_body"`
+	UpstreamResponseBodyTruncated bool           `json:"upstream_response_body_truncated"`
 }
 
 type ImageTaskLogService struct {
@@ -111,6 +129,12 @@ func (s *ImageTaskLogService) Start(ctx context.Context, e *ImageTaskLogEntry) {
 	if e.RequestMode == "" {
 		e.RequestMode = "sync"
 	}
+	requestBody, requestTruncated := sanitizeImageTaskLogDiagnosticJSON(e.RequestBody, false)
+	e.RequestBody = requestBody
+	e.RequestBodyTruncated = e.RequestBodyTruncated || requestTruncated
+	upstreamBody, upstreamTruncated := sanitizeImageTaskLogDiagnosticJSON(e.UpstreamResponseBody, true)
+	e.UpstreamResponseBody = upstreamBody
+	e.UpstreamResponseBodyTruncated = e.UpstreamResponseBodyTruncated || upstreamTruncated
 	e.Status = ImageTaskStatusProcessing
 	e.ItemCount = max(1, e.ItemCount)
 	s.Save(ctx, e)
@@ -121,11 +145,122 @@ func (s *ImageTaskLogService) Save(ctx context.Context, e *ImageTaskLogEntry) {
 	if s == nil || s.repo == nil {
 		return
 	}
+	requestBody, requestTruncated := sanitizeImageTaskLogDiagnosticJSON(e.RequestBody, false)
+	e.RequestBody = requestBody
+	e.RequestBodyTruncated = e.RequestBodyTruncated || requestTruncated
+	upstreamBody, upstreamTruncated := sanitizeImageTaskLogDiagnosticJSON(e.UpstreamResponseBody, true)
+	e.UpstreamResponseBody = upstreamBody
+	e.UpstreamResponseBodyTruncated = e.UpstreamResponseBodyTruncated || upstreamTruncated
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.repo.Save(ctx, e); err != nil {
 		logger.L().Warn("image_task_log.persist_failed", zap.String("task_id", e.TaskID), zap.Error(err))
 	}
+}
+
+func (s *ImageTaskLogService) Diagnostics(ctx context.Context, taskID string) (*ImageTaskLogDiagnostics, error) {
+	if s == nil || s.repo == nil {
+		return nil, ErrImageTaskNotFound
+	}
+	e, err := s.repo.AdminDiagnostics(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	requestBody, requestTruncated := sanitizeImageTaskLogDiagnosticJSON(e.RequestBody, false)
+	upstreamBody, upstreamTruncated := sanitizeImageTaskLogDiagnosticJSON(e.UpstreamResponseBody, true)
+	detail := &ImageTaskLogDiagnostics{TaskID: e.TaskID, UpstreamStatusCode: e.UpstreamStatusCode,
+		RequestBodyTruncated:          e.RequestBodyTruncated || requestTruncated,
+		UpstreamResponseBodyTruncated: e.UpstreamResponseBodyTruncated || upstreamTruncated}
+	detail.RequestBody = decodeImageTaskDiagnosticJSON(requestBody)
+	detail.UpstreamResponseBody = decodeImageTaskDiagnosticJSON(upstreamBody)
+	return detail, nil
+}
+
+// SanitizeImageTaskLogRequestBody stores a bounded JSON view for administrator diagnostics.
+func SanitizeImageTaskLogRequestBody(body []byte) ([]byte, bool) {
+	return sanitizeImageTaskLogDiagnosticJSON(body, false)
+}
+
+func sanitizeImageTaskLogDiagnosticJSON(raw []byte, upstream bool) ([]byte, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	if len(raw) > ImageTaskLogDiagnosticsReadLimit {
+		return nil, true
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
+		if upstream {
+			message := sanitizeVideoFailureText(string(raw))
+			if message == "" {
+				return nil, false
+			}
+			encoded, err := json.Marshal(map[string]string{"message": message})
+			if err != nil || len(encoded) > imageTaskLogDiagnosticsJSONLimit {
+				return nil, true
+			}
+			return encoded, false
+		}
+		return nil, false
+	}
+	if upstream {
+		sanitizeVideoPublicResponseValue(&value)
+		value = sanitizeMediaDiagnosticResponseValue(value)
+	} else {
+		value = redactVideoRequestValue(value, "")
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil || len(encoded) > imageTaskLogDiagnosticsJSONLimit {
+		return nil, true
+	}
+	return encoded, false
+}
+
+func decodeImageTaskDiagnosticJSON(raw []byte) map[string]any {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return nil
+	}
+	var value map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
+		return nil
+	}
+	return value
+}
+
+func sanitizeMediaDiagnosticResponseValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			normalized := auditNormalizeBodyKey(key)
+			if normalized == "url" || normalized == "imageurl" || normalized == "resulturl" || normalized == "videourl" ||
+				normalized == "downloadurl" || normalized == "outputurl" || normalized == "mediaurl" || normalized == "upstreambaseurl" || strings.Contains(normalized, "signedurl") {
+				delete(v, key)
+				continue
+			}
+			if normalized == "data" || normalized == "inlinedata" || normalized == "private" || strings.Contains(normalized, "base64") || strings.Contains(normalized, "b64") ||
+				isSensitiveKey(key) || (normalized != "code" && normalized != "codes" && isAuditSensitiveBodyKey(key)) {
+				v[key] = imageTaskLogRedacted
+			} else {
+				v[key] = sanitizeMediaDiagnosticResponseValue(child)
+			}
+		}
+	case []any:
+		for i, child := range v {
+			v[i] = sanitizeMediaDiagnosticResponseValue(child)
+		}
+	case string:
+		if strings.Contains(strings.ToLower(v), ";base64,") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "data:") {
+			return imageTaskLogRedacted
+		}
+		v = videoFailureLinkPattern.ReplaceAllString(v, "[upstream URL redacted]")
+		v = videoCredentialPattern.ReplaceAllString(v, imageTaskLogRedacted)
+		return v
+	}
+	return value
 }
 
 func (s *ImageTaskLogService) Finish(ctx context.Context, e *ImageTaskLogEntry, status int, body []byte, streamFailed bool) {
@@ -243,6 +378,9 @@ func (s *ImageTaskLogService) Content(ctx context.Context, userID int64, taskID 
 type ImageTaskLogCapture struct {
 	limit                                                  int
 	body, pending, event                                   []byte
+	upstreamResponseBody                                   []byte
+	upstreamStatusCode                                     int
+	upstreamResponseTruncated                              bool
 	items                                                  []json.RawMessage
 	stored                                                 int
 	discardLine, discardEvent, overflow, completed, failed bool
@@ -255,6 +393,50 @@ const imageTaskLogCaptureKey = "image_task_log_capture"
 
 func SetImageTaskLogCapture(c *gin.Context, capture *ImageTaskLogCapture) {
 	c.Set(imageTaskLogCaptureKey, capture)
+}
+
+// RecordImageTaskLogUpstreamResponse captures a bounded, redacted provider response for admin diagnostics.
+// It does not affect the response delivered to the caller or upstream failover decisions.
+func RecordImageTaskLogUpstreamResponse(c *gin.Context, statusCode int, body []byte) {
+	if c == nil {
+		return
+	}
+	value, ok := c.Get(imageTaskLogCaptureKey)
+	if !ok {
+		return
+	}
+	capture, ok := value.(*ImageTaskLogCapture)
+	if !ok || capture == nil {
+		return
+	}
+	capture.upstreamResponseBody, capture.upstreamResponseTruncated = sanitizeImageTaskLogDiagnosticJSON(body, true)
+	capture.upstreamStatusCode = statusCode
+}
+
+func ClearImageTaskLogUpstreamResponse(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	value, ok := c.Get(imageTaskLogCaptureKey)
+	if !ok {
+		return
+	}
+	capture, ok := value.(*ImageTaskLogCapture)
+	if !ok || capture == nil {
+		return
+	}
+	capture.upstreamResponseBody = nil
+	capture.upstreamResponseTruncated = false
+	capture.upstreamStatusCode = 0
+}
+
+func (c *ImageTaskLogCapture) ApplyDiagnostics(e *ImageTaskLogEntry) {
+	if c == nil || e == nil {
+		return
+	}
+	e.UpstreamResponseBody = append(e.UpstreamResponseBody[:0], c.upstreamResponseBody...)
+	e.UpstreamResponseBodyTruncated = c.upstreamResponseTruncated
+	e.UpstreamStatusCode = c.upstreamStatusCode
 }
 
 // beginImageTaskLogUpstream switches a streaming attempt to one authoritative
@@ -323,6 +505,7 @@ func (s *ImageTaskLogService) FinishNativeCapture(e ImageTaskLogEntry, capture *
 		return false
 	}
 	e.Results = capture.nativeResults
+	capture.ApplyDiagnostics(&e)
 	// Transfer the bounded native-image slot to the persistence worker so queued BYTEA writes cannot accumulate unbounded image memory.
 	nativeSlot := capture.nativeSlot
 	capture.nativeSlot = false

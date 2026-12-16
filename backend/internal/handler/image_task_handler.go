@@ -94,7 +94,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	}
 	if h.openAI != nil {
 		info := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
-		h.openAI.imageTaskLogMetadata(c, info.Model, info.Prompt, info.N)
+		h.openAI.imageTaskLogMetadata(c, info.Model, info.Prompt, info.N, body)
 	}
 	if asyncImageRequestStreams(c.GetHeader("Content-Type"), body) {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", "streaming image requests cannot be submitted as asynchronous tasks")
@@ -132,8 +132,10 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	taskCtx.Set(asyncImageExecutionKey, true)
 	if h.openAI != nil && h.openAI.imageLogs != nil {
 		info := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
+		requestBody, requestTruncated := service.SanitizeImageTaskLogRequestBody(body)
 		entry := &service.ImageTaskLogEntry{TaskID: task.ID, TeamID: apiKey.TeamID, UserID: apiKey.UserID, APIKeyID: apiKey.ID,
 			RequestMode: "async", Platform: platform, Model: info.Model, Prompt: info.Prompt, ItemCount: info.N,
+			RequestBody: requestBody, RequestBodyTruncated: requestTruncated,
 			RequestID:  service.ResolveUsageBillingRequestID(taskCtx.Request.Context(), ""),
 			DeadlineAt: time.Now().Add(h.tasks.ExecutionTimeout())}
 		h.openAI.imageLogs.Start(c.Request.Context(), entry)
@@ -283,6 +285,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 			if len(body) > service.ImageTaskLogMaxResultBytes {
 				body = nil
 			}
+			capture.ApplyDiagnostics(entry)
 			h.openAI.imageLogs.Finish(taskCtx.Request.Context(), entry, status, body, failed)
 		}
 	}()

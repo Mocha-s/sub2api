@@ -1382,6 +1382,7 @@ func (s *VideoTaskService) markVideoTaskSubmitFailed(ctx context.Context, public
 	if _, err := s.repo.UpdateFromProvider(persistCtx, publicTaskID, VideoTaskProviderUpdate{
 		Status:          VideoTaskStatusFailed,
 		ProviderStatus:  string(VideoTaskStatusFailed),
+		ResponseBody:    videoTaskUpstreamErrorResponse(cause),
 		ErrorMessage:    message,
 		Metadata:        videoTaskMetadataFromError(cause),
 		CompletedAt:     &completedAt,

@@ -62,6 +62,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
+	h.imageTaskLogRequest(c, body)
 
 	if isMultipartImagesContentType(c.GetHeader("Content-Type")) {
 		setOpsRequestContext(c, "", false)
@@ -81,7 +82,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	}
 	ensureCompositeTargetPlatform(c, apiKey, requestModel)
 	clientRequestModel := clientRequestedModel(c, requestModel)
-	h.imageTaskLogMetadata(c, clientRequestModel, parsed.Prompt, parsed.N)
+	h.imageTaskLogMetadata(c, clientRequestModel, parsed.Prompt, parsed.N, body)
 	routingModel := requestModel
 	if resolvedModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok {
 		routingModel = resolvedModel

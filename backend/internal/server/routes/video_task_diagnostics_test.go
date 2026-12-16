@@ -94,5 +94,5 @@ func TestVideoTaskDiagnosticsAdminRoute(t *testing.T) {
 	require.Contains(t, active, `"status":"running"`)
 	require.Contains(t, active, `"error_message":""`)
 	body := get("admin/", "task_demo", "admin", 200)
-	require.JSONEq(t, `{"code":0,"message":"success","data":{"task_id":"task_demo","status":"failed","provider_status":"failed","error_message":"视频生成超时，请稍后重试。","request_body":{"model":"demo","api_key":"[REDACTED]"},"request_body_truncated":false}}`, body)
+	require.JSONEq(t, `{"code":0,"message":"success","data":{"task_id":"task_demo","status":"failed","provider_status":"failed","error_message":"视频生成超时，请稍后重试。","request_body":{"model":"demo","api_key":"[REDACTED]"},"request_body_truncated":false,"upstream_response_body":{"status":"failed","data":"[REDACTED]","private":"[REDACTED]"},"upstream_response_body_truncated":false}}`, body)
 }

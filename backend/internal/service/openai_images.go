@@ -922,6 +922,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
+		RecordImageTaskLogUpstreamResponse(c, resp.StatusCode, respBody)
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
@@ -967,6 +968,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}
+	ClearImageTaskLogUpstreamResponse(c)
 	defer func() { _ = resp.Body.Close() }()
 	if asyncPoll {
 		finalResp, pollErr := s.awaitMidjourneyAsyncTask(upstreamCtx, c, account, token, proxyURL, parsed.Endpoint, useDirectMJNode, resp)
