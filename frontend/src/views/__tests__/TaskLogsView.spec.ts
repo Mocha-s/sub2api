@@ -182,14 +182,38 @@ describe('video task details', () => {
     expect(wrapper!.text()).not.toContain('STALE RESULT')
   })
 
-  it('never requests or renders request JSON on the user page', async () => {
-    get.mockResolvedValueOnce(page([task({ status: 'failed', has_result: false })]))
+  it.each(['video', 'image', 'batch_image'] as const)('keeps %s diagnostics off the user page', async type => {
+    get.mockResolvedValueOnce(page([task({ type, status: 'failed', has_result: false })]))
     render()
     await flushPromises()
+    await button('task_1').trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith('task_1')
+    expect(wrapper!.find('[role=dialog]').exists()).toBe(false)
     await button('taskLogs.view').trigger('click')
     await flushPromises()
     expect(get).toHaveBeenCalledTimes(1)
     expect(wrapper!.text()).not.toContain('taskLogs.requestBody')
+    expect(wrapper!.text()).not.toContain('taskLogs.upstreamResponseBody')
+  })
+
+  it('clears administrator diagnostics when switching to the user page', async () => {
+    get.mockResolvedValueOnce(page([task({ status: 'failed', has_result: false })]))
+      .mockResolvedValueOnce({ data: {
+        task_id: 'task_1', upstream_response_body: { id: 'task_provider_video' }
+      } })
+      .mockResolvedValueOnce(page([task()]))
+    render(true)
+    await flushPromises()
+    await button('task_1').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role=dialog]').text()).toContain('task_provider_video')
+    await wrapper!.setProps({ admin: false })
+    await flushPromises()
+    expect(wrapper!.find('[role=dialog]').exists()).toBe(false)
+    expect(wrapper!.text()).not.toContain('task_provider_video')
+    await button('task_1').trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith('task_1')
+    expect(get).toHaveBeenCalledTimes(3)
   })
 
   it('ignores a late diagnostics response after the administrator changes tasks', async () => {
@@ -222,7 +246,7 @@ describe('video task details', () => {
       .mockResolvedValueOnce({ data: {
         task_id: 'img_1', request_body: { model: 'mj2-midjourney', images: ['[REDACTED]'] }, request_body_truncated: false,
         upstream_status_code: 400,
-        upstream_response_body: { error: { message: 'references must contain at most 10 images' } },
+        upstream_response_body: { id: 'task_provider_image', error: { message: 'references must contain at most 10 images' } },
         upstream_response_body_truncated: false
       } })
     render(true)
@@ -231,6 +255,7 @@ describe('video task details', () => {
     await flushPromises()
     const dialog = wrapper!.get('[role=dialog]')
     expect(dialog.text()).toContain('"model": "mj2-midjourney"')
+    expect(dialog.text()).toContain('task_provider_image')
     expect(dialog.text()).toContain('references must contain at most 10 images')
     expect(dialog.text()).toContain('HTTP 400')
     expect(get).toHaveBeenCalledWith('/admin/task-logs/image/img_1/diagnostics', expect.anything())

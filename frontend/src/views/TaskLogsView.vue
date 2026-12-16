@@ -224,7 +224,7 @@
       </template>
     </BaseDialog>
 
-    <BaseDialog :show="!!jsonLogRow" :title="t('taskLogs.jsonLogTitle')" width="wide" @close="closeTaskJson">
+    <BaseDialog v-if="admin" :show="!!jsonLogRow" :title="t('taskLogs.jsonLogTitle')" width="wide" @close="closeTaskJson">
       <div v-if="jsonLogRow" class="space-y-5 text-sm">
         <div>
           <div class="mb-1 text-xs text-gray-500 dark:text-gray-400">{{ t('taskLogs.columns.taskId') }}</div>

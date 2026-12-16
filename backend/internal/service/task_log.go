@@ -56,7 +56,9 @@ type TaskLog struct {
 
 // RedactForUser 清掉仅管理端可见的字段（上游地址、结算、用户身份）。
 func (t *TaskLog) RedactForUser() {
-	if t.Type == TaskLogTypeVideo {
+	// Providers can embed their response JSON in a plain error field, even
+	// when the list query itself never reads the diagnostics columns.
+	if t.Type == TaskLogTypeVideo || t.Type == TaskLogTypeImage || t.Type == TaskLogTypeBatchImage {
 		t.ErrorMessage = sanitizeVideoFailureText(t.ErrorMessage)
 		t.ErrorCode = sanitizeVideoFailureText(t.ErrorCode)
 	}

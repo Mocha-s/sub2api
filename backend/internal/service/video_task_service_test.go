@@ -35,6 +35,26 @@ func TestNewVideoTaskServiceUsesAccountVideoTaskProvider(t *testing.T) {
 	require.True(t, ok, "NewVideoTaskService should use account-level provider")
 }
 
+func TestVideoTaskSubmissionDiagnosticsStayOutOfUserResponses(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeVideoTaskRepository(nil)
+	task := &VideoTask{
+		PublicTaskID: "task_public", UserID: 7, Status: VideoTaskStatusFailed,
+		ResponseBody: []byte(`{"id":"task_provider","error":{"message":"rejected","request_id":"rid-1"}}`),
+	}
+	repo.seedTask(task)
+	svc := newVideoTaskServiceForTest(repo, nil, nil, nil, nil)
+	result, err := svc.Fetch(ctx, VideoTaskFetchParams{UserID: 7, PublicTaskID: task.PublicTaskID})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"id":"task_public","object":"video","status":"failed"}`, string(result.ResponseBody))
+	list, err := svc.List(ctx, VideoTaskListParams{UserID: 7, Limit: 10})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"object":"list","data":[{"id":"task_public","object":"video","status":"failed"}],"has_more":false}`, string(list.ResponseBody))
+	admin := NewVideoTaskDiagnostics(result.Task)
+	require.Equal(t, "task_provider", admin.UpstreamResponseBody["id"])
+	require.Equal(t, "rid-1", admin.UpstreamResponseBody["error"].(map[string]any)["request_id"])
+}
+
 func TestVideoTaskServiceCreatePersistsUpstreamBeforeReturning(t *testing.T) {
 	ctx := context.Background()
 	events := &videoTaskServiceTestEvents{}

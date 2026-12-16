@@ -135,8 +135,25 @@ func (h *TaskLogHandler) VideoContent(c *gin.Context) {
 	writeVideoTaskContentStream(c, stream)
 }
 
-func (h *TaskLogHandler) AdminVideoDiagnostics(c *gin.Context) {
+// Diagnostics contain provider payloads. Ownership of a task or team does not
+// grant access, even if a handler is mounted outside the admin route group.
+func requireTaskLogAdmin(c *gin.Context) bool {
 	c.Header("Cache-Control", "private, no-store")
+	if subject, ok := middleware2.GetAuthSubjectFromContext(c); !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "User not authenticated")
+		return false
+	}
+	if role, _ := middleware2.GetUserRoleFromContext(c); role != service.RoleAdmin {
+		response.Forbidden(c, "Admin access required")
+		return false
+	}
+	return true
+}
+
+func (h *TaskLogHandler) AdminVideoDiagnostics(c *gin.Context) {
+	if !requireTaskLogAdmin(c) {
+		return
+	}
 	detail, err := h.repo.AdminVideoDiagnostics(c.Request.Context(), c.Param("task_id"))
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -146,7 +163,9 @@ func (h *TaskLogHandler) AdminVideoDiagnostics(c *gin.Context) {
 }
 
 func (h *TaskLogHandler) AdminImageDiagnostics(c *gin.Context) {
-	c.Header("Cache-Control", "private, no-store")
+	if !requireTaskLogAdmin(c) {
+		return
+	}
 	detail, err := h.images.Diagnostics(c.Request.Context(), strings.TrimSpace(c.Param("task_id")))
 	if err != nil {
 		response.ErrorFrom(c, err)

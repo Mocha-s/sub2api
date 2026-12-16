@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
@@ -34,7 +35,7 @@ func TestVideoTaskDiagnosticsAdminRoute(t *testing.T) {
 		t.Helper()
 		_, err := db.Exec(`INSERT INTO video_tasks VALUES(?,?,?,NULL,?,?,?,?,?,NULL,?)`, id, status, status,
 			[]byte(`{"model":"demo","api_key":"omit-me"}`),
-			[]byte(`{"status":"failed","data":{"error":{"message":"视频生成超时，请稍后重试。"}},"private":"omit-me"}`),
+			[]byte(`{"id":"task_upstream_1","status":"failed","data":{"error":{"message":"视频生成超时，请稍后重试。"}},"private":"omit-me"}`),
 			scrubbed, now.Add(-age), now, now.Add(-age))
 		require.NoError(t, err)
 	}
@@ -57,8 +58,12 @@ func TestVideoTaskDiagnosticsAdminRoute(t *testing.T) {
 			c.AbortWithStatus(http.StatusUnauthorized)
 		case "user":
 			c.AbortWithStatus(http.StatusForbidden)
-		default:
+		case "admin":
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+			c.Set(string(middleware.ContextKeyUserRole), service.RoleAdmin)
 			c.Next()
+		default:
+			c.AbortWithStatus(http.StatusForbidden)
 		}
 	}
 	pass := func(c *gin.Context) { c.Next() }
@@ -67,9 +72,9 @@ func TestVideoTaskDiagnosticsAdminRoute(t *testing.T) {
 	RegisterUserRoutes(group, h, middleware.JWTAuthMiddleware(pass), pass, nil, nil)
 	server := httptest.NewServer(router)
 	defer server.Close()
-	get := func(prefix, id, auth string, want int) string {
+	getDiagnostics := func(prefix, kind, id, auth string, want int) string {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/"+prefix+"task-logs/video/"+id+"/diagnostics", nil)
+		req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/"+prefix+"task-logs/"+kind+"/"+id+"/diagnostics", nil)
 		require.NoError(t, err)
 		req.Header.Set("Authorization", auth)
 		res, err := server.Client().Do(req)
@@ -84,15 +89,17 @@ func TestVideoTaskDiagnosticsAdminRoute(t *testing.T) {
 		}
 		return body.String()
 	}
-	get("admin/", "task_demo", "", 401)
-	get("admin/", "task_demo", "user", 403)
-	get("", "task_demo", "user", 404)
-	for _, id := range []string{"task_canvas_demo", "task_missing", "task_scrubbed", "task_old", "task_stale"} {
-		get("admin/", id, "admin", 404)
+	for _, kind := range []string{"video", "image"} {
+		getDiagnostics("admin/", kind, "task_demo", "", 401)
+		getDiagnostics("admin/", kind, "task_demo", "user", 403)
+		getDiagnostics("", kind, "task_demo", "user", 404)
 	}
-	active := get("admin/", "task_active", "admin", 200)
+	for _, id := range []string{"task_canvas_demo", "task_missing", "task_scrubbed", "task_old", "task_stale"} {
+		getDiagnostics("admin/", "video", id, "admin", 404)
+	}
+	active := getDiagnostics("admin/", "video", "task_active", "admin", 200)
 	require.Contains(t, active, `"status":"running"`)
 	require.Contains(t, active, `"error_message":""`)
-	body := get("admin/", "task_demo", "admin", 200)
-	require.JSONEq(t, `{"code":0,"message":"success","data":{"task_id":"task_demo","status":"failed","provider_status":"failed","error_message":"视频生成超时，请稍后重试。","request_body":{"model":"demo","api_key":"[REDACTED]"},"request_body_truncated":false,"upstream_response_body":{"status":"failed","data":"[REDACTED]","private":"[REDACTED]"},"upstream_response_body_truncated":false}}`, body)
+	body := getDiagnostics("admin/", "video", "task_demo", "admin", 200)
+	require.JSONEq(t, `{"code":0,"message":"success","data":{"task_id":"task_demo","status":"failed","provider_status":"failed","error_message":"视频生成超时，请稍后重试。","request_body":{"model":"demo","api_key":"[REDACTED]"},"request_body_truncated":false,"upstream_response_body":{"id":"task_upstream_1","status":"failed","data":"[REDACTED]","private":"[REDACTED]"},"upstream_response_body_truncated":false}}`, body)
 }

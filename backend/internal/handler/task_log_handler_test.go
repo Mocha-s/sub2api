@@ -67,7 +67,6 @@ func taskLogRequest(h *TaskLogHandler, userID int64, target string, headers map[
 	r.GET("/admin/task-logs", h.AdminList)
 	r.GET("/task-logs/video/:task_id/content", h.VideoContent)
 	r.GET("/admin/task-logs/video/:task_id/content", h.AdminVideoContent)
-	r.GET("/admin/task-logs/image/:task_id/diagnostics", h.AdminImageDiagnostics)
 	r.GET("/task-logs/image/:task_id/content", h.ImageContent)
 	r.GET("/admin/task-logs/image/:task_id/content", h.AdminImageContent)
 	r.GET("/task-logs/batch-image/:batch_id/download", h.BatchImageDownload)
@@ -103,8 +102,25 @@ func TestTaskLogHandlerListIsScopedAndRedacted(t *testing.T) {
 	require.Equal(t, "running", repo.filter.Status)
 	require.Equal(t, 100, repo.params.PageSize)
 	require.Equal(t, "task_1", item["task_id"])
-	for _, key := range []string{"result_url", "settlement_state", "actual_cost_usd", "user_id", "user_email", "request_body"} {
+	for _, key := range []string{"result_url", "settlement_state", "actual_cost_usd", "user_id", "user_email", "request_body", "upstream_response_body", "upstream_status_code"} {
 		require.NotContains(t, item, key)
+	}
+}
+
+func TestTaskLogUserListDoesNotExposeEmbeddedUpstreamResponse(t *testing.T) {
+	for _, kind := range []string{service.TaskLogTypeImage, service.TaskLogTypeVideo, service.TaskLogTypeBatchImage} {
+		row := service.TaskLog{Type: kind, TaskID: "task_public", UserID: 7,
+			ErrorMessage: `upstream status 400: {"id":"task_provider","error":{"request_id":"rid-1"}}`,
+			ErrorCode:    "invalid_request_error",
+		}
+		h := &TaskLogHandler{repo: &taskLogRepoFake{rows: []service.TaskLog{row}}}
+		w := taskLogRequest(h, 7, "/task-logs", nil)
+		item := taskLogFirstItem(t, w)
+		require.Equal(t, row.TaskID, item["task_id"])
+		require.Equal(t, row.ErrorCode, item["error_code"])
+		require.NotContains(t, w.Body.String(), "task_provider")
+		require.NotContains(t, w.Body.String(), "rid-1")
+		require.NotContains(t, item, "upstream_response_body")
 	}
 }
 
@@ -186,10 +202,17 @@ func TestTaskLogImageContentOwnerIndexAndBinary(t *testing.T) {
 func TestTaskLogAdminImageDiagnosticsReturnsSanitizedJSON(t *testing.T) {
 	repo := &handlerImageLogRepo{rows: map[string]service.ImageTaskLogEntry{
 		"img_1": {TaskID: "img_1", RequestBody: []byte(`{"model":"mj2-midjourney","prompt":"keep bowl"}`),
-			UpstreamResponseBody: []byte(`{"error":{"code":"invalid_request_error","message":"references must contain at most 10 images"}}`), UpstreamStatusCode: 400},
+			UpstreamResponseBody: []byte(`{"id":"task_provider_image","error":{"code":"invalid_request_error","message":"references must contain at most 10 images"}}`), UpstreamStatusCode: 400},
 	}}
 	h := &TaskLogHandler{images: service.NewImageTaskLogService(repo, nil)}
-	w := taskLogRequest(h, 1, "/admin/task-logs/image/img_1/diagnostics", nil)
+	defer h.images.Stop()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/admin/task-logs/image/img_1/diagnostics", nil)
+	c.Params = gin.Params{{Key: "task_id", Value: "img_1"}}
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 1})
+	c.Set(string(middleware2.ContextKeyUserRole), service.RoleAdmin)
+	h.AdminImageDiagnostics(c)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
 	var body map[string]any
@@ -197,5 +220,39 @@ func TestTaskLogAdminImageDiagnosticsReturnsSanitizedJSON(t *testing.T) {
 	detail := body["data"].(map[string]any)
 	require.Equal(t, "mj2-midjourney", detail["request_body"].(map[string]any)["model"])
 	require.Equal(t, float64(400), detail["upstream_status_code"])
+	require.Equal(t, "img_1", detail["task_id"])
+	require.Equal(t, "task_provider_image", detail["upstream_response_body"].(map[string]any)["id"])
 	require.Equal(t, "references must contain at most 10 images", detail["upstream_response_body"].(map[string]any)["error"].(map[string]any)["message"])
+}
+
+func TestTaskLogDiagnosticsRequireAdminBeforeLookup(t *testing.T) {
+	h := &TaskLogHandler{}
+	for _, check := range []struct {
+		name   string
+		userID int64
+		role   string
+		want   int
+	}{
+		{"anonymous", 0, "", http.StatusUnauthorized},
+		{"missing role", 42, "", http.StatusForbidden},
+		{"user", 42, service.RoleUser, http.StatusForbidden},
+	} {
+		for kind, handle := range map[string]gin.HandlerFunc{"video": h.AdminVideoDiagnostics, "image": h.AdminImageDiagnostics} {
+			t.Run(kind+"/"+check.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+				if check.userID > 0 {
+					c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: check.userID})
+				}
+				if check.role != "" {
+					c.Set(string(middleware2.ContextKeyUserRole), check.role)
+				}
+				handle(c)
+				require.Equal(t, check.want, w.Code)
+				require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+				require.NotContains(t, w.Body.String(), "upstream_response_body")
+			})
+		}
+	}
 }

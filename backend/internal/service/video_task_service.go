@@ -1589,7 +1589,9 @@ func rewriteVideoTaskResponseBody(task *VideoTask) ([]byte, error) {
 	if task == nil {
 		return nil, ErrVideoTaskNotFound
 	}
-	if len(task.ResponseBody) == 0 {
+	// Before upstream acceptance a stored HTTP failure body is exclusively
+	// for admin diagnostics. Never replay it as a user's task status payload.
+	if len(task.ResponseBody) == 0 || (task.Status == VideoTaskStatusFailed && task.ProviderTaskID == "" && task.SubmittedAt == nil) {
 		return videoTaskLocalResponseBody(task)
 	}
 	return RewriteOpenAIVideoTaskID(task.ResponseBody, task.PublicTaskID)
