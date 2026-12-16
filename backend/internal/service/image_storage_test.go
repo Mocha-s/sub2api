@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -95,6 +96,25 @@ func TestImageResultUploaderRewritesURL(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(out, &parsed))
 	require.JSONEq(t, `"https://cdn.test/images/imgtask_xyz-0.png"`, string(parsed.Data[0]["url"]))
+}
+
+func TestImageResultUploaderAcceptsImagesLargerThanLegacyDefault(t *testing.T) {
+	const payloadSize = legacyDefaultImageMaxDownloadBytes + 1
+	payload := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{'x'}, int(payloadSize)-8)...)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(payload)
+	}))
+	defer upstream.Close()
+
+	storage := &fakeImageStorage{}
+	uploader := NewImageResultUploader(storage, "images/", 0, nil)
+	result := json.RawMessage(`{"data":[{"url":"` + upstream.URL + `/large.png"}]}`)
+
+	_, err := uploader.Rewrite(context.Background(), "imgtask_large_url", result)
+	require.NoError(t, err)
+	require.Len(t, storage.saved, 1)
+	require.Len(t, storage.saved[0].data, int(payloadSize))
 }
 
 func TestImageResultUploaderRewritesImageDataURLWithoutHTTP(t *testing.T) {
