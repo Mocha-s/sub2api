@@ -210,10 +210,6 @@ func calculateStatsCost(pricing *ChannelModelPricing, tokens UsageTokens, reques
 	}
 }
 
-func calculateVideoStatsCost(pricing *ChannelModelPricing, usage *UsageLog) *float64 {
-	return calculateVideoStatsCostVariant(pricing, usage, false, 0)
-}
-
 func findVideoAccountStatsPricing(channel *Channel, accountID, groupID int64, platform, model string) *ChannelModelPricing {
 	for i := range channel.AccountStatsPricingRules {
 		rule := &channel.AccountStatsPricingRules[i]
@@ -252,7 +248,6 @@ func applyVideoAccountStatsPricing(quote *VideoTaskQuote, pricing *ChannelModelP
 		return
 	}
 	duration, resolution := quote.Effective.Seconds, quote.Effective.Resolution
-	usage := &UsageLog{VideoCount: quote.Effective.VideoCount, VideoResolution: &resolution, VideoDurationSeconds: &duration}
 	referenceVideo := false
 	if payload, err := decodeVideoPricingPayload(body); err == nil {
 		referenceVideo = hasReferenceVideos(payload)
@@ -261,28 +256,53 @@ func applyVideoAccountStatsPricing(quote *VideoTaskQuote, pricing *ChannelModelP
 	if referenceVideo {
 		referenceSeconds = quote.ReferenceVideoSeconds
 	}
-	base := calculateVideoStatsCostVariant(pricing, usage, referenceVideo, referenceSeconds)
-	if base == nil {
-		return
-	}
 	billingSeconds, err := videoTaskBillingSeconds(pricing, duration, referenceVideo, referenceSeconds)
 	if err != nil {
 		return
 	}
-	unitPrice, _ := decimal.NewFromFloat(*base).
-		Div(decimal.NewFromInt(int64(max(billingSeconds, 1)))).
-		Div(decimal.NewFromInt(int64(max(quote.Effective.VideoCount, 1)))).Round(10).Float64()
-	accountBase, err := NormalizeVideoTaskPricingAmount(*base)
+	usesReferenceRate := referenceVideo && pricing.BillingMode == BillingModeVideoReference
+	splitReferencePricing := usesReferenceRate && referenceSeconds > 0
+	generatedUnitPrice, err := resolveVideoTaskUnitPrice(pricing, resolution, false)
+	if err != nil {
+		return
+	}
+	referenceUnitPrice := generatedUnitPrice
+	if usesReferenceRate {
+		referenceUnitPrice, err = resolveVideoTaskUnitPrice(pricing, resolution, true)
+		if err != nil {
+			return
+		}
+	}
+	accountGeneratedUnitPrice, _ := decimal.NewFromFloat(generatedUnitPrice).Round(10).Float64()
+	accountReferenceUnitPrice, _ := decimal.NewFromFloat(referenceUnitPrice).Round(10).Float64()
+	generatedSeconds := billingSeconds
+	if usesReferenceRate {
+		generatedSeconds = duration
+	}
+	accountBase, err := videoReferenceTotalCost(accountReferenceUnitPrice, accountGeneratedUnitPrice, generatedSeconds, referenceSeconds, splitReferencePricing)
 	if err != nil {
 		quote.AccountCostUSD = 0
 		return
+	}
+	if quote.Effective.VideoCount > 1 {
+		accountBase, err = NormalizeVideoTaskPricingAmount(accountBase * float64(quote.Effective.VideoCount))
+		if err != nil {
+			quote.AccountCostUSD = 0
+			return
+		}
 	}
 	accountCost, err := NormalizeVideoTaskSettlementAmount(accountBase * quote.AccountRateMultiplier)
 	if err != nil {
 		quote.AccountCostUSD = 0
 		return
 	}
-	quote.AccountUnitPriceUSD = unitPrice
+	// 账号侧计费模式可能与用户侧不同，先清掉来源报价留下的分段字段。
+	quote.AccountGeneratedUnitPriceUSD, quote.AccountReferenceVideoSeconds = nil, 0
+	if splitReferencePricing {
+		quote.AccountGeneratedUnitPriceUSD = &accountGeneratedUnitPrice
+		quote.AccountReferenceVideoSeconds = referenceSeconds
+	}
+	quote.AccountUnitPriceUSD = accountReferenceUnitPrice
 	quote.AccountBillingSeconds = billingSeconds
 	quote.AccountBaseCostUSD = accountBase
 	quote.AccountCostUSD = accountCost

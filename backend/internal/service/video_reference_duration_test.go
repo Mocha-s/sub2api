@@ -151,6 +151,85 @@ func TestVideoReferenceQuoteBillsGeneratedPlusReferenceSeconds(t *testing.T) {
 	require.Zero(t, quote.ReferenceVideoSeconds)
 }
 
+func TestVideoReferenceQuoteSplitsGenerationAndReferenceRates(t *testing.T) {
+	pricing := &ChannelModelPricing{
+		BillingMode: BillingModeVideoReference, VideoDefaultSeconds: testPtrInt(10), VideoExtraSeconds: 2,
+		Intervals: []PricingInterval{
+			{TierLabel: "480p", VideoPricePerSecond: testPtrFloat64(2.74), VideoReferencePricePerSecond: testPtrFloat64(3.42)},
+			{TierLabel: "720p", VideoPricePerSecond: testPtrFloat64(3.24), VideoReferencePricePerSecond: testPtrFloat64(4.56)},
+		},
+	}
+	for _, tc := range []struct {
+		tier                   string
+		gross, actual, account float64
+	}{
+		{"480p", 28.06, 4.23706, 2.806},
+		{"720p", 35.76, 5.39976, 3.576},
+	} {
+		t.Run(tc.tier, func(t *testing.T) {
+			body := []byte(`{"duration":4,"resolution":"` + tc.tier + `","videos":["` + testMP4DataURI(1000, 5000) + `"]}`)
+			svc := &VideoTaskService{pricingResolver: &fakeVideoTaskPricingResolver{selection: VideoTaskPricingSelection{
+				Pricing: pricing, BillingModel: "agmg-seedance-2.5-flash-m3", RateMultiplier: 0.15100000000000002, AccountRateMultiplier: 0.1,
+			}}}
+			_, quote, _, err := svc.quoteVideoTask(t.Context(), body, VideoTaskPricingResolveInput{Account: &Account{ID: 1}})
+			require.NoError(t, err)
+			require.NotNil(t, quote)
+			require.Equal(t, 9, quote.BillingSeconds)
+			require.Equal(t, tc.actual, quote.ActualCostUSD)
+			require.Equal(t, tc.gross, quote.GrossCostUSD)
+			require.Equal(t, tc.account, quote.AccountCostUSD)
+			snapshot, err := quoteMap(*quote)
+			require.NoError(t, err)
+			metadata := map[string]any{"request_metadata": map[string]any{"video_pricing_snapshot": snapshot}}
+			_, ok := videoTaskQuoteFromMetadata(metadata)
+			require.True(t, ok)
+			snapshot["reference_video_seconds"] = 4
+			_, ok = videoTaskQuoteFromMetadata(metadata)
+			require.False(t, ok)
+		})
+	}
+}
+
+func TestVideoReferenceQuoteIndependentAccountRates(t *testing.T) {
+	body := []byte(`{"duration":4,"videos":["ref.mp4"]}`)
+	for _, tc := range []struct {
+		userMode, accountMode BillingMode
+		userCost, accountCost float64
+		accountSeconds        int
+	}{
+		{BillingModeVideo, BillingModeVideoReference, 4, 0.7, 9},
+		{BillingModeVideoReference, BillingModeVideo, 14, 0.2, 4},
+		{BillingModeVideoReference, BillingModeVideoReference, 14, 0.7, 9},
+	} {
+		t.Run(string(tc.userMode)+"/"+string(tc.accountMode), func(t *testing.T) {
+			q, err := resolveSelectedVideoTaskQuote(t.Context(), body, VideoTaskPricingSelection{
+				Pricing:             &ChannelModelPricing{BillingMode: tc.userMode, VideoDefaultSeconds: testPtrInt(4), VideoPricePerSecond: testPtrFloat64(1), VideoReferencePricePerSecond: testPtrFloat64(2)},
+				AccountStatsPricing: &ChannelModelPricing{BillingMode: tc.accountMode, VideoPricePerSecond: testPtrFloat64(0.1), VideoReferencePricePerSecond: testPtrFloat64(0.2)},
+				RateMultiplier:      1, AccountRateMultiplier: 0.5,
+			}, 5)
+			require.NoError(t, err)
+			require.Equal(t, tc.userCost, q.ActualCostUSD)
+			require.Equal(t, tc.accountCost, q.AccountCostUSD)
+			require.Equal(t, tc.accountSeconds, q.AccountBillingSeconds)
+			require.True(t, ValidVideoTaskQuote(q))
+			q.AccountBillingSeconds++
+			require.False(t, ValidVideoTaskQuote(q))
+		})
+	}
+}
+
+func TestVideoReferenceLegacyQuoteKeepsFrozenRate(t *testing.T) {
+	q := VideoTaskQuote{
+		BillingMode: BillingModeVideoReference, Effective: VideoTaskEffectiveParams{Seconds: 4, Resolution: "480p", VideoCount: 1},
+		BillingSeconds: 9, AccountBillingSeconds: 9, ReferenceVideoSeconds: 5,
+		UnitPriceUSD: 3.42, GrossCostUSD: 30.78, RateMultiplier: 0.151, ActualCostUSD: 4.64778,
+		AccountUnitPriceUSD: 3.42, AccountBaseCostUSD: 30.78, AccountRateMultiplier: 0.1, AccountCostUSD: 3.078,
+	}
+	require.True(t, ValidVideoTaskQuote(&q))
+	q.ActualCostUSD = 4.23706
+	require.False(t, ValidVideoTaskQuote(&q))
+}
+
 func TestQuoteVideoTaskProbesReferenceDurationOnlyForReferencePricing(t *testing.T) {
 	pricing := &ChannelModelPricing{BillingMode: BillingModeVideoReference, VideoDefaultSeconds: testPtrInt(5), VideoPricePerSecond: testPtrFloat64(1), VideoReferencePricePerSecond: testPtrFloat64(2)}
 	body := []byte(`{"model":"m","seconds":4,"resolution":"720p","videos":["` + testMP4DataURI(1000, 7200) + `"]}`)
@@ -159,7 +238,7 @@ func TestQuoteVideoTaskProbesReferenceDurationOnlyForReferencePricing(t *testing
 	require.NoError(t, err)
 	require.Equal(t, 4, quote.Effective.Seconds)
 	require.Equal(t, 12, quote.BillingSeconds) // 4 + ceil(7.2)
-	require.InDelta(t, 24.0, quote.GrossCostUSD, 1e-9)
+	require.Equal(t, 20., quote.GrossCostUSD)  // 生成 4 秒 × 1，参考 8 秒 × 2
 	payload, err := decodeVideoPricingPayload(forwardBody)
 	require.NoError(t, err)
 	require.Equal(t, "4", payload["seconds"])

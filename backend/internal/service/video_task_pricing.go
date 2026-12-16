@@ -40,20 +40,23 @@ type VideoTaskEffectiveParams struct {
 }
 
 type VideoTaskQuote struct {
-	BillingMode           BillingMode              `json:"billing_mode"`
-	BillingModel          string                   `json:"billing_model"`
-	Effective             VideoTaskEffectiveParams `json:"effective"`
-	BillingSeconds        int                      `json:"billing_seconds,omitempty"`
-	AccountBillingSeconds int                      `json:"account_billing_seconds,omitempty"`
-	ReferenceVideoSeconds int                      `json:"reference_video_seconds,omitempty"`
-	UnitPriceUSD          float64                  `json:"unit_price_usd"`
-	GrossCostUSD          float64                  `json:"gross_cost_usd"`
-	ActualCostUSD         float64                  `json:"actual_cost_usd"`
-	AccountUnitPriceUSD   float64                  `json:"account_unit_price_usd"`
-	AccountBaseCostUSD    float64                  `json:"account_base_cost_usd"`
-	AccountCostUSD        float64                  `json:"account_cost_usd"`
-	RateMultiplier        float64                  `json:"rate_multiplier"`
-	AccountRateMultiplier float64                  `json:"account_rate_multiplier"`
+	BillingMode                  BillingMode              `json:"billing_mode"`
+	BillingModel                 string                   `json:"billing_model"`
+	Effective                    VideoTaskEffectiveParams `json:"effective"`
+	BillingSeconds               int                      `json:"billing_seconds,omitempty"`
+	AccountBillingSeconds        int                      `json:"account_billing_seconds,omitempty"`
+	ReferenceVideoSeconds        int                      `json:"reference_video_seconds,omitempty"`
+	UnitPriceUSD                 float64                  `json:"unit_price_usd"`
+	GrossCostUSD                 float64                  `json:"gross_cost_usd"`
+	ActualCostUSD                float64                  `json:"actual_cost_usd"`
+	AccountUnitPriceUSD          float64                  `json:"account_unit_price_usd"`
+	AccountBaseCostUSD           float64                  `json:"account_base_cost_usd"`
+	AccountCostUSD               float64                  `json:"account_cost_usd"`
+	RateMultiplier               float64                  `json:"rate_multiplier"`
+	AccountRateMultiplier        float64                  `json:"account_rate_multiplier"`
+	GeneratedUnitPriceUSD        *float64                 `json:"generated_unit_price_usd,omitempty"`
+	AccountGeneratedUnitPriceUSD *float64                 `json:"account_generated_unit_price_usd,omitempty"`
+	AccountReferenceVideoSeconds int                      `json:"account_reference_video_seconds,omitempty"`
 }
 
 type VideoTaskPricingResolveInput struct {
@@ -151,7 +154,14 @@ func resolveVideoTaskQuote(body []byte, billingModel string, pricing *ChannelMod
 	}
 	switch pricing.BillingMode {
 	case BillingModeVideo:
-		return resolveDurationVideoTaskQuote(body, billingModel, pricing, rateMultiplier, accountRateMultiplier)
+		quote, err := resolveDurationVideoTaskQuote(body, billingModel, pricing, rateMultiplier, accountRateMultiplier)
+		if err != nil {
+			return VideoTaskQuote{}, err
+		}
+		if payload, err := decodeVideoPricingPayload(body); err == nil && referenceSeconds > 0 && hasReferenceVideos(payload) {
+			quote.ReferenceVideoSeconds = referenceSeconds
+		}
+		return quote, nil
 	case BillingModeVideoReference:
 		return resolveVideoReferenceTaskQuote(body, billingModel, pricing, rateMultiplier, accountRateMultiplier, referenceSeconds)
 	case BillingModePerRequest:
@@ -249,21 +259,33 @@ func resolveVideoReferenceTaskQuote(body []byte, billingModel string, pricing *C
 	if err != nil {
 		return VideoTaskQuote{}, err
 	}
+	splitReferencePricing := referenceVideo && referenceSeconds > 0 && pricing.BillingMode == BillingModeVideoReference
 	unitPrice, err := resolveVideoTaskUnitPrice(pricing, resolution, referenceVideo)
 	if err != nil {
 		return VideoTaskQuote{}, err
 	}
-
-	grossCost, err := NormalizeVideoTaskPricingAmount(unitPrice * float64(billingSeconds))
+	generatedUnitPrice := unitPrice
+	if splitReferencePricing {
+		generatedUnitPrice, err = resolveVideoTaskUnitPrice(pricing, resolution, false)
+		if err != nil {
+			return VideoTaskQuote{}, err
+		}
+	}
+	generatedSeconds := billingSeconds
+	if splitReferencePricing {
+		generatedSeconds = seconds
+	}
+	grossCost, err := videoReferenceTotalCost(unitPrice, generatedUnitPrice, generatedSeconds, referenceSeconds, splitReferencePricing)
 	if err != nil {
-		return VideoTaskQuote{}, invalidVideoPricingConfig("video gross cost must be finite")
+		return VideoTaskQuote{}, err
 	}
 	actualCost := grossCost * rateMultiplier
 	if !validVideoPriceMultiplier(actualCost) {
 		return VideoTaskQuote{}, invalidVideoPricingConfig("video actual cost must be finite")
 	}
 	accountUnitPrice, _ := decimal.NewFromFloat(unitPrice).Round(10).Float64()
-	accountBaseCost, err := NormalizeVideoTaskPricingAmount(accountUnitPrice * float64(billingSeconds))
+	accountGeneratedUnitPrice, _ := decimal.NewFromFloat(generatedUnitPrice).Round(10).Float64()
+	accountBaseCost, err := videoReferenceTotalCost(accountUnitPrice, accountGeneratedUnitPrice, generatedSeconds, referenceSeconds, splitReferencePricing)
 	if err != nil {
 		return VideoTaskQuote{}, invalidVideoPricingConfig("video account base cost is outside pricing precision")
 	}
@@ -293,11 +315,28 @@ func resolveVideoReferenceTaskQuote(body []byte, billingModel string, pricing *C
 		AccountRateMultiplier: accountRateMultiplier,
 		ReferenceVideoSeconds: referenceSeconds,
 	}
+	if splitReferencePricing {
+		quote.GeneratedUnitPriceUSD = &generatedUnitPrice
+		quote.AccountGeneratedUnitPriceUSD = &accountGeneratedUnitPrice
+		quote.AccountReferenceVideoSeconds = referenceSeconds
+	}
 	if billingSeconds != seconds {
 		quote.BillingSeconds = billingSeconds
 		quote.AccountBillingSeconds = billingSeconds
 	}
 	return quote, nil
+}
+
+func videoReferenceTotalCost(referenceUnitPrice, generatedUnitPrice float64, generatedSeconds, referenceSeconds int, splitReferencePricing bool) (float64, error) {
+	amount := referenceUnitPrice * float64(generatedSeconds)
+	if splitReferencePricing {
+		amount = generatedUnitPrice*float64(generatedSeconds) + referenceUnitPrice*float64(referenceSeconds)
+	}
+	cost, err := NormalizeVideoTaskPricingAmount(amount)
+	if err != nil {
+		return 0, invalidVideoPricingConfig("video gross cost is outside pricing precision")
+	}
+	return cost, nil
 }
 
 // videoTaskBillingSeconds 仅参考视频独立单价模式加时：无参考加额外计费秒数，有参考加参考视频实际总时长。
@@ -751,8 +790,38 @@ func ValidVideoTaskQuote(quote *VideoTaskQuote) bool {
 			(quote.BillingMode == BillingModeVideo && billingSeconds != quote.Effective.Seconds) {
 			return false
 		}
-		gross = decimal.NewFromFloat(quote.UnitPriceUSD).Mul(decimal.NewFromInt(int64(billingSeconds))).Mul(count).Round(10)
-		accountBase = decimal.NewFromFloat(quote.AccountUnitPriceUSD).Mul(decimal.NewFromInt(int64(accountSeconds))).Mul(count).Round(10)
+		if quote.GeneratedUnitPriceUSD != nil && (quote.BillingMode != BillingModeVideoReference || quote.ReferenceVideoSeconds < 1 ||
+			quote.ReferenceVideoSeconds > videoTaskMaxSeconds || quote.Effective.Seconds+quote.ReferenceVideoSeconds != billingSeconds ||
+			!validVideoPriceMultiplier(*quote.GeneratedUnitPriceUSD)) {
+			return false
+		}
+		if quote.AccountGeneratedUnitPriceUSD != nil && (quote.AccountReferenceVideoSeconds < 1 || quote.AccountReferenceVideoSeconds > videoTaskMaxSeconds ||
+			quote.Effective.Seconds+quote.AccountReferenceVideoSeconds != accountSeconds || !validVideoPriceMultiplier(*quote.AccountGeneratedUnitPriceUSD)) {
+			return false
+		}
+		if quote.AccountGeneratedUnitPriceUSD == nil && quote.AccountReferenceVideoSeconds != 0 {
+			return false
+		}
+		grossSeconds, accountCostSeconds := billingSeconds, accountSeconds
+		generatedUnitPrice, accountGeneratedUnitPrice := quote.UnitPriceUSD, quote.AccountUnitPriceUSD
+		if quote.GeneratedUnitPriceUSD != nil {
+			grossSeconds = quote.Effective.Seconds
+			generatedUnitPrice = *quote.GeneratedUnitPriceUSD
+		}
+		if quote.AccountGeneratedUnitPriceUSD != nil {
+			accountCostSeconds = quote.Effective.Seconds
+			accountGeneratedUnitPrice = *quote.AccountGeneratedUnitPriceUSD
+		}
+		gross = decimal.NewFromFloat(generatedUnitPrice).Mul(decimal.NewFromInt(int64(grossSeconds)))
+		accountBase = decimal.NewFromFloat(accountGeneratedUnitPrice).Mul(decimal.NewFromInt(int64(accountCostSeconds)))
+		if quote.GeneratedUnitPriceUSD != nil {
+			gross = gross.Add(decimal.NewFromFloat(quote.UnitPriceUSD).Mul(decimal.NewFromInt(int64(quote.ReferenceVideoSeconds))))
+		}
+		if quote.AccountGeneratedUnitPriceUSD != nil {
+			accountBase = accountBase.Add(decimal.NewFromFloat(quote.AccountUnitPriceUSD).Mul(decimal.NewFromInt(int64(quote.AccountReferenceVideoSeconds))))
+		}
+		gross = gross.Mul(count).Round(10)
+		accountBase = accountBase.Mul(count).Round(10)
 	case BillingModePerRequest:
 		if quote.Effective.Seconds < 0 || quote.Effective.Seconds > videoTaskMaxSeconds || quote.BillingSeconds != 0 || quote.AccountBillingSeconds != 0 {
 			return false

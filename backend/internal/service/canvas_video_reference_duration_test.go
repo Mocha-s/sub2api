@@ -38,8 +38,9 @@ func TestCanvasVideoQuoteBillsReferenceVideoDuration(t *testing.T) {
 	require.Equal(t, 4, c.Quote.Effective.Seconds)
 	require.Equal(t, 12, c.Quote.BillingSeconds) // 4 + ceil(7.2)，不加额外计费秒数
 	require.Equal(t, 8, c.Quote.ReferenceVideoSeconds)
-	require.InDelta(t, 6.0, c.Quote.GrossCostUSD, 1e-9)
+	require.Equal(t, 4.8, c.Quote.GrossCostUSD) // 来源成本：4 × 0.2 + 8 × 0.5
 	require.Equal(t, 12, c.Sale.Seconds)
+	require.Zero(t, plan.SalesPriceUSD) // 独立销售矩阵的带参考售价为零
 	require.True(t, plan.SalesReference)
 
 	// 无参考视频：生成秒数 + 额外计费秒数。
