@@ -12,9 +12,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
-const defaultImageMaxDownloadBytes int64 = 32 << 20 // 32 MiB
+// Keep async result offloading aligned with the native image response limit.
+// Gemini 8K PNGs are commonly larger than 32 MiB after URL download.
+const defaultImageMaxDownloadBytes int64 = config.DefaultImageResponseReadMaxBytes
+const legacyDefaultImageMaxDownloadBytes int64 = 32 << 20
 
 // ImageStorage 把图片字节写入对象存储并返回可访问 URL。
 //

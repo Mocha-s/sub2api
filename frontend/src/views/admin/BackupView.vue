@@ -469,7 +469,7 @@ const imageStorageForm = ref<ImageStorageConfig>({
   prefix: 'images/',
   public_base_url: '',
   presign_expiry_hours: 72,
-  max_download_bytes: 33554432,
+  max_download_bytes: 402653184,
   endpoint: '',
   region: 'auto',
   access_key_id: '',

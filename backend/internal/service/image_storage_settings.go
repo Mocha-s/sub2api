@@ -205,6 +205,7 @@ func (s *ImageStorageSettingService) Get(ctx context.Context) (*ImageStorageSett
 	if settings == nil {
 		settings = settingsFromConfig(s.fallback)
 	}
+	normalizeImageStorageSettings(settings)
 	settings.SecretAccessKey = ""
 	return settings, nil
 }
@@ -291,27 +292,30 @@ func (s *ImageStorageSettingService) effectiveConfig(ctx context.Context) (*conf
 	}
 	if settings == nil {
 		fallback := s.fallback
+		normalizeImageStorageDownloadLimit(&fallback)
 		return &fallback, nil
 	}
 	return s.toImageStorageConfig(ctx, settings)
 }
 
 func (s *ImageStorageSettingService) toImageStorageConfig(ctx context.Context, in *ImageStorageSettings) (*config.ImageStorageConfig, error) {
+	settings := *in
+	normalizeImageStorageSettings(&settings)
 	cfg := &config.ImageStorageConfig{
-		Enabled:         in.Enabled,
-		Bucket:          in.Bucket,
-		Prefix:          in.Prefix,
-		PublicBaseURL:   in.PublicBaseURL,
-		PresignExpiry:   in.PresignExpiry,
-		MaxDownloadByte: in.MaxDownloadBytes,
-		Endpoint:        in.Endpoint,
-		Region:          in.Region,
-		AccessKeyID:     in.AccessKeyID,
-		SecretAccessKey: in.SecretAccessKey,
-		ForcePathStyle:  in.ForcePathStyle,
+		Enabled:         settings.Enabled,
+		Bucket:          settings.Bucket,
+		Prefix:          settings.Prefix,
+		PublicBaseURL:   settings.PublicBaseURL,
+		PresignExpiry:   settings.PresignExpiry,
+		MaxDownloadByte: settings.MaxDownloadBytes,
+		Endpoint:        settings.Endpoint,
+		Region:          settings.Region,
+		AccessKeyID:     settings.AccessKeyID,
+		SecretAccessKey: settings.SecretAccessKey,
+		ForcePathStyle:  settings.ForcePathStyle,
 	}
 
-	if in.ReuseBackupS3 {
+	if settings.ReuseBackupS3 {
 		backupCfg, err := s.backupCredentials(ctx)
 		if err != nil {
 			return nil, err
@@ -403,7 +407,16 @@ func normalizeImageStorageSettings(in *ImageStorageSettings) {
 	if in.PresignExpiry <= 0 || in.PresignExpiry > 72 {
 		in.PresignExpiry = 72
 	}
-	if in.MaxDownloadBytes <= 0 {
+	if in.MaxDownloadBytes <= 0 || in.MaxDownloadBytes == legacyDefaultImageMaxDownloadBytes {
 		in.MaxDownloadBytes = defaultImageMaxDownloadBytes
+	}
+}
+
+func normalizeImageStorageDownloadLimit(cfg *config.ImageStorageConfig) {
+	if cfg == nil {
+		return
+	}
+	if cfg.MaxDownloadByte <= 0 || cfg.MaxDownloadByte == legacyDefaultImageMaxDownloadBytes {
+		cfg.MaxDownloadByte = defaultImageMaxDownloadBytes
 	}
 }

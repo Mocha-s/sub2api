@@ -252,3 +252,32 @@ func TestImageStorageSettingsFallBackToConfigFile(t *testing.T) {
 	require.Equal(t, "yaml-bucket", fetched.Bucket)
 	require.Empty(t, fetched.SecretAccessKey)
 }
+
+func TestImageStorageSettingsUpgradesLegacyDefaultDownloadLimit(t *testing.T) {
+	svc, repo, built := newImageStorageFixture(t, config.ImageStorageConfig{
+		Enabled: true, Bucket: "yaml-bucket", AccessKeyID: "yaml-ak", SecretAccessKey: "yaml-sk",
+		MaxDownloadByte: legacyDefaultImageMaxDownloadBytes,
+	})
+
+	_, enabled := svc.resolve()
+	require.True(t, enabled)
+	require.Equal(t, defaultImageMaxDownloadBytes, (*built)[0].MaxDownloadByte)
+
+	settings := ImageStorageSettings{
+		Enabled: true, Bucket: "db-bucket", AccessKeyID: "db-ak", SecretAccessKey: "db-sk",
+		MaxDownloadBytes: legacyDefaultImageMaxDownloadBytes,
+	}
+	require.NoError(t, repo.Set(context.Background(), settingKeyImageStorageConfig, mustJSONImageStorage(settings)))
+	svc.Invalidate()
+	_, enabled = svc.resolve()
+	require.True(t, enabled)
+	require.Equal(t, defaultImageMaxDownloadBytes, (*built)[1].MaxDownloadByte)
+}
+
+func mustJSONImageStorage(value any) string {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
+}
