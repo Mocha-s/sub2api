@@ -73,41 +73,44 @@ type OpenAIImagesUpload struct {
 }
 
 type OpenAIImagesRequest struct {
-	Endpoint                 string
-	ContentType              string
-	Multipart                bool
-	Model                    string
-	ExplicitModel            bool
-	Prompt                   string
-	Stream                   bool
-	N                        int
-	Size                     string
-	ExplicitSize             bool
-	SizeTier                 string
-	ResponseFormat           string
-	Quality                  string
-	Background               string
-	Layer                    bool
-	LayerMaxCount            int
-	OutputFormat             string
-	Moderation               string
-	InputFidelity            string
-	Style                    string
-	Speed                    string
-	ReasoningEffort          string
-	OutputCompression        *int
-	PartialImages            *int
-	HasMask                  bool
-	HasNativeOptions         bool
-	RequiredCapability       OpenAIImagesCapability
-	InputImageURLs           []string
-	MaskImageURL             string
-	MidjourneyTierCandidates []string
-	Uploads                  []OpenAIImagesUpload
-	MaskUpload               *OpenAIImagesUpload
-	Body                     []byte
-	truncatedUpload          bool
-	bodyHash                 string
+	Endpoint                   string
+	ContentType                string
+	Multipart                  bool
+	Model                      string
+	ExplicitModel              bool
+	Prompt                     string
+	Stream                     bool
+	N                          int
+	Size                       string
+	ExplicitSize               bool
+	SizeTier                   string
+	ResponseFormat             string
+	Quality                    string
+	Background                 string
+	Layer                      bool
+	LayerMaxCount              int
+	OutputFormat               string
+	Moderation                 string
+	InputFidelity              string
+	Style                      string
+	Speed                      string
+	ReasoningEffort            string
+	ThinkingLevel              string
+	Async                      bool
+	ImageBillingTierCandidates []string
+	OutputCompression          *int
+	PartialImages              *int
+	HasMask                    bool
+	HasNativeOptions           bool
+	RequiredCapability         OpenAIImagesCapability
+	InputImageURLs             []string
+	MaskImageURL               string
+	MidjourneyTierCandidates   []string
+	Uploads                    []OpenAIImagesUpload
+	MaskUpload                 *OpenAIImagesUpload
+	Body                       []byte
+	truncatedUpload            bool
+	bodyHash                   string
 }
 
 func resolveOpenAIImageModels(account *Account, requestModel string) (string, string) {
@@ -327,6 +330,8 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	req.OutputFormat = strings.TrimSpace(gjson.GetBytes(body, "output_format").String())
 	req.Moderation = strings.TrimSpace(gjson.GetBytes(body, "moderation").String())
 	req.InputFidelity = strings.TrimSpace(gjson.GetBytes(body, "input_fidelity").String())
+	req.ThinkingLevel = strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "thinking_level").String()))
+	req.Async = gjson.GetBytes(body, "async").Bool()
 	req.Style = strings.TrimSpace(gjson.GetBytes(body, "style").String())
 	req.ReasoningEffort = normalizeImageReasoningEffort(gjson.GetBytes(body, "reasoning_effort").String())
 	if req.ReasoningEffort == "" {
@@ -372,6 +377,15 @@ func parseOpenAIImagesJSONInputs(body []byte, req *OpenAIImagesRequest) error {
 			if item.Get("file_id").Exists() {
 				return fmt.Errorf("images[].file_id is not supported (use images[].image_url instead)")
 			}
+		}
+	}
+	if image := parseRawJSONView(body).Get("image"); image.Exists() {
+		if image.Type == gjson.String && strings.TrimSpace(image.String()) != "" {
+			req.InputImageURLs = append(req.InputImageURLs, strings.TrimSpace(image.String()))
+		} else if value := strings.TrimSpace(image.Get("image_url.url").String()); value != "" {
+			req.InputImageURLs = append(req.InputImageURLs, value)
+		} else if value := strings.TrimSpace(image.Get("image_url").String()); value != "" {
+			req.InputImageURLs = append(req.InputImageURLs, value)
 		}
 	}
 	if req.IsEdits() {
@@ -503,6 +517,14 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			req.HasNativeOptions = true
 		case "reasoning_effort":
 			req.ReasoningEffort = normalizeImageReasoningEffort(value)
+		case "thinking_level":
+			req.ThinkingLevel = strings.ToLower(value)
+		case "async":
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("invalid async field value")
+			}
+			req.Async = parsed
 		case "output_compression":
 			n, err := strconv.Atoi(value)
 			if err != nil {
@@ -749,14 +771,50 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	defer release()
 	// Gemini 账号一律走原生 generateContent：实测各中转站的 OpenAI Images 端点对 Gemini 模型
 	// 或 404、或只支持 Imagen、或按档位拒尺寸，而原生接口全部能出图（含中转站自定义 SKU）。
-	native := account.Platform == PlatformGemini
+	cangyuanNano := isCangyuanNanoBanana3(account, upstreamModel) || isCangyuanNanoBanana3(account, parsed.Model)
+	native := account.Platform == PlatformGemini && !cangyuanNano
 	var upstreamReq *http.Request
 	var err error
 	var token string
 	asyncPoll := false
+	cangyuanAsyncPoll := false
 	useDirectMJNode := false
 	cangyuanMJ := false
-	if native {
+	if cangyuanNano {
+		cangyuanAsyncPoll = parsed.Async
+		if parsed.Stream {
+			return nil, &OpenAIImagesUpstreamError{StatusCode: http.StatusBadRequest, ErrorType: "invalid_request_error", Message: "stream is not supported for Nano Banana 3"}
+		}
+		baseURL := account.GetOpenAIBaseURL()
+		if account.Platform == PlatformGemini {
+			baseURL = strings.TrimSpace(account.GetCredential("base_url"))
+		}
+		if hasCangyuanInlineNanoReferences(parsed) {
+			baseURL, err = cangyuanDirectImagesBaseURL(baseURL)
+		} else {
+			baseURL, err = normalizeCangyuanImagesBaseURL(baseURL, false)
+		}
+		if err == nil {
+			var forwardBody []byte
+			forwardBody, err = buildCangyuanNanoBanana3JSON(parsed, upstreamModel)
+			if err == nil {
+				forwardEndpoint := parsed.Endpoint
+				if len(parsed.InputImageURLs)+len(parsed.Uploads) > 0 {
+					forwardEndpoint = openAIImagesEditsEndpoint
+				}
+				targetAccount := &Account{Platform: PlatformOpenAI, Type: account.Type,
+					Credentials: map[string]any{"api_key": account.GetCredential("api_key"), "base_url": baseURL}}
+				target, targetErr := s.openAIImagesTargetURL(targetAccount, forwardEndpoint)
+				if targetErr != nil {
+					err = targetErr
+				} else {
+					SetActualOpenAIUpstreamEndpoint(c, forwardEndpoint)
+					token = account.GetCredential("api_key")
+					upstreamReq, err = s.buildOpenAIImagesRequestToURL(upstreamCtx, c, account, forwardBody, "application/json", token, target)
+				}
+			}
+		}
+	} else if native {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
 		upstreamReq, err = s.buildNativeImageRequest(upstreamCtx, account, upstreamModel, parsed)
 	} else {
@@ -833,12 +891,20 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	}
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
-	if err == nil && !native && !cangyuanMJ && resp.StatusCode >= 400 && parsed.IsEdits() && !parsed.Multipart {
+	if cangyuanNano && err == nil && (cangyuanAsyncPoll || resp.StatusCode == http.StatusGatewayTimeout) {
+		createURL := upstreamReq.URL.String()
+		resp, err = s.awaitCangyuanNanoBanana3Task(upstreamCtx, c, account, token, proxyURL, createURL, resp)
+	}
+	if err == nil && !native && !cangyuanMJ && !cangyuanNano && resp.StatusCode >= 400 && parsed.IsEdits() && !parsed.Multipart {
 		resp, upstreamReq, err = s.retryOpenAIImagesEditsAsMultipart(upstreamCtx, c, account, body, parsed, upstreamModel, token, proxyURL, resp, upstreamReq, asyncPoll)
 	}
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
+		upstreamURL := ""
+		if upstreamReq != nil && upstreamReq.URL != nil {
+			upstreamURL = safeUpstreamURL(upstreamReq.URL.String())
+		}
 		setOpsUpstreamError(c, 0, safeErr, "")
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
@@ -847,7 +913,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			AccountID:          account.ID,
 			AccountName:        account.Name,
 			UpstreamStatusCode: 0,
-			UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
+			UpstreamURL:        upstreamURL,
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
@@ -931,7 +997,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 					RequestedImageCount:        imageBillingCount(parsed, streamCount),
 					DeliveredImageCount:        streamCount,
 					ImageSize:                  parsed.SizeTier,
-					ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
+					ImageBillingTierCandidates: append(append([]string(nil), parsed.MidjourneyTierCandidates...), parsed.ImageBillingTierCandidates...),
 					ImageInputSize:             parsed.Size,
 					ImageOutputSizes:           streamSizes,
 				}, err
@@ -956,7 +1022,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			RequestedImageCount:        imageBillingCount(parsed, deliveredImageCount),
 			DeliveredImageCount:        deliveredImageCount,
 			ImageSize:                  parsed.SizeTier,
-			ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
+			ImageBillingTierCandidates: append(append([]string(nil), parsed.MidjourneyTierCandidates...), parsed.ImageBillingTierCandidates...),
 			ImageInputSize:             parsed.Size,
 			ImageOutputSizes:           imageOutputSizes,
 		}, nil
@@ -966,6 +1032,11 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		var nonStreamSizes []string
 		if native {
 			nonStreamUsage, nonStreamCount, nonStreamSizes, err = s.writeNativeImagesResponse(c, resp, parsed, upstreamModel)
+			if upstreamErr, ok := err.(*OpenAIImagesUpstreamError); ok {
+				writeOpenAIImagesUpstreamErrorResponse(c, upstreamErr)
+			}
+		} else if cangyuanNano {
+			nonStreamUsage, nonStreamCount, nonStreamSizes, err = s.handleCangyuanNanoBanana3Response(upstreamCtx, resp, c, account, parsed)
 			if upstreamErr, ok := err.(*OpenAIImagesUpstreamError); ok {
 				writeOpenAIImagesUpstreamErrorResponse(c, upstreamErr)
 			}
@@ -995,7 +1066,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			RequestedImageCount:        imageBillingCount(parsed, deliveredImageCount),
 			DeliveredImageCount:        deliveredImageCount,
 			ImageSize:                  parsed.SizeTier,
-			ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
+			ImageBillingTierCandidates: append(append([]string(nil), parsed.MidjourneyTierCandidates...), parsed.ImageBillingTierCandidates...),
 			ImageInputSize:             parsed.Size,
 			ImageOutputSizes:           nonStreamSizes,
 		}, nil

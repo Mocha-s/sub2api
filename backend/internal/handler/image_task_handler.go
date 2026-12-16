@@ -62,7 +62,7 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	// composite 分组按解析后的目标平台判定，与同步 images 端点一致；
 	// 未解析时回退到分组平台本身。
 	platform := effectiveAPIKeyPlatform(c, apiKey)
-	if platform != service.PlatformOpenAI && platform != service.PlatformGrok {
+	if platform != service.PlatformOpenAI && platform != service.PlatformGrok && platform != service.PlatformGemini {
 		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this platform")
 		return
 	}
@@ -86,6 +86,10 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	}
 	if len(body) == 0 {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
+		return
+	}
+	if platform == service.PlatformGemini && !service.IsNanoBanana3Model(service.ExtractGrokMediaModel(c.GetHeader("Content-Type"), body)) {
+		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this Gemini model")
 		return
 	}
 	if h.openAI != nil {

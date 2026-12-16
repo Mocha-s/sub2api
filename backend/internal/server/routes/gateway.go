@@ -95,6 +95,27 @@ func RegisterGatewayRoutes(
 			})
 		}
 	}
+	imagesAsyncDispatchHandler := func(c *gin.Context) {
+		if h.AsyncImage == nil || c.Request == nil || c.Request.Body == nil {
+			imagesHandler(c)
+			return
+		}
+		body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+		if err != nil {
+			imagesHandler(c)
+			return
+		}
+		c.Request.Body = pkghttputil.NewPrereadBody(body)
+		if service.IsNanoBanana3Model(gjson.GetBytes(body, "model").String()) &&
+			gjson.GetBytes(body, "async").Type == gjson.True {
+			if getGroupPlatform(c) == service.PlatformGemini {
+				c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformGemini))
+			}
+			h.AsyncImage.Submit(c)
+			return
+		}
+		imagesHandler(c)
+	}
 	videoGenerationHandler := func(c *gin.Context) {
 		// Video status/content lookups below already allow Composite groups; keep
 		// task creation aligned so composite keys that route to Grok accounts can
@@ -291,8 +312,8 @@ func RegisterGatewayRoutes(
 			}
 			h.OpenAIGateway.Embeddings(c)
 		})
-		gateway.POST("/images/generations", imagesHandler)
-		gateway.POST("/images/edits", imagesHandler)
+		gateway.POST("/images/generations", imagesAsyncDispatchHandler)
+		gateway.POST("/images/edits", imagesAsyncDispatchHandler)
 		gateway.POST("/images/generations/async", h.AsyncImage.Submit)
 		gateway.POST("/images/edits/async", h.AsyncImage.Submit)
 		gateway.GET("/images/tasks/:task_id", h.AsyncImage.Get)
@@ -479,8 +500,8 @@ func RegisterGatewayRoutes(
 		}
 		h.OpenAIGateway.Embeddings(c)
 	})
-	rootRoute(http.MethodPost, "/images/generations", bodyLimit, imagesHandler)
-	rootRoute(http.MethodPost, "/images/edits", bodyLimit, imagesHandler)
+	rootRoute(http.MethodPost, "/images/generations", bodyLimit, imagesAsyncDispatchHandler)
+	rootRoute(http.MethodPost, "/images/edits", bodyLimit, imagesAsyncDispatchHandler)
 	rootRoute(http.MethodPost, "/images/generations/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodGet, "/images/tasks/:task_id", bodyLimit, h.AsyncImage.Get)
