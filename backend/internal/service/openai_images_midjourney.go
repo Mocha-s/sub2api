@@ -198,7 +198,7 @@ func (e *midjourneyTaskUnresolvedError) Error() string {
 // awaitMidjourneyAsyncTask 把苍元异步回执转换成最终的同步响应；任务创建后的失败一律不 failover，避免重复提交。
 // 计费只看上游终态（与视频任务结算一致）：completed 走正常计费，failed/cancelled 返回 422 不计费，
 // 其余（超出安全上限、非瞬时 4xx 等）返回 midjourneyTaskUnresolvedError 并记录待对账。
-func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *gin.Context, account *Account, token, proxyURL, endpoint string, resp *http.Response) (*http.Response, error) {
+func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *gin.Context, account *Account, token, proxyURL, endpoint string, useDirectNode bool, resp *http.Response) (*http.Response, error) {
 	receipt, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	_ = resp.Body.Close()
 	if err != nil {
@@ -257,6 +257,12 @@ func (s *OpenAIGatewayService) awaitMidjourneyAsyncTask(ctx context.Context, c *
 	}
 	logger.L().Info("openai.images.midjourney_task_created", createdFields...)
 	createURL, err := s.openAIImagesTargetURL(account, endpoint)
+	if err == nil && useDirectNode {
+		createURL, err = cangyuanMJDirectTargetURL(createURL)
+		if err == nil {
+			createURL, err = s.validateUpstreamBaseURL(createURL)
+		}
+	}
 	if err != nil {
 		return nil, unresolved(http.StatusBadGateway, "invalid poll url")
 	}

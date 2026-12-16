@@ -93,6 +93,7 @@ type OpenAIImagesRequest struct {
 	Moderation               string
 	InputFidelity            string
 	Style                    string
+	Speed                    string
 	ReasoningEffort          string
 	OutputCompression        *int
 	PartialImages            *int
@@ -256,7 +257,13 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	if err := validateCompatibleImagesModel(req.Model); err != nil {
 		return nil, err
 	}
-	if !req.Multipart && (req.IsEdits() || isNanoBanana3(req.Model)) {
+	if !req.Multipart && isMidjourneyImagineContract(req.Model) {
+		refs, _, refErr := mjJSONReferences(parseRawJSONView(body))
+		if refErr != nil {
+			return nil, refErr
+		}
+		req.InputImageURLs = refs
+	} else if !req.Multipart && (req.IsEdits() || isNanoBanana3(req.Model)) {
 		if err := parseOpenAIImagesJSONInputs(body, req); err != nil {
 			return nil, err
 		}
@@ -314,6 +321,7 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 		req.ExplicitSize = req.Size != ""
 	}
 	req.ResponseFormat = strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "response_format").String()))
+	req.Speed = strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "speed").String()))
 	req.Quality = strings.TrimSpace(gjson.GetBytes(body, "quality").String())
 	req.Background = strings.TrimSpace(gjson.GetBytes(body, "background").String())
 	req.OutputFormat = strings.TrimSpace(gjson.GetBytes(body, "output_format").String())
@@ -374,7 +382,7 @@ func parseOpenAIImagesJSONInputs(body []byte, req *OpenAIImagesRequest) error {
 		if gjson.GetBytes(body, "mask.file_id").Exists() {
 			return fmt.Errorf("mask.file_id is not supported (use mask.image_url instead)")
 		}
-		if len(req.InputImageURLs) == 0 {
+		if len(req.InputImageURLs) == 0 && !isMidjourneyImagineContract(req.Model) {
 			return fmt.Errorf("images[].image_url is required")
 		}
 	}
@@ -457,6 +465,8 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		case "size":
 			req.Size = value
 			req.ExplicitSize = value != ""
+		case "speed":
+			req.Speed = strings.ToLower(value)
 		case "response_format":
 			req.ResponseFormat = strings.ToLower(value)
 		case "stream":
@@ -744,6 +754,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	var err error
 	var token string
 	asyncPoll := false
+	useDirectMJNode := false
+	cangyuanMJ := false
 	if native {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
 		upstreamReq, err = s.buildNativeImageRequest(upstreamCtx, account, upstreamModel, parsed)
@@ -752,6 +764,21 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		forwardBody, forwardType, rewriteErr := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
 		if rewriteErr != nil {
 			return nil, rewriteErr
+		}
+		forwardEndpoint := parsed.Endpoint
+		cangyuanMJ = isCangyuanMJImagine(account.GetOpenAIBaseURL(), upstreamModel)
+		var referenceStats mjReferenceStats
+		if cangyuanMJ {
+			forwardBody, forwardType, forwardEndpoint, useDirectMJNode, referenceStats, rewriteErr = adaptCangyuanMJImagine(forwardBody, upstreamModel, parsed)
+			if rewriteErr != nil {
+				if imageErr, ok := rewriteErr.(*OpenAIImagesUpstreamError); ok {
+					writeOpenAIImagesUpstreamErrorResponse(c, imageErr)
+				}
+				return nil, rewriteErr
+			}
+			parsed.Endpoint = forwardEndpoint
+			SetActualOpenAIUpstreamEndpoint(c, forwardEndpoint)
+			logger.L().Info("openai.images.cangyuan_midjourney_references", referenceStats.fields(len(gjson.GetBytes(forwardBody, "images").Array()))...)
 		}
 		// 客户端的 async 一律删掉，需要时由异步桥重新加上。
 		if isMidjourneyImageGenerationModel(upstreamModel) {
@@ -777,7 +804,21 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		if tokenErr != nil {
 			return nil, tokenErr
 		}
-		upstreamReq, err = s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardType, token, parsed.Endpoint)
+		if cangyuanMJ && useDirectMJNode {
+			var targetURL string
+			targetURL, err = s.openAIImagesTargetURL(account, forwardEndpoint)
+			if err == nil {
+				targetURL, err = cangyuanMJDirectTargetURL(targetURL)
+			}
+			if err == nil {
+				targetURL, err = s.validateUpstreamBaseURL(targetURL)
+			}
+			if err == nil {
+				upstreamReq, err = s.buildOpenAIImagesRequestToURL(upstreamCtx, c, account, forwardBody, forwardType, token, targetURL)
+			}
+		} else {
+			upstreamReq, err = s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardType, token, forwardEndpoint)
+		}
 	}
 	if err != nil {
 		if inputErr, ok := err.(*OpenAIImagesUpstreamError); ok {
@@ -792,7 +833,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	}
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
-	if err == nil && !native && resp.StatusCode >= 400 && parsed.IsEdits() && !parsed.Multipart {
+	if err == nil && !native && !cangyuanMJ && resp.StatusCode >= 400 && parsed.IsEdits() && !parsed.Multipart {
 		resp, upstreamReq, err = s.retryOpenAIImagesEditsAsMultipart(upstreamCtx, c, account, body, parsed, upstreamModel, token, proxyURL, resp, upstreamReq, asyncPoll)
 	}
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
@@ -862,7 +903,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if asyncPoll {
-		finalResp, pollErr := s.awaitMidjourneyAsyncTask(upstreamCtx, c, account, token, proxyURL, parsed.Endpoint, resp)
+		finalResp, pollErr := s.awaitMidjourneyAsyncTask(upstreamCtx, c, account, token, proxyURL, parsed.Endpoint, useDirectMJNode, resp)
 		if pollErr != nil {
 			return nil, pollErr
 		}
@@ -984,6 +1025,18 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 	if err != nil {
 		return nil, err
 	}
+	return s.buildOpenAIImagesRequestToURL(ctx, c, account, body, contentType, token, targetURL)
+}
+
+func (s *OpenAIGatewayService) buildOpenAIImagesRequestToURL(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	contentType string,
+	token string,
+	targetURL string,
+) (*http.Request, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {

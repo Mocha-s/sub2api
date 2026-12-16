@@ -10,8 +10,6 @@ import (
 	"image"
 	"image/png"
 	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -306,8 +304,8 @@ func TestCalculateOpenAIImageCostUsesMidjourneyTier(t *testing.T) {
 	require.InDelta(t, 0.10, cost(nil), 1e-12)
 }
 
-// JSON edits rejected by 苍元 are retried as multipart; with the bridge on, that retry must carry async=true and be polled too.
-func TestForwardMidjourneyEditsMultipartRetryKeepsAsync(t *testing.T) {
+// Cangyuan Midjourney references are sent on generations using its native images string array.
+func TestForwardMidjourneyReferencesUseCangyuanImagineContract(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	defer func(i time.Duration) { midjourneyAsyncPollInterval = i }(midjourneyAsyncPollInterval)
 	midjourneyAsyncPollInterval = time.Millisecond
@@ -319,7 +317,6 @@ func TestForwardMidjourneyEditsMultipartRetryKeepsAsync(t *testing.T) {
 		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
 	}
 	upstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{
-		resp(http.StatusBadRequest, `{"error":{"type":"invalid_request","message":"Reference image was not delivered correctly"}}`),
 		resp(http.StatusOK, `{"id":"task_3","status":"queued"}`),
 		resp(http.StatusOK, `{"id":"task_3","status":"completed","data":[{"url":"https://r/1.png"}]}`),
 	}}
@@ -335,22 +332,11 @@ func TestForwardMidjourneyEditsMultipartRetryKeepsAsync(t *testing.T) {
 	result, err := svc.ForwardImages(c.Request.Context(), c, account, body, parsed, "")
 	require.NoError(t, err)
 	require.Equal(t, 1, result.DeliveredImageCount)
-	require.Len(t, upstream.reqs, 3)
-	_, params, err := mime.ParseMediaType(upstream.reqs[1].Header.Get("Content-Type"))
-	require.NoError(t, err)
-	var asyncValues []string
-	reader := multipart.NewReader(bytes.NewReader(upstream.bodies[1]), params["boundary"])
-	for {
-		part, err := reader.NextPart()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		data, _ := io.ReadAll(part)
-		if part.FormName() == "async" {
-			asyncValues = append(asyncValues, string(data))
-		}
-	}
-	require.Equal(t, []string{"true"}, asyncValues)
-	require.Equal(t, "https://ai.cangyuansuanli.cn/v1/images/edits/task_3", upstream.reqs[2].URL.String())
+	require.Len(t, upstream.reqs, 2)
+	require.Equal(t, "https://direct-api.cangyuansuanli.cn/v1/images/generations", upstream.reqs[0].URL.String())
+	require.Equal(t, "https://direct-api.cangyuansuanli.cn/v1/images/generations/task_3", upstream.reqs[1].URL.String())
+	require.Equal(t, "application/json", upstream.reqs[0].Header.Get("Content-Type"))
+	require.True(t, gjson.GetBytes(upstream.bodies[0], "async").Bool())
+	require.Equal(t, dataURL, gjson.GetBytes(upstream.bodies[0], "images.0").String())
+	require.Equal(t, "midjourney", gjson.GetBytes(upstream.bodies[0], "model").String())
 }
