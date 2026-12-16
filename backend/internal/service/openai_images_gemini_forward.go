@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/png"
 	"io"
 	"iter"
 	"net/http"
@@ -60,7 +61,7 @@ func (s *OpenAIGatewayService) buildGeminiNativeImagesBody(ctx context.Context, 
 	if parsed.Prompt == "" {
 		return nil, geminiImageInputError("prompt is required")
 	}
-	if parsed.HasMask || parsed.Stream || parsed.PartialImages != nil || parsed.OutputCompression != nil || parsed.OutputFormat != "" || parsed.Background != "" || parsed.Style != "" || parsed.InputFidelity != "" || parsed.Moderation != "" || parsed.ReasoningEffort != "" {
+	if parsed.HasMask || parsed.Stream || parsed.PartialImages != nil || parsed.OutputCompression != nil || parsed.OutputFormat != "" || (parsed.Background != "" && !isNanoBanana3(parsed.Model)) || parsed.Style != "" || parsed.InputFidelity != "" || parsed.Moderation != "" || parsed.ReasoningEffort != "" {
 		return nil, geminiImageInputError("unsupported image option for Gemini generateContent")
 	}
 	if parsed.ResponseFormat != "" && parsed.ResponseFormat != "url" && parsed.ResponseFormat != "b64_json" {
@@ -74,10 +75,22 @@ func (s *OpenAIGatewayService) buildGeminiNativeImagesBody(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	if isNanoBanana3(parsed.Model) {
+		if ratio := geometry["aspectRatio"]; ratio != "" && !nanoBanana3AspectRatios[ratio] {
+			return nil, geminiImageInputError("unsupported Nano Banana 3 aspect ratio")
+		}
+		if parsed.Background != "" {
+			geometry["background"] = strings.ToUpper(parsed.Background)
+		}
+	}
 	if len(geometry) > 0 {
 		config["imageConfig"] = geometry
 	}
-	parts := []geminiPart{{Text: parsed.Prompt}}
+	prompt := parsed.Prompt
+	if isNanoBanana3(parsed.Model) && parsed.Layer {
+		prompt += nanoBanana3LayerInstruction(parsed.LayerMaxCount)
+	}
+	parts := []geminiPart{{Text: prompt}}
 	var total int64
 	limit := int64(openAIImageMaxUploadPartSize * 4)
 	if s.cfg != nil && s.cfg.Gateway.MaxBodySize > 0 {
@@ -218,9 +231,15 @@ func nativeImageSignal(body []byte, root gjson.Result) (geminiResponseSignal, bo
 	return geminiResponseSignal{}, false
 }
 
-func nativeGeminiImageResults(root gjson.Result) (results []ImageTaskLogResult, sizes []string, firstSize string, err error) {
+func nativeGeminiImageResults(root gjson.Result, parsed *OpenAIImagesRequest) (results []ImageTaskLogResult, sizes []string, firstSize string, err error) {
 	for candidate := range nativeImageArray(root.Get("candidates")) {
 		for part := range nativeImageArray(candidate.Get("content.parts")) {
+			if part.Get("thought").Bool() {
+				continue
+			}
+			if parsed != nil && parsed.Layer && len(results) >= parsed.LayerMaxCount {
+				continue
+			}
 			inline := part.Get("inlineData")
 			if !inline.IsObject() {
 				inline = part.Get("inline_data")
@@ -252,9 +271,75 @@ func nativeGeminiImageResults(root gjson.Result) (results []ImageTaskLogResult, 
 		}
 	}
 	if len(results) == 0 {
+		if parsed != nil && (parsed.Layer || parsed.Background == "transparent") {
+			return nil, nil, "", nanoBanana3OutputError("Nano Banana 3 did not return a verified image")
+		}
 		return nil, nil, "", errors.New("Gemini returned no image output")
 	}
+	if parsed != nil && parsed.Layer {
+		canvas := ""
+		for index, result := range results {
+			dimensions := nativeImageDimensions(result.Data)
+			if index == 0 {
+				if dimensions == "" {
+					return nil, nil, "", nanoBanana3OutputError("Nano Banana 3 returned an invalid image layer. Please retry.")
+				}
+				canvas = dimensions
+			} else if dimensions == "" || dimensions != canvas {
+				return nil, nil, "", nanoBanana3OutputError("Nano Banana 3 layers do not share one canvas. Please retry.")
+			}
+			mustBeTransparent := parsed.Background == "transparent" || index > 0
+			if mustBeTransparent {
+				transparent, visible, checkErr := nativePNGAlpha(result.Data)
+				if checkErr != nil || !transparent || !visible {
+					return nil, nil, "", nanoBanana3OutputError("Nano Banana 3 did not return a verified transparent PNG layer.")
+				}
+			}
+		}
+	} else if parsed != nil && parsed.Background == "transparent" {
+		for _, result := range results {
+			transparent, visible, checkErr := nativePNGAlpha(result.Data)
+			if checkErr != nil || !transparent || !visible {
+				return nil, nil, "", nanoBanana3OutputError("Nano Banana 3 did not return a verified transparent PNG. Please retry or remove the transparent background option.")
+			}
+		}
+	}
 	return results, sizes, firstSize, nil
+}
+
+const maxNanoBanana3AlphaDecodePixels = 70_000_000
+
+func nativePNGAlpha(data []byte) (transparent, visible bool, err error) {
+	if detectedImageContentType(data) != "image/png" {
+		return false, false, errors.New("image is not PNG")
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return false, false, err
+	}
+	if config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > maxNanoBanana3AlphaDecodePixels {
+		return false, false, errors.New("PNG dimensions exceed alpha validation limit")
+	}
+	decoded, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false, false, err
+	}
+	bounds := decoded.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			_, _, _, alpha := decoded.At(x, y).RGBA()
+			if alpha > 0 {
+				visible = true
+			}
+			if alpha < 0xffff {
+				transparent = true
+			}
+			if transparent && visible {
+				return true, true, nil
+			}
+		}
+	}
+	return transparent, visible, nil
 }
 
 func nativeImageDimensions(data []byte) string {
@@ -309,7 +394,7 @@ func (s *OpenAIGatewayService) writeNativeImagesResponse(c *gin.Context, resp *h
 	if sig, ok := nativeImageSignal(body, root); ok {
 		return OpenAIUsage{}, 0, nil, &OpenAIImagesUpstreamError{StatusCode: sig.Status, ErrorType: "upstream_error", Code: sig.Reason, Message: sanitizeUpstreamErrorMessage(sig.Message)}
 	}
-	results, sizes, firstSize, err := nativeGeminiImageResults(root)
+	results, sizes, firstSize, err := nativeGeminiImageResults(root, parsed)
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err
 	}

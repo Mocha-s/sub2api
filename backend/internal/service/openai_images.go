@@ -87,6 +87,8 @@ type OpenAIImagesRequest struct {
 	ResponseFormat           string
 	Quality                  string
 	Background               string
+	Layer                    bool
+	LayerMaxCount            int
 	OutputFormat             string
 	Moderation               string
 	InputFidelity            string
@@ -224,10 +226,11 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 		req.bodyHash = hex.EncodeToString(sum[:8])
 	}
 
+	layerFields := map[string]string{}
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err == nil && strings.EqualFold(mediaType, "multipart/form-data") {
 		req.Multipart = true
-		if parseErr := parseOpenAIImagesMultipartRequest(body, contentType, req); parseErr != nil {
+		if parseErr := parseOpenAIImagesMultipartRequest(body, contentType, req, layerFields); parseErr != nil {
 			return nil, parseErr
 		}
 	} else {
@@ -251,6 +254,27 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 		}
 	}
 	if err := validateCompatibleImagesModel(req.Model); err != nil {
+		return nil, err
+	}
+	if !req.Multipart && (req.IsEdits() || isNanoBanana3(req.Model)) {
+		if err := parseOpenAIImagesJSONInputs(body, req); err != nil {
+			return nil, err
+		}
+		if !isNanoBanana3(req.Model) && req.IsEdits() && len(req.InputImageURLs) == 0 {
+			return nil, fmt.Errorf("images[].image_url is required")
+		}
+	}
+	if req.Multipart && IsGeminiImagesFamily(req.Model) && req.IsEdits() && len(req.Uploads) == 0 {
+		return nil, fmt.Errorf("image file is required")
+	}
+	if !req.Multipart {
+		for _, name := range []string{"layer", "layer_max_count"} {
+			if v := gjson.GetBytes(body, name); v.Exists() {
+				layerFields[name] = v.Raw
+			}
+		}
+	}
+	if err := parseNanoBanana3Options(req, layerFields); err != nil {
 		return nil, err
 	}
 	if isMidjourneyImageGenerationModel(req.Model) && !req.Multipart {
@@ -315,28 +339,34 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 		v := int(partialImages.Int())
 		req.PartialImages = &v
 	}
-	if req.IsEdits() {
-		images := gjson.GetBytes(body, "images")
-		if images.Exists() {
-			if !images.IsArray() {
-				return fmt.Errorf("invalid images field type")
-			}
-			for _, item := range images.Array() {
-				if item.Type == gjson.String {
-					if imageURL := strings.TrimSpace(item.String()); imageURL != "" {
-						req.InputImageURLs = append(req.InputImageURLs, imageURL)
-					}
-					continue
-				}
-				if imageURL := strings.TrimSpace(item.Get("image_url").String()); imageURL != "" {
+	req.HasNativeOptions = hasOpenAINativeImageOptions(func(path string) bool {
+		return gjson.GetBytes(body, path).Exists()
+	})
+	return nil
+}
+
+func parseOpenAIImagesJSONInputs(body []byte, req *OpenAIImagesRequest) error {
+	if images := parseRawJSONView(body).Get("images"); images.Exists() {
+		if !images.IsArray() {
+			return fmt.Errorf("invalid images field type")
+		}
+		for item := range nativeImageArray(images) {
+			if item.Type == gjson.String {
+				if imageURL := strings.TrimSpace(item.String()); imageURL != "" {
 					req.InputImageURLs = append(req.InputImageURLs, imageURL)
-					continue
 				}
-				if item.Get("file_id").Exists() {
-					return fmt.Errorf("images[].file_id is not supported (use images[].image_url instead)")
-				}
+				continue
+			}
+			if imageURL := strings.TrimSpace(item.Get("image_url").String()); imageURL != "" {
+				req.InputImageURLs = append(req.InputImageURLs, imageURL)
+				continue
+			}
+			if item.Get("file_id").Exists() {
+				return fmt.Errorf("images[].file_id is not supported (use images[].image_url instead)")
 			}
 		}
+	}
+	if req.IsEdits() {
 		if maskImageURL := strings.TrimSpace(gjson.GetBytes(body, "mask.image_url").String()); maskImageURL != "" {
 			req.MaskImageURL = maskImageURL
 			req.HasMask = true
@@ -348,13 +378,10 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 			return fmt.Errorf("images[].image_url is required")
 		}
 	}
-	req.HasNativeOptions = hasOpenAINativeImageOptions(func(path string) bool {
-		return gjson.GetBytes(body, path).Exists()
-	})
 	return nil
 }
 
-func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *OpenAIImagesRequest) error {
+func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *OpenAIImagesRequest, layerFields map[string]string) error {
 	_, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		return fmt.Errorf("invalid multipart content-type: %w", err)
@@ -450,6 +477,8 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		case "background":
 			req.Background = value
 			req.HasNativeOptions = true
+		case "layer", "layer_max_count":
+			layerFields[name] = value
 		case "output_format":
 			req.OutputFormat = value
 			req.HasNativeOptions = true
@@ -485,7 +514,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		}
 	}
 
-	if len(req.Uploads) == 0 && req.IsEdits() {
+	if len(req.Uploads) == 0 && req.IsEdits() && !IsGeminiImagesFamily(req.Model) {
 		return fmt.Errorf("image file is required")
 	}
 	return nil
@@ -661,6 +690,16 @@ func (s *OpenAIGatewayService) ForwardImages(
 ) (*OpenAIForwardResult, error) {
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
+	}
+	if (parsed.Layer || (isNanoBanana3(parsed.Model) && parsed.Background == "transparent")) &&
+		(account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey) {
+		upstreamErr := &OpenAIImagesUpstreamError{
+			StatusCode: http.StatusBadRequest,
+			ErrorType:  "invalid_request_error",
+			Message:    "Nano Banana 3 layer splitting and transparent output require a Gemini API-key account.",
+		}
+		writeOpenAIImagesUpstreamErrorResponse(c, upstreamErr)
+		return nil, upstreamErr
 	}
 	switch account.Type {
 	case AccountTypeAPIKey:
@@ -847,8 +886,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 					ResponseHeaders:            resp.Header.Clone(),
 					Duration:                   time.Since(startTime),
 					FirstTokenMs:               ttft,
-					ImageCount:                 parsed.N,
-					RequestedImageCount:        parsed.N,
+					ImageCount:                 imageBillingCount(parsed, streamCount),
+					RequestedImageCount:        imageBillingCount(parsed, streamCount),
 					DeliveredImageCount:        streamCount,
 					ImageSize:                  parsed.SizeTier,
 					ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
@@ -872,8 +911,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			ResponseHeaders:            resp.Header.Clone(),
 			Duration:                   time.Since(startTime),
 			FirstTokenMs:               firstTokenMs,
-			ImageCount:                 parsed.N,
-			RequestedImageCount:        parsed.N,
+			ImageCount:                 imageBillingCount(parsed, deliveredImageCount),
+			RequestedImageCount:        imageBillingCount(parsed, deliveredImageCount),
 			DeliveredImageCount:        deliveredImageCount,
 			ImageSize:                  parsed.SizeTier,
 			ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
@@ -911,8 +950,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			ResponseHeaders:            resp.Header.Clone(),
 			Duration:                   time.Since(startTime),
 			FirstTokenMs:               firstTokenMs,
-			ImageCount:                 parsed.N,
-			RequestedImageCount:        parsed.N,
+			ImageCount:                 imageBillingCount(parsed, deliveredImageCount),
+			RequestedImageCount:        imageBillingCount(parsed, deliveredImageCount),
 			DeliveredImageCount:        deliveredImageCount,
 			ImageSize:                  parsed.SizeTier,
 			ImageBillingTierCandidates: parsed.MidjourneyTierCandidates,
@@ -920,6 +959,16 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			ImageOutputSizes:           nonStreamSizes,
 		}, nil
 	}
+}
+
+func imageBillingCount(parsed *OpenAIImagesRequest, delivered int) int {
+	if parsed != nil && parsed.Layer {
+		return delivered
+	}
+	if parsed == nil {
+		return 0
+	}
+	return parsed.N
 }
 
 func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
