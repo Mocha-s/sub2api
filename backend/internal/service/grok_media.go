@@ -31,6 +31,8 @@ const (
 	GrokMediaEndpointVideosExtensions  GrokMediaEndpoint = "videos_extensions"
 	GrokMediaEndpointVideoStatus       GrokMediaEndpoint = "video_status"
 	GrokMediaEndpointVideoContent      GrokMediaEndpoint = "video_content"
+	GrokMediaEndpointMJImagine         GrokMediaEndpoint = "midjourney_imagine"
+	GrokMediaEndpointMJTaskFetch       GrokMediaEndpoint = "midjourney_task_fetch"
 
 	// Official xAI Imagine image-edit limit.
 	grokMediaMaxEditSourceImages = 3
@@ -41,7 +43,15 @@ func (e GrokMediaEndpoint) RequiresRequestBody() bool {
 }
 
 func (e GrokMediaEndpoint) IsVideoLookupRequest() bool {
-	return e == GrokMediaEndpointVideoStatus || e == GrokMediaEndpointVideoContent || e == SeedanceEndpointStatus || e == SeedanceEndpointDelete
+	return e == GrokMediaEndpointVideoStatus || e == GrokMediaEndpointVideoContent || e == SeedanceEndpointStatus || e == SeedanceEndpointDelete || e == GrokMediaEndpointMJTaskFetch
+}
+
+func (e GrokMediaEndpoint) IsMidjourneyNative() bool {
+	return e == GrokMediaEndpointMJImagine || e == GrokMediaEndpointMJTaskFetch
+}
+
+func (e GrokMediaEndpoint) IsMidjourneyNativeCreate() bool {
+	return e == GrokMediaEndpointMJImagine
 }
 
 func (e GrokMediaEndpoint) IsGenerationRequest() bool {
@@ -49,7 +59,7 @@ func (e GrokMediaEndpoint) IsGenerationRequest() bool {
 		return true
 	}
 	switch e {
-	case GrokMediaEndpointImagesGenerations, GrokMediaEndpointImagesEdits, GrokMediaEndpointVideosGenerations, GrokMediaEndpointVideosEdits, GrokMediaEndpointVideosExtensions:
+	case GrokMediaEndpointImagesGenerations, GrokMediaEndpointImagesEdits, GrokMediaEndpointVideosGenerations, GrokMediaEndpointVideosEdits, GrokMediaEndpointVideosExtensions, GrokMediaEndpointMJImagine:
 		return true
 	default:
 		return false
@@ -292,6 +302,14 @@ func GrokMediaVideoRequestSessionHash(requestID string, userID, apiKeyID int64) 
 	}
 	ownerSeed := fmt.Sprintf("%d:%d:%s", userID, apiKeyID, requestID)
 	return "grok-video:" + DeriveSessionHashFromSeed(ownerSeed)
+}
+
+func MidjourneyNativeTaskSessionHash(taskID string, userID, apiKeyID int64) string {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || userID <= 0 || apiKeyID <= 0 {
+		return ""
+	}
+	return "midjourney-native:" + DeriveSessionHashFromSeed(fmt.Sprintf("%d:%d:%s", userID, apiKeyID, taskID))
 }
 
 func (s *OpenAIGatewayService) BindGrokMediaVideoRequestAccount(
@@ -643,6 +661,72 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 	}
 }
 
+type midjourneyNativeTaskBinderContextKeyType struct{}
+
+type MidjourneyNativeTaskBindingError struct {
+	TaskID string
+	Err    error
+}
+
+func (e *MidjourneyNativeTaskBindingError) Error() string {
+	if e == nil {
+		return "Midjourney task binding failed"
+	}
+	return fmt.Sprintf("Midjourney task binding failed for task %s: %v", e.TaskID, e.Err)
+}
+
+func (e *MidjourneyNativeTaskBindingError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+const midjourneyNativeImaginePath = "/mj/submit/imagine"
+
+var midjourneyNativeTaskBinderContextKey midjourneyNativeTaskBinderContextKeyType
+
+// WithMidjourneyNativeTaskBinder installs the owner/account binding callback
+// used after a native imagine task is accepted and before its receipt is sent.
+func WithMidjourneyNativeTaskBinder(ctx context.Context, bind func(string) error) context.Context {
+	return context.WithValue(ctx, midjourneyNativeTaskBinderContextKey, bind)
+}
+
+func midjourneyNativeTaskSuffix(requestID string, endpoint GrokMediaEndpoint) string {
+	if endpoint == GrokMediaEndpointMJImagine {
+		return midjourneyNativeImaginePath
+	}
+	return "/mj/task/" + url.PathEscape(strings.TrimSpace(requestID)) + "/fetch"
+}
+
+func (s *OpenAIGatewayService) buildMidjourneyNativeURL(account *Account, endpoint GrokMediaEndpoint, requestID string) (string, error) {
+	if account == nil || strings.TrimSpace(account.GetOpenAIBaseURL()) == "" {
+		return "", fmt.Errorf("Midjourney native protocol requires an OpenAI account base URL")
+	}
+	baseURL, err := s.validateUpstreamBaseURL(account.GetOpenAIBaseURL())
+	if err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return "", fmt.Errorf("invalid Midjourney account base URL")
+	}
+	path := strings.TrimRight(parsed.Path, "/")
+	lastSegment := path
+	if slash := strings.LastIndex(path, "/"); slash >= 0 {
+		lastSegment = path[slash+1:]
+	}
+	if openAIBaseURLHasVersionSuffix(path) {
+		path = strings.TrimSuffix(path, "/"+lastSegment)
+	}
+	parsed.Path = path
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	target := buildOpenAIEndpointURL(parsed.String(), midjourneyNativeTaskSuffix(requestID, endpoint))
+	return s.validateUpstreamBaseURL(target)
+}
+
 func (s *OpenAIGatewayService) ForwardGrokMedia(
 	ctx context.Context,
 	c *gin.Context,
@@ -656,7 +740,11 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	if account == nil {
 		return nil, fmt.Errorf("grok account is required")
 	}
-	if account.Platform != PlatformGrok {
+	if endpoint.IsMidjourneyNative() {
+		if account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
+			return nil, fmt.Errorf("Midjourney native protocol requires an OpenAI API-key account")
+		}
+	} else if account.Platform != PlatformGrok {
 		return nil, fmt.Errorf("account platform %s is not supported for grok media", account.Platform)
 	}
 
@@ -667,9 +755,17 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	if endpoint == GrokMediaEndpointVideoContent {
 		return s.forwardGrokMediaVideoContent(ctx, c, account, token, requestID, startTime)
 	}
-	targetURL, err := buildGrokMediaURL(account, s.cfg, endpoint, requestID)
+	var targetURL string
+	if endpoint.IsMidjourneyNative() {
+		targetURL, err = s.buildMidjourneyNativeURL(account, endpoint, requestID)
+	} else {
+		targetURL, err = buildGrokMediaURL(account, s.cfg, endpoint, requestID)
+	}
 	if err != nil {
 		return nil, err
+	}
+	if endpoint.IsMidjourneyNative() {
+		SetActualOpenAIUpstreamEndpoint(c, midjourneyNativeTaskSuffix(requestID, endpoint))
 	}
 
 	body, contentType, err = prepareGrokMediaForwardBody(endpoint, body, contentType)
@@ -681,8 +777,12 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		return nil, err
 	}
 	requestInfo := ParseGrokMediaRequest(contentType, body)
+	if endpoint.IsMidjourneyNative() {
+		requestInfo.Model = "midjourney"
+		requestInfo.Prompt = strings.TrimSpace(gjson.GetBytes(body, "prompt").String())
+	}
 	upstreamModel := requestInfo.Model
-	if endpoint.RequiresRequestBody() && gjson.ValidBytes(body) {
+	if endpoint.RequiresRequestBody() && !endpoint.IsMidjourneyNative() && gjson.ValidBytes(body) {
 		if mappedModel := strings.TrimSpace(account.GetMappedModel(requestInfo.Model)); mappedModel != "" {
 			upstreamModel = mappedModel
 		}
@@ -693,9 +793,11 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 			}
 		}
 	}
-	body, contentType, err = sanitizeGrokMediaForwardBody(endpoint, body, contentType)
-	if err != nil {
-		return nil, err
+	if !endpoint.IsMidjourneyNative() {
+		body, contentType, err = sanitizeGrokMediaForwardBody(endpoint, body, contentType)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var bodyReader io.Reader
@@ -738,11 +840,16 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	requestIDHeader := firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id"))
 	requestModel := requestInfo.Model
 	if resp.StatusCode >= 400 {
+		if endpoint.IsMidjourneyNative() {
+			return s.handleOpenAIImagesErrorResponse(ctx, resp, c, account, requestModel)
+		}
 		return s.handleGrokMediaErrorResponse(ctx, resp, c, account, requestIDHeader, requestModel)
 	}
 
 	ClearImageTaskLogUpstreamResponse(c)
-	s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, requestModel), account, resp.Header, resp.StatusCode)
+	if !endpoint.IsMidjourneyNative() {
+		s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, requestModel), account, resp.Header, resp.StatusCode)
+	}
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
 		return nil, err
@@ -765,8 +872,45 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 			grokMediaContentProxyURL(c, requestID),
 		)
 	}
-	writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
 	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
+	if endpoint.IsMidjourneyNativeCreate() {
+		usage.ImageBillingTierCandidates = midjourneyTierCandidatesFromJSON(body)
+		if usage.ImageCount > 0 && usage.ResponseID != "" {
+			binder, ok := ctx.Value(midjourneyNativeTaskBinderContextKey).(func(string) error)
+			var bindErr error
+			if !ok || binder == nil {
+				bindErr = fmt.Errorf("Midjourney task binding is unavailable")
+			} else {
+				bindErr = binder(usage.ResponseID)
+				if bindErr != nil {
+					bindErr = binder(usage.ResponseID)
+				}
+			}
+			if bindErr != nil {
+				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+					ProxyID:            opsUpstreamProxyID(account),
+					ProxyName:          opsUpstreamProxyName(account),
+					Platform:           account.Platform,
+					AccountID:          account.ID,
+					AccountName:        account.Name,
+					UpstreamStatusCode: resp.StatusCode,
+					UpstreamRequestID:  requestIDHeader,
+					UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
+					Kind:               "midjourney_native_task_binding_failed",
+					Message:            fmt.Sprintf("upstream accepted Midjourney task %s but local account binding failed after retry: %v", usage.ResponseID, bindErr),
+				})
+				bindingError := &MidjourneyNativeTaskBindingError{TaskID: usage.ResponseID, Err: bindErr}
+				writeOpenAIImagesUpstreamErrorResponse(c, &OpenAIImagesUpstreamError{
+					StatusCode: http.StatusServiceUnavailable,
+					ErrorType:  "upstream_error",
+					Code:       "midjourney_task_binding_failed",
+					Message:    "Midjourney accepted the task, but its result is temporarily unavailable.",
+				})
+				return nil, bindingError
+			}
+		}
+	}
+	writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
 	resultModel := requestModel
 	resultBillingModel := requestModel
 	if endpoint == GrokMediaEndpointVideoStatus {
@@ -779,22 +923,23 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		}
 	}
 	return &OpenAIForwardResult{
-		RequestID:            requestIDHeader,
-		UpstreamHeaders:      resp.Header,
-		ResponseID:           usage.ResponseID,
-		Usage:                usage.Usage,
-		Model:                resultModel,
-		BillingModel:         resultBillingModel,
-		UpstreamModel:        upstreamModel,
-		ResponseHeaders:      resp.Header.Clone(),
-		Duration:             time.Since(startTime),
-		ImageCount:           usage.ImageCount,
-		ImageSize:            usage.ImageSize,
-		ImageInputSize:       usage.ImageInputSize,
-		ImageOutputSizes:     usage.ImageOutputSizes,
-		VideoCount:           usage.VideoCount,
-		VideoResolution:      usage.VideoResolution,
-		VideoDurationSeconds: usage.VideoDurationSeconds,
+		RequestID:                  requestIDHeader,
+		UpstreamHeaders:            resp.Header,
+		ResponseID:                 usage.ResponseID,
+		Usage:                      usage.Usage,
+		Model:                      resultModel,
+		BillingModel:               resultBillingModel,
+		UpstreamModel:              upstreamModel,
+		ResponseHeaders:            resp.Header.Clone(),
+		Duration:                   time.Since(startTime),
+		ImageCount:                 usage.ImageCount,
+		ImageSize:                  usage.ImageSize,
+		ImageInputSize:             usage.ImageInputSize,
+		ImageOutputSizes:           usage.ImageOutputSizes,
+		ImageBillingTierCandidates: usage.ImageBillingTierCandidates,
+		VideoCount:                 usage.VideoCount,
+		VideoResolution:            usage.VideoResolution,
+		VideoDurationSeconds:       usage.VideoDurationSeconds,
 	}, nil
 }
 
@@ -1196,17 +1341,18 @@ func NormalizeGrokMediaModelForEndpoint(endpoint GrokMediaEndpoint, model string
 }
 
 type grokMediaUsageMetadata struct {
-	ResponseID           string
-	Usage                OpenAIUsage
-	Model                string
-	BillingModel         string
-	ImageCount           int
-	ImageSize            string
-	ImageInputSize       string
-	ImageOutputSizes     []string
-	VideoCount           int
-	VideoResolution      string
-	VideoDurationSeconds int
+	ResponseID                 string
+	Usage                      OpenAIUsage
+	Model                      string
+	BillingModel               string
+	ImageCount                 int
+	ImageSize                  string
+	ImageInputSize             string
+	ImageOutputSizes           []string
+	ImageBillingTierCandidates []string
+	VideoCount                 int
+	VideoResolution            string
+	VideoDurationSeconds       int
 }
 
 func grokMediaUsageFromResponse(endpoint GrokMediaEndpoint, requestInfo GrokMediaRequestInfo, responseBody []byte) grokMediaUsageMetadata {
@@ -1218,6 +1364,11 @@ func grokMediaUsageFromResponse(endpoint GrokMediaEndpoint, requestInfo GrokMedi
 		meta.ImageSize = requestInfo.SizeTier
 		meta.ImageInputSize = requestInfo.Size
 		meta.ImageOutputSizes = collectOpenAIResponseImageOutputSizesFromJSONBytes(responseBody)
+	case GrokMediaEndpointMJImagine:
+		meta.ResponseID = strings.TrimSpace(gjson.GetBytes(responseBody, "result").String())
+		if gjson.GetBytes(responseBody, "code").Int() == 1 && meta.ResponseID != "" {
+			meta.ImageCount = 1
+		}
 	case GrokMediaEndpointVideosGenerations, GrokMediaEndpointVideosEdits, GrokMediaEndpointVideosExtensions:
 		// Async video: capture request_id + create-time pricing params only.
 		// Billable VideoCount is set later when status polling observes video.url.

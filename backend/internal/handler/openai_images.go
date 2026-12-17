@@ -170,7 +170,12 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
-	defer inflightDone()
+	releaseInflightOnReturn := true
+	defer func() {
+		if releaseInflightOnReturn {
+			inflightDone()
+		}
+	}()
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
 	requestCtx := service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context()))
@@ -427,7 +432,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		}
 		sessionID := service.ExtractClientSessionID(c)
 		pricingAt := service.OpenAIPricingAtFromContext(c.Request.Context())
-		h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+		recordUsage := func(ctx context.Context) {
 			if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 				Result:             result,
 				APIKey:             apiKey,
@@ -468,7 +473,17 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				}
 				recordImageOutputMissing(h.opsService, requestID, apiKey, account, clientRequestModel, result.UpstreamModel, result.RequestedImageCount, result.DeliveredImageCount, refund, refundErr)
 			}
-		})
+		}
+		if c.GetBool(asyncImageExecutionKey) {
+			c.Set(asyncImageBillingFinalizerKey, &asyncImageBillingFinalizer{
+				parent:  c.Request.Context(),
+				record:  recordUsage,
+				release: inflightDone,
+			})
+			releaseInflightOnReturn = false
+		} else {
+			h.submitMandatoryUsageRecordTask(c.Request.Context(), recordUsage)
+		}
 
 		reqLog.Debug("openai.images.request_completed",
 			zap.Int64("account_id", account.ID),

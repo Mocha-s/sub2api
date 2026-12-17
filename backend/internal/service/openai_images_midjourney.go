@@ -39,7 +39,16 @@ func midjourneyTierCandidatesFromJSON(body []byte) []string {
 	if hd.Type == gjson.True || hd.Type == gjson.False {
 		hdValue = hd.String()
 	}
-	return midjourneyTierCandidatesFromFields(operation, gjson.GetBytes(body, "speed").String(), gjson.GetBytes(body, "prompt").String(), hdValue)
+	candidates := midjourneyTierCandidatesFromFields(operation, gjson.GetBytes(body, "speed").String(), gjson.GetBytes(body, "prompt").String(), hdValue)
+	resolution := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "resolution").String()))
+	if resolution == "4k" {
+		// V9 4K is the only resolution with a distinct request price on the
+		// documented third-party line. Keep regular speed/HD aliases as fallbacks.
+		candidates = append([]string{"4k"}, candidates...)
+	} else if resolution == "2k" && !slices.Contains(candidates, "hd") {
+		candidates = append(candidates, "hd")
+	}
+	return candidates
 }
 
 func midjourneyTierCandidatesFromFields(operation, speed, prompt, hd string) []string {

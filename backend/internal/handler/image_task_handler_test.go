@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +17,17 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type asyncImageTestStorage struct {
+	err error
+}
+
+func (s asyncImageTestStorage) Save(context.Context, string, string, []byte) (string, error) {
+	if s.err != nil {
+		return "", s.err
+	}
+	return "https://images.example.test/result.png", nil
+}
 
 type asyncImageMemoryStore struct {
 	mu    sync.RWMutex
@@ -148,6 +161,96 @@ func TestGeminiUnifiedAsyncSubmitAndPoll(t *testing.T) {
 	}
 }
 
+func TestAsyncImageBillingWaitsForOffloadAndRunsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		storageErr  error
+		wantStatus  string
+		wantRecord  int
+		wantRelease int
+	}{
+		{name: "offload failed", storageErr: errors.New("object storage unavailable"), wantStatus: service.ImageTaskStatusFailed, wantRecord: 1, wantRelease: 1},
+		{name: "offload succeeded", wantStatus: service.ImageTaskStatusCompleted, wantRecord: 1, wantRelease: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
+			uploader := service.NewImageResultUploader(asyncImageTestStorage{err: tc.storageErr}, "images/", 1<<20, nil)
+			tasks := service.NewImageTaskServiceWithUploader(store, uploader, time.Hour, time.Minute)
+			var mu sync.Mutex
+			recordCalls, releaseCalls := 0, 0
+			payload := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfake png"))
+			h := &AsyncImageHandler{tasks: tasks}
+			h.execute = func(_ string, c *gin.Context) {
+				c.Set(asyncImageBillingFinalizerKey, &asyncImageBillingFinalizer{
+					record: func(context.Context) {
+						mu.Lock()
+						recordCalls++
+						mu.Unlock()
+					},
+					release: func() {
+						mu.Lock()
+						releaseCalls++
+						mu.Unlock()
+					},
+				})
+				c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"b64_json": payload}}})
+			}
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 9, UserID: 7,
+					Group: &service.Group{ID: 1, Platform: service.PlatformOpenAI, AllowImageGeneration: true}})
+			})
+			router.POST("/v1/images/generations/async", h.Submit)
+			req := httptest.NewRequest(http.MethodPost, "/v1/images/generations/async", strings.NewReader(`{"model":"gpt-image-1","prompt":"draw"}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			var accepted struct {
+				TaskID string `json:"task_id"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &accepted))
+			owner := service.ImageTaskOwner{UserID: 7, APIKeyID: 9}
+			require.Eventually(t, func() bool {
+				got, err := tasks.Get(context.Background(), owner, accepted.TaskID)
+				return err == nil && got.Status == tc.wantStatus
+			}, time.Second, time.Millisecond)
+			require.Eventually(t, func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return recordCalls == tc.wantRecord && releaseCalls == tc.wantRelease
+			}, time.Second, time.Millisecond)
+			mu.Lock()
+			require.Equal(t, tc.wantRecord, recordCalls)
+			require.Equal(t, tc.wantRelease, releaseCalls)
+			mu.Unlock()
+		})
+	}
+}
+
+func TestAsyncImageBillingFinalizerIsIdempotent(t *testing.T) {
+	var mu sync.Mutex
+	recordCalls, releaseCalls := 0, 0
+	finalizer := &asyncImageBillingFinalizer{
+		record: func(context.Context) {
+			mu.Lock()
+			recordCalls++
+			mu.Unlock()
+		},
+		release: func() {
+			mu.Lock()
+			releaseCalls++
+			mu.Unlock()
+		},
+	}
+	finalizer.finish(context.Background(), true)
+	finalizer.finish(context.Background(), true)
+	finalizer.finish(context.Background(), false)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, recordCalls)
+	require.Equal(t, 1, releaseCalls)
+}
 
 // When object storage is not configured the feature is fully disabled: the
 // endpoints must return 404 without creating a task or writing to Redis.

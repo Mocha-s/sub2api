@@ -346,9 +346,11 @@ func parseGeminiImageOptions(req *OpenAIImagesRequest, fields map[string]string)
 		}
 	}
 	legacyQualityAlias := isLegacyOpenAIQualityAlias(req.Model, req.Quality)
+	qualityDefaulted := false
 	if IsUnifiedGeminiImageModel(req.Model) && !legacyQualityAlias {
 		if req.Quality == "" {
 			req.Quality = "1k"
+			qualityDefaulted = true
 			if req.Task == "UPSCALE" {
 				req.Quality = "2k"
 			}
@@ -374,17 +376,22 @@ func parseGeminiImageOptions(req *OpenAIImagesRequest, fields map[string]string)
 	}
 	if IsUnifiedGeminiImageModel(req.Model) {
 		size := strings.ToLower(strings.TrimSpace(req.Size))
-		// Nano Banana 3 previously accepted WIDTHxHEIGHT and converted it to
-		// imageSize plus a discrete aspect ratio for the Gemini request.
-		// Keep that input form working while newer model contracts stay discrete.
-		if size != "" && size != "auto" && !geminiImageAspectRatios(req.Model)[size] && !isNanoBanana3(req.Model) {
-			if strings.EqualFold(NormalizeGeminiModelID(req.Model), "gemini-3-pro-image") {
-				return errors.New("size must be auto or a standard gemini-3-pro-image aspect ratio")
+		if size != "" && size != "auto" && !geminiImageAspectRatios(req.Model)[size] {
+			if _, _, pixelSize := parseImageBillingDimensions(size); !pixelSize {
+				if strings.EqualFold(NormalizeGeminiModelID(req.Model), "gemini-3-pro-image") {
+					return errors.New("size must be auto or a standard gemini-3-pro-image aspect ratio")
+				}
+				return errors.New("unsupported Nano Banana 3 aspect ratio")
 			}
-			return errors.New("unsupported Nano Banana 3 aspect ratio")
 		}
 	}
-	geometry, err := geminiImagesGeometry(req.Size, req.Quality)
+	geometryQuality := req.Quality
+	if qualityDefaulted {
+		if _, _, pixelSize := parseImageBillingDimensions(req.Size); pixelSize {
+			geometryQuality = ""
+		}
+	}
+	geometry, err := geminiImagesGeometry(req.Size, geometryQuality)
 	if err != nil {
 		return err
 	}
@@ -394,6 +401,11 @@ func parseGeminiImageOptions(req *OpenAIImagesRequest, fields map[string]string)
 				return errors.New("size must be auto or a standard gemini-3-pro-image aspect ratio")
 			}
 			return errors.New("unsupported Nano Banana 3 aspect ratio")
+		}
+	}
+	if qualityDefaulted {
+		if _, _, pixelSize := parseImageBillingDimensions(req.Size); pixelSize && geometry["imageSize"] != "" {
+			req.Quality = strings.ToLower(geometry["imageSize"])
 		}
 	}
 	qualityTier := req.Quality

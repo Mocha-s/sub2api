@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestSeedanceAPIV1AdapterCreateConvertsRequestAndParsesAcceptedResponse(t *testing.T) {
@@ -58,6 +59,22 @@ func TestSeedanceAPIV1AdapterConvertsSizeToResolutionAndRatio(t *testing.T) {
 	body, err := seedanceCreateBody([]byte(`{"model":"seedance2.5-bl-720p","prompt":"city","size":"1280x720"}`), "seedance2.5-bl-720p")
 	require.NoError(t, err)
 	require.JSONEq(t, `{"model":"seedance2.5-bl-720p","prompt":"city","resolution":"720p","ratio":"16:9"}`, string(body))
+}
+
+func TestSeedanceAPIV1NormalizesRatioDelimiters(t *testing.T) {
+	for _, ratio := range []string{"16:9", "16/9", "16x9", "16X9"} {
+		body, err := seedanceCreateBody([]byte(`{"model":"seedance-2.5","prompt":"city","ratio":"`+ratio+`"}`), "seedance-2.5")
+		require.NoError(t, err)
+		require.Equal(t, "16:9", gjson.GetBytes(body, "ratio").String(), ratio)
+	}
+	_, err := seedanceCreateBody([]byte(`{"model":"seedance-2.5","prompt":"city","ratio":"landscape"}`), "seedance-2.5")
+	require.ErrorContains(t, err, "ratio must use WIDTH:HEIGHT format")
+}
+
+func TestSeedanceAPIV1PrefersExplicitResolutionOverLegacySize(t *testing.T) {
+	body, err := seedanceCreateBody([]byte(`{"model":"seedance-2.5","prompt":"city","size":"auto","resolution":"720p","ratio":"16/9"}`), "seedance-2.5")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"seedance-2.5","prompt":"city","resolution":"720p","ratio":"16:9"}`, string(body))
 }
 
 func TestSeedanceAPIV1VideoAdapterEstimateReturnsMappedMetadata(t *testing.T) {

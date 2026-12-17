@@ -130,6 +130,18 @@ func TestGatewayRoutesOpenAIImagesPathsAreRegistered(t *testing.T) {
 	}
 }
 
+func TestGatewayRoutesMidjourneyNativePathsAreRegistered(t *testing.T) {
+	router := newGatewayRoutesTestRouter()
+	registered := make(map[string]bool)
+	for _, route := range router.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+	require.True(t, registered[http.MethodPost+" /v1/mj/submit/imagine"])
+	require.True(t, registered[http.MethodGet+" /v1/mj/task/:task_id/fetch"])
+	require.True(t, registered[http.MethodPost+" /mj/submit/imagine"])
+	require.True(t, registered[http.MethodGet+" /mj/task/:task_id/fetch"])
+}
+
 func TestGatewayRoutesGeminiNanoBananaUsesImagesHandler(t *testing.T) {
 	router := newGatewayRoutesTestRouter(service.PlatformGemini)
 	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"nano-banana-pro-4k","prompt":"draw a cat"}`))

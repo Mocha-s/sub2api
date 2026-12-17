@@ -74,16 +74,20 @@ func TestCangyuanMidjourneyReferences(t *testing.T) {
 		{"mj2_without_references", openAIImagesGenerationsEndpoint, "mj2-midjourney", "", ``, mjAIBase, openAIImagesGenerationsEndpoint, "draw", nil},
 		{"mj2_edits_without_references", openAIImagesEditsEndpoint, "mj2-midjourney", "", ``, mjAIBase, openAIImagesGenerationsEndpoint, "draw", nil},
 		{"mapped_to_mj2", openAIImagesGenerationsEndpoint, "midjourney", "mj2-midjourney", `"images":[{"image_url":"` + first + `"}]`, mjAIBase, openAIImagesEditsEndpoint, "draw", []string{first}},
-		{"mj_to_generations", openAIImagesEditsEndpoint, "midjourney", "", `"images":[{"image_url":"` + first + `"},"` + second + `"]`, mjAIBase, openAIImagesGenerationsEndpoint, "draw --ar 9:16", []string{first, second}},
-		{"mj_inline", openAIImagesGenerationsEndpoint, "midjourney", "", `"images":["` + first + `",{"image_url":"` + dataURL + `"}]`, "https://direct-api.cangyuansuanli.cn", openAIImagesGenerationsEndpoint, "draw --ar 9:16", []string{first, dataURL}},
-		{"mj_base64", openAIImagesEditsEndpoint, "midjourney", "", `"images":["` + png + `"]`, "https://direct-api.cangyuansuanli.cn", openAIImagesGenerationsEndpoint, "draw --ar 9:16", []string{png}},
+		{"mj_to_generations", openAIImagesEditsEndpoint, "midjourney", "", `"images":[{"image_url":"` + first + `"},"` + second + `"]`, mjAIBase, openAIImagesGenerationsEndpoint, "draw", []string{first, second}},
+		{"mj_inline", openAIImagesGenerationsEndpoint, "midjourney", "", `"images":["` + first + `",{"image_url":"` + dataURL + `"}]`, "https://direct-api.cangyuansuanli.cn", openAIImagesGenerationsEndpoint, "draw", []string{first, dataURL}},
+		{"mj_base64", openAIImagesEditsEndpoint, "midjourney", "", `"images":["` + png + `"]`, "https://direct-api.cangyuansuanli.cn", openAIImagesGenerationsEndpoint, "draw", []string{png}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fields := ""
 			if tc.fields != "" {
 				fields = "," + tc.fields
 			}
-			body := []byte(`{"model":"` + tc.model + `","prompt":"draw","size":"1152x2048","speed":"fast","response_format":"url","async":false` + fields + `}`)
+			speed := `,"speed":"fast"`
+			if tc.model == "mj2-midjourney" {
+				speed = ""
+			}
+			body := []byte(`{"model":"` + tc.model + `","prompt":"draw","size":"9:16"` + speed + `,"response_format":"url","async":false` + fields + `}`)
 			up, c, _, err := forwardCangyuanMJ(t, body, "application/json", tc.endpoint, mjAIBase+"/v1", tc.mapped)
 			require.NoError(t, err)
 			require.Len(t, up.reqs, 2)
@@ -107,13 +111,9 @@ func TestCangyuanMidjourneyReferences(t *testing.T) {
 			if tc.model == "mj2-midjourney" || tc.mapped == "mj2-midjourney" {
 				require.Equal(t, "mj2-midjourney", got.Get("model").String())
 				require.False(t, got.Get("speed").Exists())
-				if hasMJ2PromptAspectOption(tc.prompt) {
-					require.False(t, got.Get("size").Exists())
-				} else {
-					require.Equal(t, "9:16", got.Get("size").String())
-				}
+				require.Equal(t, "9:16", got.Get("size").String())
 			} else {
-				require.False(t, got.Get("size").Exists())
+				require.Equal(t, "9:16", got.Get("size").String())
 				require.Equal(t, "fast", got.Get("speed").String())
 			}
 		})
@@ -130,6 +130,53 @@ func TestCangyuanMJ2ContractsAreScopedToImagine(t *testing.T) {
 	require.Empty(t, normalizedMJ2Size("7:8"))
 	require.Empty(t, normalizedMJ2Size("auto"))
 	require.Empty(t, normalizedMJ2Size("not-a-size"))
+}
+
+func TestCangyuanNiji8Contract(t *testing.T) {
+	inline := "data:image/png;base64," + base64.StdEncoding.EncodeToString(b64BackfillPNGBytes)
+	body := []byte(`{"model":"midjourney-niji8","prompt":"anime cat","size":"16:9","quality":"hd","n":9,"response_format":"b64_json","images":["` + inline + `"]}`)
+	up, _, _, err := forwardCangyuanMJ(t, body, "application/json", openAIImagesGenerationsEndpoint, mjAIBase+"/v1", "")
+	require.NoError(t, err)
+	require.Len(t, up.reqs, 2)
+	require.Equal(t, "https://direct-api.cangyuansuanli.cn/v1/images/edits", up.reqs[0].URL.String())
+	got := gjson.ParseBytes(up.bodies[0])
+	require.Equal(t, "midjourney-niji8", got.Get("model").String())
+	require.Equal(t, "anime cat", got.Get("prompt").String())
+	require.Equal(t, int64(4), got.Get("n").Int())
+	require.Equal(t, "16:9", got.Get("size").String())
+	require.Equal(t, "hd", got.Get("quality").String())
+	require.Equal(t, "b64_json", got.Get("response_format").String())
+	require.Equal(t, inline, got.Get("images.0").String())
+	// Four returned images remain one fixed-price request.
+	require.Equal(t, 1, imageBillingCount(&OpenAIImagesRequest{N: 1}, 4))
+}
+
+func TestCangyuanMJ2Base64ReferencesUseDirectNode(t *testing.T) {
+	inline := "data:image/png;base64," + base64.StdEncoding.EncodeToString(b64BackfillPNGBytes)
+	body := []byte(`{"model":"mj2-midjourney","prompt":"cinematic portrait","images":["` + inline + `"]}`)
+	up, _, _, err := forwardCangyuanMJ(t, body, "application/json", openAIImagesGenerationsEndpoint, mjAIBase, "")
+	require.NoError(t, err)
+	require.Len(t, up.reqs, 2)
+	require.Equal(t, "https://direct-api.cangyuansuanli.cn/v1/images/edits", up.reqs[0].URL.String())
+	require.Equal(t, inline, gjson.GetBytes(up.bodies[0], "images.0").String())
+}
+
+func TestCangyuanNiji8RejectsMissingReferenceAndUnsupportedOptionsBeforeUpstream(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, body string
+	}{
+		{"edit_without_reference", openAIImagesEditsEndpoint, `{"model":"midjourney-niji8","prompt":"anime cat","size":"1:1","quality":"auto"}`},
+		{"hd_unsupported_ratio", openAIImagesGenerationsEndpoint, `{"model":"midjourney-niji8","prompt":"anime cat","size":"14:1","quality":"hd"}`},
+		{"legacy_ar_suffix", openAIImagesGenerationsEndpoint, `{"model":"midjourney-niji8","prompt":"anime cat --ar 16:9"}`},
+		{"legacy_hd_suffix", openAIImagesGenerationsEndpoint, `{"model":"midjourney-niji8","prompt":"anime cat --hd=2k"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up, _, rec, err := forwardCangyuanMJ(t, []byte(tc.body), "application/json", tc.endpoint, mjAIBase, "")
+			require.Error(t, err)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Empty(t, up.reqs)
+		})
+	}
 }
 
 func TestCangyuanMidjourneyInvalidReferencesNeverSubmitted(t *testing.T) {

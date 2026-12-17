@@ -109,6 +109,33 @@ func TestMediaRetentionImageCleanupBoundAndLateWrites(t *testing.T) {
 	require.Zero(t, count, "late completion must not resurrect an abandoned, physically deleted image log")
 }
 
+func TestMidjourneyNativeTaskBindingPersistsByOwnerAndExpires(t *testing.T) {
+	ctx := context.Background()
+	f := newVideoSettlementFixture(t, false, false)
+	repo := NewMidjourneyNativeTaskBindingRepository(integrationDB)
+	taskID := "mj_" + uuid.NewString()
+	require.NoError(t, repo.SaveMidjourneyNativeTaskBinding(ctx, taskID, f.groupID, f.userID, f.apiKeyID, f.accountID, time.Now().Add(time.Hour)))
+	accountID, err := repo.GetMidjourneyNativeTaskAccountID(ctx, taskID, f.groupID, f.userID, f.apiKeyID)
+	require.NoError(t, err)
+	require.Equal(t, f.accountID, accountID)
+	_, err = repo.GetMidjourneyNativeTaskAccountID(ctx, taskID, f.groupID, f.userID+1, f.apiKeyID)
+	require.ErrorIs(t, err, service.ErrMidjourneyNativeTaskBindingNotFound)
+
+	expiredID := "mj_" + uuid.NewString()
+	_, err = integrationDB.ExecContext(ctx, `INSERT INTO midjourney_native_task_bindings(task_id,group_id,user_id,api_key_id,account_id,expires_at)
+	VALUES($1,$2,$3,$4,$5,$6)`, expiredID, f.groupID, f.userID, f.apiKeyID, f.accountID, time.Now().Add(-time.Minute))
+	require.NoError(t, err)
+	cleaner := NewImageTaskLogRepository(integrationDB).(interface {
+		CleanupExpired(context.Context, time.Time, int) error
+	})
+	require.NoError(t, cleaner.CleanupExpired(ctx, time.Now(), 100))
+	var count int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM midjourney_native_task_bindings WHERE task_id=$1`, expiredID).Scan(&count))
+	require.Zero(t, count)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM midjourney_native_task_bindings WHERE task_id=$1`, taskID).Scan(&count))
+	require.Equal(t, 1, count)
+}
+
 func TestMediaRetentionBatchOwnerReadsExcludeExpiredWithoutAffectingFinance(t *testing.T) {
 	ctx := context.Background()
 	f := newVideoSettlementFixture(t, false, false)
