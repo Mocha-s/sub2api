@@ -787,7 +787,7 @@ func normalizeOpenAIVideoSizeBody(body []byte) ([]byte, error) {
 	switch resolution {
 	case "480p", "720p", "768p", "1080p", "4k":
 	default:
-		return nil, invalidVideoTaskRequest("unsupported video size %q", size)
+		return nil, invalidVideoTaskRequest(unsupportedVideoSizeMessage)
 	}
 	if _, exists := payload["resolution"]; !exists {
 		encoded, err := json.Marshal(resolution)

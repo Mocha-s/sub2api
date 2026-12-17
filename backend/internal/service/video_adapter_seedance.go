@@ -273,7 +273,7 @@ func seedanceCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 		switch resolution {
 		case "480p", "720p", "768p", "1080p", "4k":
 		default:
-			return nil, invalidVideoTaskRequest("unsupported Seedance size %q; use resolution and ratio", size)
+			return nil, invalidVideoTaskRequest(unsupportedVideoSizeMessage)
 		}
 		out["resolution"] = resolution
 		if ratio == "" {

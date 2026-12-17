@@ -199,7 +199,7 @@ func megaAiCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 		switch resolution {
 		case "480p", "720p", "768p", "1080p", "4k":
 		default:
-			return nil, invalidVideoTaskRequest("unsupported MegaAi size %q; use resolution and ratio", size)
+			return nil, invalidVideoTaskRequest(unsupportedVideoSizeMessage)
 		}
 		out["resolution"] = resolution
 		if ratio == "" {
@@ -225,7 +225,7 @@ func megaAiCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(upstreamModel), "minimax-h3-f-fast") && out["resolution"] == "768p" {
-		return nil, invalidVideoTaskRequest("model %s does not support resolution 768p", strings.TrimSpace(upstreamModel))
+		return nil, invalidVideoTaskRequest(unsupportedVideo768pMessage)
 	}
 	return json.Marshal(out)
 }

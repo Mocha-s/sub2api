@@ -128,6 +128,11 @@ func TestImageTaskLogRepositoryRetainsResultsOwnershipAndBilling(t *testing.T) {
 	require.Equal(t, 1.5, rows[0].CostUSD)
 	require.NotNil(t, rows[0].CostKnown)
 	require.True(t, *rows[0].CostKnown)
+	detail, err := NewTaskLogRepository(integrationDB).Detail(ctx, f.userID, service.TaskLogTypeImage, e.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, new(1.5), detail.Billing.FinalCostUSD)
+	require.Nil(t, detail.Billing.InitialCostUSD)
+	require.Nil(t, detail.Request.ImageCount)
 }
 
 func TestImageTaskLogRepositoryLargeResult(t *testing.T) {
@@ -193,6 +198,54 @@ func TestImageTaskLogRepositoryLargeResult(t *testing.T) {
 	require.Zero(t, count)
 }
 
+func TestTaskLogDetailVideoSettlement(t *testing.T) {
+	ctx := t.Context()
+	settlements := NewVideoTaskSettlementRepository(testEntClient(t), integrationDB)
+	logs := NewTaskLogRepository(integrationDB)
+	reserve := func() videoSettlementFixture {
+		t.Helper()
+		f := newVideoSettlementFixture(t, false, false)
+		_, err := settlements.Reserve(ctx, &service.VideoTaskSettlementReserveCommand{
+			PublicTaskID: f.publicID, BillingType: service.BillingTypeBalance,
+			GrossCostUSD: 4, ActualCostUSD: 2, AccountCostUSD: 1,
+			Effects: service.VideoTaskBillingEffects{BalanceCost: 2},
+		})
+		require.NoError(t, err)
+		return f
+	}
+	check := func(f videoSettlementFixture, final *float64) {
+		t.Helper()
+		detail, err := logs.Detail(ctx, f.userID, service.TaskLogTypeVideo, f.publicID)
+		require.NoError(t, err)
+		require.Equal(t, service.TaskLogBilling{
+			BillingSource: "balance", GrossCostUSD: new(4.0), InitialCostUSD: new(2.0), FinalCostUSD: final,
+		}, detail.Billing)
+		rows, _, err := logs.List(ctx, pagination.PaginationParams{Page: 1, PageSize: 1}, service.TaskLogFilter{ViewerID: f.userID, TaskID: f.publicID})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, new(final != nil), rows[0].CostKnown)
+		if final != nil {
+			require.Equal(t, *final, rows[0].CostUSD)
+		}
+	}
+	f := reserve()
+	check(f, nil)
+	markVideoTaskProviderAccepted(t, f.publicID)
+	_, err := settlements.Capture(ctx, &service.VideoTaskSettlementCaptureCommand{PublicTaskID: f.publicID})
+	require.NoError(t, err)
+	check(f, new(2.0))
+	_, err = integrationDB.ExecContext(ctx, `UPDATE video_tasks SET status='failed' WHERE public_task_id=$1`, f.publicID)
+	require.NoError(t, err)
+	_, err = settlements.RefundFailed(ctx, &service.VideoTaskSettlementRefundCommand{PublicTaskID: f.publicID, Reason: "failed"})
+	require.NoError(t, err)
+	check(f, new(0.0))
+
+	released := reserve()
+	_, err = settlements.Release(ctx, &service.VideoTaskSettlementReleaseCommand{PublicTaskID: released.publicID})
+	require.NoError(t, err)
+	check(released, new(0.0))
+}
+
 func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
 	ctx := t.Context()
 	owner := newVideoSettlementFixture(t, false, false)
@@ -214,8 +267,8 @@ func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
 	exec(`UPDATE api_keys SET team_id=$1 WHERE id IN ($2,$3)`, team.ID, owner.apiKeyID, member.apiKeyID)
 	exec(`UPDATE video_tasks SET status='in_progress',progress=47 WHERE public_task_id=$1`, member.publicID)
 	batchID, imageID := "batch_"+uuid.NewString(), "img_"+uuid.NewString()
-	exec(`INSERT INTO batch_image_jobs(batch_id,user_id,api_key_id,team_id,provider,model,status,item_count,success_count)
-		VALUES ($1,$2,$3,$4,'vertex','imagen','completed',1,1)`, batchID, member.userID, member.apiKeyID, team.ID)
+	exec(`INSERT INTO batch_image_jobs(batch_id,user_id,api_key_id,team_id,provider,model,status,item_count,success_count,estimated_cost)
+		VALUES ($1,$2,$3,$4,'vertex','imagen','running',1,0,1.25)`, batchID, member.userID, member.apiKeyID, team.ID)
 	images := NewImageTaskLogRepository(integrationDB)
 	now := time.Now()
 	png := make([]byte, (1<<20)+1)
@@ -235,6 +288,12 @@ func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
 			if row.TaskID == member.publicID {
 				require.Equal(t, 47, row.Progress)
 			}
+			if row.TaskID == batchID {
+				require.NotNil(t, row.CostKnown)
+				require.True(t, *row.CostKnown)
+				require.Equal(t, 1.25, row.CostUSD)
+				require.Equal(t, new(true), row.CostEstimated)
+			}
 		}
 		require.ElementsMatch(t, want, ids)
 		for kind, id := range map[string]string{"video": member.publicID, "image": imageID, "batch_image": batchID} {
@@ -244,6 +303,17 @@ func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
 				require.Equal(t, member.userID, submitter)
 			} else {
 				require.Zero(t, submitter)
+			}
+			if kind != service.TaskLogTypeBatchImage {
+				detail, err := logs.Detail(ctx, viewer, kind, id)
+				if slices.Contains(want, id) {
+					require.NoError(t, err)
+					require.Equal(t, id, detail.TaskID)
+				} else if kind == service.TaskLogTypeImage {
+					require.ErrorIs(t, err, service.ErrImageTaskNotFound)
+				} else {
+					require.ErrorIs(t, err, service.ErrVideoTaskNotFound)
+				}
 			}
 		}
 		img, err := images.Get(ctx, imageID, viewer, 0)
@@ -288,6 +358,15 @@ func TestTaskLogRepository_ListMergesVideoAndBatchImage(t *testing.T) {
 	require.Equal(t, "running", rows[0].RawStatus)
 	require.Equal(t, 50, rows[0].Progress)
 	require.Equal(t, 4, rows[0].ItemCount)
+	require.Equal(t, new(false), rows[0].CostKnown)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE batch_image_jobs SET actual_cost=0,estimated_cost=1.25,status='completed' WHERE batch_id=$1`, batchID)
+	require.NoError(t, err)
+	settled, _, err := repo.List(ctx, firstPage, service.TaskLogFilter{TaskID: batchID})
+	require.NoError(t, err)
+	require.Len(t, settled, 1)
+	require.Equal(t, new(true), settled[0].CostKnown)
+	require.Equal(t, new(false), settled[0].CostEstimated)
+	require.Zero(t, settled[0].CostUSD)
 
 	require.Equal(t, f.publicID, rows[1].TaskID)
 	require.Equal(t, service.TaskLogTypeVideo, rows[1].Type)

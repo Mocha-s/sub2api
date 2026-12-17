@@ -6,7 +6,9 @@ import {
   hasResultLink,
   isTaskActive,
   taskDurationMs,
-  taskSummary
+  taskListSummary,
+  billingModeTranslationKeys,
+  taskCostLabel
 } from '../taskLog'
 
 const row = (over: Partial<TaskLog> = {}): TaskLog => ({
@@ -40,20 +42,43 @@ describe('taskLog utils', () => {
     expect(formatTaskDuration(-5)).toBe('0s')
   })
 
-  it('明细：视频带分辨率和时长，缺失时只剩模型和费用', () => {
-    expect(taskSummary(row({ resolution: '720p', seconds: 8 }), t)).toBe('sora-2 · 720p · 8s · $0.8000')
-    expect(taskSummary(row({ cost_usd: 0 }), t)).toBe('sora-2 · $0.0000')
+  it('列表摘要：视频带分辨率和生成时长，不虚构缺失值', () => {
+    expect(taskListSummary(row({ resolution: '720p', seconds: 8 }), t)).toBe('720p · 8s')
+    expect(taskListSummary(row({ seconds: 0 }), t)).toBe('0s')
+    expect(taskListSummary(row(), t)).toBe('')
   })
 
-  it('明细：批量图片带张数', () => {
+  it('列表摘要：批量图片显示成功数和总数', () => {
     const batch = row({ type: 'batch_image', model: 'imagen', item_count: 20, success_count: 18, cost_usd: 1.5 })
-    expect(taskSummary(batch, t)).toBe('imagen · taskLogs.batchItems:{"total":20,"success":18} · $1.5000')
+    expect(taskListSummary(batch, t)).toBe('taskLogs.batchItems:{"total":20,"success":18}')
+    expect(taskListSummary({ ...batch, success_count: undefined }, t)).toBe('taskLogs.batchItems:{"total":20,"success":0}')
+    expect(taskListSummary({ ...batch, item_count: undefined }, t)).toBe('')
   })
 
-  it('图片费用尚未关联账单时不显示为免费', () => {
+  it('图片列表显示已知数量，不将费用放进摘要', () => {
     const image = row({ type: 'image', model: 'imagen', request_mode: 'async', item_count: 2, success_count: 2, cost_usd: 0, cost_known: false })
-    expect(taskSummary(image, t)).toBe('imagen · taskLogs.requestModes.async:{} · taskLogs.imageItems:{"total":2,"saved":2} · —')
-    expect(taskSummary({ ...image, cost_known: true }, t)).toContain('$0.0000')
+    expect(taskListSummary(image, t)).toBe('taskLogs.requestModes.async:{} · taskLogs.imageItems:{"total":2,"saved":2}')
+    expect(taskListSummary({ ...image, cost_known: true }, t)).not.toContain('$0.0000')
+  })
+
+  it('把五种计费模式映射到双语翻译键', () => {
+    expect(billingModeTranslationKeys).toEqual({
+      video: 'taskLogs.modes.video',
+      video_reference: 'taskLogs.modes.videoReference',
+      per_request: 'taskLogs.modes.perRequest',
+      image: 'taskLogs.modes.image',
+      token: 'taskLogs.modes.token'
+    })
+  })
+
+  it('解释列表费用状态，不将估算、待结算和未知显示成实际费用', () => {
+    expect(taskCostLabel(row({ type: 'batch_image', status: 'running', cost_known: true }))).toBe('taskLogs.estimate')
+    expect(taskCostLabel(row({ type: 'batch_image', status: 'running' }))).toBe('taskLogs.costUnknown')
+    expect(taskCostLabel(row({ type: 'batch_image', status: 'succeeded', cost_known: true }))).toBe('taskLogs.listCost')
+    expect(taskCostLabel(row({ status: 'running', settlement_state: 'reserved' }))).toBe('admin.usage.videoSettlementReserved')
+    expect(taskCostLabel(row({ type: 'image', status: 'succeeded' }))).toBe('taskLogs.costUnknown')
+    expect(taskCostLabel(row({ type: 'image', status: 'succeeded', cost_known: false }))).toBe('taskLogs.costUnknown')
+    expect(taskCostLabel(row({ type: 'image', status: 'succeeded', cost_known: true, cost_usd: 0 }))).toBe('taskLogs.listCost')
   })
 
   it('只有排队中和进行中的任务触发自动刷新', () => {

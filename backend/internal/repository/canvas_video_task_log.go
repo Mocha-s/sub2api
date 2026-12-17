@@ -21,7 +21,7 @@ const canvasVideoTaskLogSQL = `SELECT 'video' AS type, j.id AS task_id, 'openai'
 	(j.status='succeeded' AND a.status='succeeded' AND COALESCE(a.provider_id,'')<>'') AS has_result,
 	'' AS result_url, '' AS settlement_state, COALESCE(u.actual_cost,0)::float8 AS actual_cost_usd,
 	COALESCE(u.refunded_cost,0)::float8 AS refunded_cost_usd, q.user_id, NULL::timestamptz AS user_deleted_at,
-	'' AS request_mode, (u.actual_cost IS NOT NULL) AS cost_known, q.team_id
+	'' AS request_mode, (u.actual_cost IS NOT NULL) AS cost_known, NULL::boolean AS cost_estimated, q.team_id
 	` + canvasJobFrom + `
 	CROSS JOIN LATERAL (SELECT q.candidates->(j.attempt-1) AS candidate) c
 	LEFT JOIN usage_logs u ON u.api_key_id=q.api_key_id AND u.request_id='video:'||j.id||':charge'

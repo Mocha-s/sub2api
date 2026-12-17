@@ -1,5 +1,5 @@
 /**
- * 任务日志（视频 + 批量图片）API，用户端与管理端共用。
+ * 任务日志API，用户端与管理端共用。
  */
 
 import { apiClient } from './client'
@@ -26,6 +26,7 @@ export interface TaskLog {
   fail_count?: number
   cost_usd: number
   cost_known?: boolean
+  cost_estimated?: boolean
   prompt: string
   error_code?: string
   error_message?: string
@@ -38,6 +39,31 @@ export interface TaskLog {
   refunded_cost_usd?: number
   user_id?: number
   user_email?: string
+}
+
+export interface TaskLogDetail {
+  task_id: string
+  request: {
+    aspect_ratio?: string
+    resolution?: string
+    seconds?: number
+    image_count?: number
+    video_count?: number
+    audio_count?: number
+  }
+  billing: {
+    billing_mode?: string
+    billing_model?: string
+    billing_source?: 'balance' | 'subscription' | 'team'
+    unit_price_usd?: number
+    generated_unit_price_usd?: number
+    gross_cost_usd?: number
+    rate_multiplier?: number
+    billing_seconds?: number
+    reference_video_seconds?: number
+    initial_cost_usd?: number
+    final_cost_usd?: number
+  }
 }
 
 export interface VideoTaskDiagnostics {
@@ -80,6 +106,15 @@ export async function listTaskLogs(admin: boolean, params: TaskLogQuery, signal?
   return data
 }
 
+export async function fetchTaskLogDetail(
+  admin: boolean, type: 'video' | 'image', taskId: string, signal: AbortSignal
+): Promise<TaskLogDetail> {
+  const { data } = await apiClient.get<TaskLogDetail>(
+    `${base(admin)}/${type}/${encodeURIComponent(taskId)}/detail`, { signal }
+  )
+  return data
+}
+
 export async function fetchVideoTaskDiagnostics(taskId: string, signal?: AbortSignal): Promise<VideoTaskDiagnostics> {
   const { data } = await apiClient.get<VideoTaskDiagnostics>(
     `/admin/task-logs/video/${encodeURIComponent(taskId)}/diagnostics`,
@@ -118,10 +153,11 @@ export async function fetchImageContent(admin: boolean, taskId: string, index: n
   return data
 }
 
-export async function downloadBatchImages(admin: boolean, batchId: string): Promise<Blob> {
+export async function downloadBatchImages(admin: boolean, batchId: string, signal?: AbortSignal): Promise<Blob> {
   const { data } = await apiClient.get(`${base(admin)}/batch-image/${encodeURIComponent(batchId)}/download`, {
     responseType: 'blob',
-    timeout: 0
+    timeout: 0,
+    signal
   })
   return data
 }

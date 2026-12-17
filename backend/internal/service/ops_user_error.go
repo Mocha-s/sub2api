@@ -1,6 +1,10 @@
 package service
 
-import "time"
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
 
 // UserErrorRequest 是面向终端用户的"错误请求"精简脱敏视图（白名单）。
 // 严禁包含 account / api_key_prefix / upstream_endpoint / user_email 等
@@ -89,6 +93,24 @@ func CategoryToFilter(category string) (phases []string, errorTypes []string) {
 	}
 }
 
+// Validation can fail before a video task exists. These entries are classified
+// as request errors rather than video_task_failed.
+func (e *OpsErrorLog) isVideoError() bool {
+	if e.Type == OpsErrorTypeVideoTaskFailed {
+		return true
+	}
+	path := strings.TrimPrefix(firstNonEmpty(e.InboundEndpoint, e.RequestPath), "/v1")
+	return path == "/videos" || strings.HasPrefix(path, "/videos/") ||
+		path == "/video/generations" || strings.HasPrefix(path, "/video/generations/")
+}
+
+func (e *OpsErrorLogDetail) videoErrorBody() string {
+	if e.Type != OpsErrorTypeVideoTaskFailed && json.Valid([]byte(e.ErrorBody)) {
+		return string(SanitizeVideoTaskPublicResponse([]byte(e.ErrorBody)))
+	}
+	return SanitizeVideoFailureMessage(e.ErrorBody)
+}
+
 // ToUserErrorRequest 把内部 OpsErrorLog 裁剪为用户安全视图。
 func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 	if e == nil {
@@ -103,8 +125,8 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 		clientIP = *e.ClientIP
 	}
 	message := e.Message
-	if e.Type == OpsErrorTypeVideoTaskFailed {
-		message = sanitizeVideoFailureText(message)
+	if e.isVideoError() {
+		message = SanitizeVideoFailureMessage(message)
 	}
 	return &UserErrorRequest{
 		ID:              e.ID,
@@ -141,8 +163,8 @@ func ToUserErrorRequestDetail(e *OpsErrorLogDetail) *UserErrorRequestDetail {
 	}
 	base := ToUserErrorRequest(&e.OpsErrorLog)
 	body := e.ErrorBody
-	if e.Type == OpsErrorTypeVideoTaskFailed {
-		body = sanitizeVideoFailureText(body)
+	if e.isVideoError() {
+		body = e.videoErrorBody()
 	}
 	return &UserErrorRequestDetail{
 		UserErrorRequest:   *base,

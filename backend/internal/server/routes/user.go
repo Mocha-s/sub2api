@@ -117,7 +117,9 @@ func RegisterUserRoutes(
 		taskLogs := authenticated.Group("/task-logs")
 		{
 			taskLogs.GET("", h.TaskLog.List)
+			taskLogs.GET("/video/:task_id/detail", h.TaskLog.VideoDetail)
 			taskLogs.GET("/video/:task_id/content", h.TaskLog.VideoContent)
+			taskLogs.GET("/image/:task_id/detail", h.TaskLog.ImageDetail)
 			taskLogs.GET("/image/:task_id/content", h.TaskLog.ImageContent)
 			taskLogs.GET("/batch-image/:batch_id/download", h.TaskLog.BatchImageDownload)
 		}

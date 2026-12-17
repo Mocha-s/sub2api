@@ -124,6 +124,22 @@ func TestTaskLogUserListDoesNotExposeEmbeddedUpstreamResponse(t *testing.T) {
 	}
 }
 
+func TestTaskLogHistoricalVideoError95706(t *testing.T) {
+	for _, path := range []string{"/task-logs", "/admin/task-logs"} {
+		row := service.TaskLog{Type: service.TaskLogTypeVideo, Model: "seedance-2.5", Prompt: "MegaAi demo", Platform: "openai",
+			ErrorMessage: `error: code=400 reason="VIDEO_TASK_INVALID_REQUEST" message="unsupported MeGaAi size \"1680x720\"; use resolution and ratio" metadata=map[provider:private]`,
+			ErrorCode:    "MEGAAI_BAD_SIZE",
+		}
+		h := &TaskLogHandler{repo: &taskLogRepoFake{rows: []service.TaskLog{row}}}
+		item := taskLogFirstItem(t, taskLogRequest(h, 1, path, nil))
+		require.Equal(t, "Unsupported video size. Use resolution and ratio instead.", item["error_message"])
+		require.Equal(t, "VIDEO_GENERATION_FAILED", item["error_code"])
+		require.Equal(t, row.Model, item["model"])
+		require.Equal(t, row.Prompt, item["prompt"])
+		require.Equal(t, row.Platform, item["platform"])
+	}
+}
+
 func TestTaskLogHandlerAdminListKeepsAdminFields(t *testing.T) {
 	repo := &taskLogRepoFake{rows: []service.TaskLog{adminOnlyRow()}}
 	h := &TaskLogHandler{repo: repo}

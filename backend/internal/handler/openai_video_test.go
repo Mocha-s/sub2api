@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -501,6 +502,25 @@ func TestVideoTaskHandlerContentHeadReturnsHeadersWithoutBody(t *testing.T) {
 	require.Equal(t, http.MethodHead, fake.contentParams.Method)
 }
 
+func TestVideoTaskSizeValidation95706(t *testing.T) {
+	for _, adapter := range []service.VideoTaskAdapter{
+		service.NewMegaAiVideoAdapter(nil, nil), service.NewSeedanceAPIV1VideoAdapter(nil),
+		service.NewOpenAIVideosDurationAdapter(nil),
+	} {
+		t.Run(adapter.Name(), func(t *testing.T) {
+			body := `{"model":"public","prompt":"waves","size":"1680x720"}`
+			err := adapter.(service.VideoTaskCreateValidator).ValidateCreate(t.Context(), nil, []byte(body), "application/json", "mapped-model")
+			require.Equal(t, "VIDEO_TASK_INVALID_REQUEST", infraerrors.Reason(err))
+			rec, c, key, subscription := newVideoTaskTestContext(http.MethodPost, "/v1/videos", body)
+			setVideoTaskAuthContext(c, key, subscription)
+			h := &VideoTaskHandler{videoTaskService: &fakeVideoTaskService{createErr: err}}
+			h.Create(c)
+			require.Equal(t, 400, rec.Code)
+			require.JSONEq(t, `{"error":{"type":"invalid_request_error","message":"Unsupported video size. Use resolution and ratio instead."}}`, rec.Body.String())
+		})
+	}
+}
+
 func TestVideoTaskServiceErrorRecordsUpstreamStatus(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -522,6 +542,25 @@ func TestVideoTaskHandlerServiceErrorsMapToOpenAIErrorResponses(t *testing.T) {
 		wantMsg    string
 		notContain []string
 	}{
+		{
+			name:       "wrapped validation error",
+			handler:    "create",
+			err:        fmt.Errorf("adapter: %w", infraerrors.BadRequest("VIDEO_TASK_INVALID_REQUEST", "seconds must be an integer between 1 and 3600").WithMetadata(map[string]string{"route": "private"})),
+			wantStatus: 400, wantType: "invalid_request_error", wantMsg: "seconds must be an integer between 1 and 3600",
+		},
+		{
+			name:       "video adapter JSON validation",
+			handler:    "create",
+			err:        fmt.Errorf("invalid jimeng OpenAI video create JSON: %w", errors.New("duration must be a number or string")),
+			wantStatus: 400, wantType: "invalid_request_error", wantMsg: "duration must be a number or string",
+		},
+		{
+			name:       "upstream validation retains useful guidance without channel",
+			handler:    "fetch",
+			err:        &service.OpenAIVideoUpstreamError{StatusCode: 422, Body: `{"error":{"message":"MEGAAI: duration must be less than 15 seconds"}}`},
+			wantStatus: 422, wantType: "invalid_request_error", notContain: []string{"MEGAAI"},
+			wantMsg: "duration must be less than 15 seconds",
+		},
 		{
 			name:       "permission denied",
 			handler:    "create",

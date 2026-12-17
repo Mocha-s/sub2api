@@ -7,8 +7,63 @@ import (
 	"strings"
 	"testing"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
+
+func TestVideoFailureMessages95706(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`unsupported Seedance size "private"; use resolution and ratio`, "Unsupported video size. Use resolution and ratio instead."},
+		{`model minimax-h3-f-fast does not support resolution 768p`, "This model does not support 768p. Choose another resolution."},
+		{"MeGaAi: 请调整时长至 5 至 15 秒", "请调整时长至 5 至 15 秒"},
+		{"duration must be numeric", "duration must be numeric"},
+		{"Use a new API key", "Use a new API key"},
+		{"Use a new api key", "Use a new api key"},
+		{"Unsupported video size. Try 720p.", unsupportedVideoSizeMessage},
+		{"Seedance-2.5: duration is invalid", "Seedance-2.5: duration is invalid"},
+		{"kling-v3 视频时长只支持5到15秒", "kling-v3 视频时长只支持5到15秒"},
+	} {
+		wrapped := infraerrors.BadRequest("VIDEO_TASK_INVALID_REQUEST", tc.raw).WithMetadata(map[string]string{"channel": "internal"}).Error()
+		for _, raw := range []string{tc.raw, "wrapped: " + wrapped, strings.Replace(wrapped, "code=400", "code=***", 1)} {
+			row := TaskLog{Type: TaskLogTypeVideo, ErrorMessage: raw, ErrorCode: "invalid_request_error"}
+			row.RedactForUser()
+			require.Equal(t, tc.want, row.ErrorMessage)
+			require.Equal(t, "invalid_request_error", row.ErrorCode)
+		}
+	}
+}
+
+func TestVideoFailureResponse95706(t *testing.T) {
+	for _, code := range []string{"SEEDANCE_400", "New API 400", "new-api-400"} {
+		require.Equal(t, "VIDEO_GENERATION_FAILED", sanitizeVideoFailureCode(code))
+	}
+	raw := []byte(`{"id":"task_1","model":"seedance-2.5","prompt":"MegaAi demo","status":"failed",
+		"error":{"code":"MegaAi_400","detail":"MegaAi: invalid seconds"},"data":{"error_message":"Cangyuan: check duration",
+		"failure_reason":"MEGAAI: retry","fail_reason":"Seedance: bad request","error":"Jimeng: invalid input"}}`)
+	require.JSONEq(t, `{"id":"task_1","model":"seedance-2.5","prompt":"MegaAi demo","status":"failed",
+		"error":{"code":"VIDEO_GENERATION_FAILED","detail":"invalid seconds"},"data":{"error_message":"check duration",
+		"failure_reason":"retry","fail_reason":"bad request","error":"invalid input"}}`, string(SanitizeVideoTaskPublicResponse(raw)))
+	diagnostics := NewVideoTaskDiagnostics(&VideoTask{Status: VideoTaskStatusFailed, ResponseBody: raw})
+	require.Equal(t, "MegaAi_400", diagnostics.UpstreamResponseBody["error"].(map[string]any)["code"])
+	require.Equal(t, "MegaAi: invalid seconds", diagnostics.UpstreamResponseBody["error"].(map[string]any)["detail"])
+}
+
+func TestVideoRequestOpsHistory95706(t *testing.T) {
+	wrapped := infraerrors.BadRequest("VIDEO_TASK_INVALID_REQUEST", `unsupported MegaAi size "1680x720"; use resolution and ratio`).Error()
+	raw, err := json.Marshal(map[string]any{"error": map[string]string{"message": wrapped, "type": "invalid_request_error"}})
+	require.NoError(t, err)
+	log := OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{InboundEndpoint: "/v1/videos", Type: "invalid_request_error", StatusCode: 400, Message: wrapped}, ErrorBody: string(raw)}
+	user := ToUserErrorRequestDetail(&log)
+	svc := &OpsService{opsRepo: &stubOpsRepoForUserErr{detailToReturn: &log}}
+	admin, err := svc.GetErrorLogByID(t.Context(), 1)
+	require.NoError(t, err)
+	for _, msg := range []string{user.Message, admin.Message} {
+		require.Equal(t, "Unsupported video size. Use resolution and ratio instead.", msg)
+	}
+	for _, body := range []string{user.ErrorBody, admin.ErrorBody} {
+		require.JSONEq(t, `{"error":{"type":"invalid_request_error","message":"Unsupported video size. Use resolution and ratio instead."}}`, body)
+	}
+}
 
 func TestVideoTaskDiagnosticsRedaction(t *testing.T) {
 	task := &VideoTask{
