@@ -678,7 +678,10 @@ onBeforeUnmount(() => {
     grid-area: auto;
   }
   .task-list > li { grid-template-areas: none; }
-  .task-list .identity, .task-list .classification, .task-list .state, .task-list .cost, .task-list .time, .task-list .owner, .task-list .actions { grid-area: auto; }
+  .task-list .identity, .task-list .classification, .task-list .state, .task-list .cost, .task-list .time, .task-list .owner, .task-list .actions {
+    grid-area: auto;
+    grid-column: auto;
+  }
   .task-list .state {
     @apply text-left;
   }
