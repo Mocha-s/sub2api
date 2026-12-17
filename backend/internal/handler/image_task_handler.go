@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -25,6 +26,49 @@ type AsyncImageHandler struct {
 	tasks   *service.ImageTaskService
 	openAI  *OpenAIGatewayHandler
 	execute func(platform string, c *gin.Context)
+}
+
+const asyncImageBillingFinalizerKey = "image_task_billing_finalizer"
+
+// Upstream generation determines billing, while this holds the reservation
+// until result offload has finished.
+type asyncImageBillingFinalizer struct {
+	once    sync.Once
+	parent  context.Context
+	record  service.UsageRecordTask
+	release func()
+}
+
+func (f *asyncImageBillingFinalizer) finish(ctx context.Context, persist bool) {
+	if f == nil {
+		return
+	}
+	f.once.Do(func() {
+		defer func() {
+			if f.release != nil {
+				f.release()
+			}
+		}()
+		if !persist || f.record == nil {
+			return
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		billingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logger.L().Error("image_task.usage_record_panicked", zap.Any("panic", recovered))
+			}
+		}()
+		parent := f.parent
+		if parent == nil {
+			parent = context.Background()
+		}
+		wrapped, _ := wrapUsageRecordTaskContext(parent, f.record)
+		wrapped(billingCtx)
+	})
 }
 
 func NewAsyncImageHandler(tasks *service.ImageTaskService, openAI *OpenAIGatewayHandler) *AsyncImageHandler {
@@ -275,6 +319,13 @@ func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) 
 
 func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
 	defer cancel()
+	defer func() {
+		if value, ok := taskCtx.Get(asyncImageBillingFinalizerKey); ok {
+			if finalizer, ok := value.(*asyncImageBillingFinalizer); ok {
+				finalizer.finish(context.Background(), false)
+			}
+		}
+	}()
 	logFailed := false
 	capture := service.NewImageTaskLogCapture()
 	defer capture.ReleaseNativeResults()
@@ -332,8 +383,14 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 			h.failTask(taskID, http.StatusBadGateway, imageTaskErrorPayload("api_error", "upstream returned an invalid image response"))
 			return
 		}
-		if err := h.tasks.CompleteWithCapture(context.Background(), taskID, statusCode, json.RawMessage(body), capture); err != nil {
-			logger.L().Error("image_task.complete_store_failed", zap.String("task_id", taskID), zap.Error(err))
+		completeErr := h.tasks.CompleteWithCapture(context.Background(), taskID, statusCode, json.RawMessage(body), capture)
+		if value, ok := taskCtx.Get(asyncImageBillingFinalizerKey); ok {
+			if finalizer, ok := value.(*asyncImageBillingFinalizer); ok {
+				finalizer.finish(context.Background(), true)
+			}
+		}
+		if completeErr != nil {
+			logger.L().Error("image_task.complete_store_failed", zap.String("task_id", taskID), zap.Error(completeErr))
 			return
 		}
 		if raw, ok := taskCtx.Get(imageTaskLogEntryKey); ok {

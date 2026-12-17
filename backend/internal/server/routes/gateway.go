@@ -110,6 +110,10 @@ func RegisterGatewayRoutes(
 			h.AsyncImage.Submit(c)
 			return
 		}
+		if service.IsAsyncMidjourneyImageRequest(c.GetHeader("Content-Type"), body) {
+			h.AsyncImage.Submit(c)
+			return
+		}
 		imagesHandler(c)
 	}
 	videoGenerationHandler := func(c *gin.Context) {
@@ -310,6 +314,8 @@ func RegisterGatewayRoutes(
 		})
 		gateway.POST("/images/generations", imagesAsyncDispatchHandler)
 		gateway.POST("/images/edits", imagesAsyncDispatchHandler)
+		gateway.POST("/mj/submit/imagine", h.OpenAIGateway.MidjourneyNativeImagine)
+		gateway.GET("/mj/task/:task_id/fetch", h.OpenAIGateway.MidjourneyNativeTaskFetch)
 		gateway.POST("/images/generations/async", h.AsyncImage.Submit)
 		gateway.POST("/images/edits/async", h.AsyncImage.Submit)
 		gateway.GET("/images/tasks/:task_id", h.AsyncImage.Get)
@@ -500,6 +506,8 @@ func RegisterGatewayRoutes(
 	})
 	rootRoute(http.MethodPost, "/images/generations", bodyLimit, imagesAsyncDispatchHandler)
 	rootRoute(http.MethodPost, "/images/edits", bodyLimit, imagesAsyncDispatchHandler)
+	rootRoute(http.MethodPost, "/mj/submit/imagine", bodyLimit, h.OpenAIGateway.MidjourneyNativeImagine)
+	rootRoute(http.MethodGet, "/mj/task/:task_id/fetch", bodyLimit, h.OpenAIGateway.MidjourneyNativeTaskFetch)
 	rootRoute(http.MethodPost, "/images/generations/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodGet, "/images/tasks/:task_id", bodyLimit, h.AsyncImage.Get)

@@ -245,6 +245,17 @@ func IsAsyncGeminiImageRequest(contentType string, body []byte) bool {
 	}
 }
 
+// IsAsyncMidjourneyImageRequest detects the documented JSON async form so the
+// gateway can submit a local, owner-bound image task before forwarding.
+func IsAsyncMidjourneyImageRequest(contentType string, body []byte) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.EqualFold(mediaType, "application/json") || !gjson.ValidBytes(body) {
+		return false
+	}
+	return isMidjourneyImageGenerationModel(strings.TrimSpace(gjson.GetBytes(body, "model").String())) &&
+		gjson.GetBytes(body, "async").Type == gjson.True
+}
+
 func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []byte) (*OpenAIImagesRequest, error) {
 	if c == nil || c.Request == nil {
 		return nil, fmt.Errorf("missing request context")
@@ -310,6 +321,9 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	if req.Multipart && IsGeminiImagesFamily(req.Model) && req.IsEdits() && len(req.Uploads) == 0 {
 		return nil, fmt.Errorf("image file is required")
 	}
+	if strings.EqualFold(strings.TrimSpace(req.Model), "midjourney-niji8") && req.IsEdits() && len(req.InputImageURLs) == 0 && len(req.Uploads) == 0 {
+		return nil, fmt.Errorf("该模型需要参考素材，请补充后重试。")
+	}
 	if !req.Multipart {
 		for _, name := range []string{"layer", "layer_max_count"} {
 			if v := gjson.GetBytes(body, name); v.Exists() {
@@ -321,7 +335,29 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 		return nil, err
 	}
 	if isMidjourneyImageGenerationModel(req.Model) && !req.Multipart {
-		req.MidjourneyTierCandidates = midjourneyTierCandidatesFromJSON(body)
+		if strings.EqualFold(strings.TrimSpace(req.Model), "midjourney-niji8") {
+			req.MidjourneyTierCandidates = midjourneyTierCandidatesFromJSON(body)
+			req.N = 1
+		} else {
+			if req.N != 1 {
+				return nil, fmt.Errorf("Midjourney accepts n=1 and returns one group of images")
+			}
+			normalizedBody, _, normalizeErr := normalizeMidjourneyJSONOptions(body, req.Model)
+			if normalizeErr != nil {
+				return nil, normalizeErr
+			}
+			body = normalizedBody
+			req.Body = normalizedBody
+			req.Prompt = strings.TrimSpace(gjson.GetBytes(body, "prompt").String())
+			req.Size = strings.TrimSpace(gjson.GetBytes(body, "size").String())
+			req.N = 1
+			req.MidjourneyTierCandidates = midjourneyTierCandidatesFromJSON(body)
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Model), "midjourney-niji8") {
+		// Niji 8 is billed once per request and always returns four images.
+		// n is an upstream compatibility field that this contract ignores.
+		req.N = 1
 	}
 	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
 	req.RequiredCapability = classifyOpenAIImagesCapability(req)
@@ -758,6 +794,11 @@ func (s *OpenAIGatewayService) ForwardImages(
 ) (*OpenAIForwardResult, error) {
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
+	}
+	// Parsing canonicalizes structured Midjourney options and removes duplicate
+	// prompt commands. Forward that body so validation and upstream input match.
+	if isMidjourneyImageGenerationModel(parsed.Model) && len(parsed.Body) > 0 {
+		body = parsed.Body
 	}
 	if (parsed.Layer || (isNanoBanana3(parsed.Model) && parsed.Background == "transparent")) &&
 		(account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey) &&

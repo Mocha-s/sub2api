@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -52,9 +54,70 @@ func (h *OpenAIGatewayHandler) GrokVideoContent(c *gin.Context) {
 	h.handleGrokMedia(c, service.GrokMediaEndpointVideoContent, c.Param("request_id"))
 }
 
+// MidjourneyNativeImagine exposes the native asynchronous MJ imagine protocol.
+func (h *OpenAIGatewayHandler) MidjourneyNativeImagine(c *gin.Context) {
+	defer h.startImageTaskLog(c)()
+	h.handleGrokMedia(c, service.GrokMediaEndpointMJImagine, "")
+}
+
+// MidjourneyNativeTaskFetch fetches a native MJ task through the account that
+// accepted its submission.
+func (h *OpenAIGatewayHandler) MidjourneyNativeTaskFetch(c *gin.Context) {
+	h.handleGrokMedia(c, service.GrokMediaEndpointMJTaskFetch, c.Param("task_id"))
+}
+
+func parseMidjourneyNativeImagineRequest(body []byte) (service.GrokMediaRequestInfo, error) {
+	if !gjson.ValidBytes(body) {
+		return service.GrokMediaRequestInfo{}, fmt.Errorf("request body must be valid JSON")
+	}
+	botType := strings.ToUpper(strings.TrimSpace(gjson.GetBytes(body, "botType").String()))
+	if botType != "MID_JOURNEY" {
+		return service.GrokMediaRequestInfo{}, fmt.Errorf("botType must be MID_JOURNEY")
+	}
+	prompt := strings.TrimSpace(gjson.GetBytes(body, "prompt").String())
+	if prompt == "" {
+		return service.GrokMediaRequestInfo{}, fmt.Errorf("prompt is required")
+	}
+	info := service.GrokMediaRequestInfo{Model: "midjourney", Prompt: prompt, N: 1}
+	refs := gjson.GetBytes(body, "base64Array")
+	if refs.Exists() {
+		if !refs.IsArray() {
+			return service.GrokMediaRequestInfo{}, fmt.Errorf("base64Array must be an array")
+		}
+		if len(refs.Array()) > 4 {
+			return service.GrokMediaRequestInfo{}, fmt.Errorf("Midjourney native protocol accepts at most 4 reference images")
+		}
+		for i, ref := range refs.Array() {
+			if ref.Type != gjson.String || strings.TrimSpace(ref.String()) == "" {
+				return service.GrokMediaRequestInfo{}, fmt.Errorf("base64Array[%d] must be a non-empty string", i)
+			}
+			info.InputImageURLs = append(info.InputImageURLs, strings.TrimSpace(ref.String()))
+		}
+	}
+	return info, nil
+}
+
+func validMidjourneyNativeTaskID(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.GrokMediaEndpoint, requestID string) {
 	platform := service.PlatformGrok
 	noAccountCode, noAccountMessage := "grok_media_no_eligible_account", "No eligible Grok media accounts"
+	if endpoint.IsMidjourneyNative() {
+		platform = service.PlatformOpenAI
+		noAccountCode, noAccountMessage = "midjourney_no_eligible_account", "No eligible Midjourney direct-line accounts"
+	}
 	if endpoint.IsSeedance() {
 		platform = service.PlatformOpenAI
 		noAccountCode, noAccountMessage = "seedance_no_eligible_account", "No eligible Seedance accounts"
@@ -68,7 +131,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
-	if apiKey.TeamID != nil && (endpoint.IsSeedance() || isGrokVideoCreateEndpoint(endpoint) || endpoint.IsVideoLookupRequest()) {
+	if endpoint.IsMidjourneyNative() && apiKey.Group != nil && apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformComposite {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Midjourney native protocol requires an OpenAI or composite group")
+		return
+	}
+	if apiKey.TeamID != nil && (endpoint.IsSeedance() || isGrokVideoCreateEndpoint(endpoint) || endpoint.IsVideoLookupRequest() && !endpoint.IsMidjourneyNative()) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", "Team wallets do not support passthrough video billing")
 		return
 	}
@@ -108,9 +175,23 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		h.imageTaskLogRequest(c, body)
 	}
+	if endpoint == service.GrokMediaEndpointMJTaskFetch && !validMidjourneyNativeTaskID(requestID) {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "task id is invalid")
+		return
+	}
 
 	contentType := c.GetHeader("Content-Type")
 	requestInfo := service.ParseGrokMediaRequest(contentType, body)
+	if endpoint.IsMidjourneyNativeCreate() {
+		requestInfo, err = parseMidjourneyNativeImagineRequest(body)
+		if err != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return
+		}
+	}
+	if endpoint == service.GrokMediaEndpointMJTaskFetch {
+		requestInfo.Model = "midjourney"
+	}
 	if endpoint == service.SeedanceEndpointCreate {
 		requestInfo, err = service.ParseSeedanceRequest(body)
 		if err != nil {
@@ -119,6 +200,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 	}
 	requestModel := requestInfo.Model
+	if endpoint.IsMidjourneyNative() {
+		ensureCompositeTargetPlatform(c, apiKey, requestModel)
+		if !compositeTargetPlatformAllowed(c, apiKey, requestModel, service.PlatformOpenAI) {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Midjourney native protocol requires an OpenAI route")
+			return
+		}
+	}
 	h.imageTaskLogMetadata(c, clientRequestedModel(c, requestModel), requestInfo.Prompt, requestInfo.N, body)
 	routingModel := service.NormalizeGrokMediaModelForEndpoint(endpoint, requestModel, requestInfo.HasInputImage())
 	if endpoint.IsGenerationRequest() && strings.TrimSpace(requestModel) == "" {
@@ -199,20 +287,41 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, sessionSeed)
 	boundLookupAccountID := int64(0)
 	if endpoint.IsVideoLookupRequest() {
-		sessionHash = service.GrokMediaVideoRequestSessionHash(requestID, subject.UserID, apiKey.ID)
-		boundLookupAccountID, err = h.gatewayService.ResolveGrokMediaVideoRequestAccount(
-			c.Request.Context(), apiKey.GroupID, requestID, subject.UserID, apiKey.ID,
-		)
+		if endpoint.IsMidjourneyNative() {
+			sessionHash = service.MidjourneyNativeTaskSessionHash(requestID, subject.UserID, apiKey.ID)
+			boundLookupAccountID, err = h.gatewayService.ResolveMidjourneyNativeTaskAccount(
+				c.Request.Context(), apiKey.GroupID, requestID, subject.UserID, apiKey.ID,
+			)
+		} else {
+			sessionHash = service.GrokMediaVideoRequestSessionHash(requestID, subject.UserID, apiKey.ID)
+			boundLookupAccountID, err = h.gatewayService.ResolveGrokMediaVideoRequestAccount(
+				c.Request.Context(), apiKey.GroupID, requestID, subject.UserID, apiKey.ID,
+			)
+		}
 		if err != nil || boundLookupAccountID <= 0 {
 			reqLog.Info("grok_media.video_lookup_owner_binding_missing", zap.Error(err))
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
+			if endpoint.IsMidjourneyNative() {
+				if err != nil && !errors.Is(err, service.ErrMidjourneyNativeTaskBindingNotFound) && !errors.Is(err, service.ErrStickySessionNotFound) {
+					h.errorResponse(c, http.StatusServiceUnavailable, "midjourney_task_binding_unavailable", "Midjourney task lookup is temporarily unavailable")
+					return
+				}
+				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Midjourney task not found")
+			} else {
+				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
+			}
 			return
 		}
 	}
 	// Grok 媒体（图片/视频生成与视频查询）按媒体倍率计费，不在 token 利润门
 	// 范围内：显式豁免，防止 service 层防御性装门按文本 D 误过滤媒体请求，
 	// 也防止已计费的在途视频任务因绑定账号被门排除而查询返回伪 404。
+	var midjourneyAccountID int64
 	requestCtx := service.WithOpenAIProfitControlSuppressed(c.Request.Context())
+	if endpoint.IsMidjourneyNativeCreate() {
+		requestCtx = service.WithMidjourneyNativeTaskBinder(requestCtx, func(taskID string) error {
+			return h.gatewayService.BindMidjourneyNativeTaskAccount(requestCtx, apiKey.GroupID, taskID, subject.UserID, apiKey.ID, midjourneyAccountID)
+		})
+	}
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
@@ -249,6 +358,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		if boundLookupAccountID > 0 {
 			selection, scheduleDecision, err = h.gatewayService.SelectMediaVideoRequestAccount(
 				requestCtx, apiKey.GroupID, sessionHash, boundLookupAccountID, routingModel, platform,
+			)
+		} else if endpoint.IsMidjourneyNativeCreate() {
+			selection, scheduleDecision, err = h.gatewayService.SelectAccountWithSchedulerForImages(
+				requestCtx, apiKey.GroupID, sessionHash, routingModel, failedAccountIDs, service.OpenAIImagesCapabilityAPIKey,
 			)
 		} else {
 			selection, scheduleDecision, err = h.gatewayService.SelectAccountWithSchedulerForCapability(
@@ -327,7 +440,19 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				zap.Int64("bound_account_id", boundLookupAccountID),
 				zap.Int64("selected_account_id", selection.Account.ID),
 			)
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
+			if endpoint.IsMidjourneyNative() {
+				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Midjourney task not found")
+			} else {
+				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
+			}
+			return
+		}
+		if endpoint.IsMidjourneyNative() && (selection.Account.Platform != service.PlatformOpenAI || selection.Account.Type != service.AccountTypeAPIKey) {
+			if endpoint == service.GrokMediaEndpointMJTaskFetch {
+				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Midjourney task not found")
+			} else {
+				h.errorResponse(c, http.StatusServiceUnavailable, noAccountCode, noAccountMessage)
+			}
 			return
 		}
 
@@ -341,7 +466,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		)
 
 		account := selection.Account
-		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() {
+		if endpoint.IsMidjourneyNativeCreate() {
+			midjourneyAccountID = account.ID
+		}
+		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() && !endpoint.IsMidjourneyNative() {
 			eligible, eligibilityReason, eligibilityErr := h.ensureGrokMediaAccountEligibility(requestCtx, account)
 			if !eligible {
 				releaseAccount()
@@ -407,6 +535,16 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, responseLatencyMs)
 
 		if err != nil {
+			var bindingErr *service.MidjourneyNativeTaskBindingError
+			if errors.As(err, &bindingErr) {
+				h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, nil), true, nil)
+				reqLog.Error("midjourney.native_task_binding_failed",
+					zap.Int64("account_id", account.ID),
+					zap.String("task_id", bindingErr.TaskID),
+					zap.Error(bindingErr.Err),
+				)
+				return
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				if failoverClientGone(c) {
@@ -563,6 +701,9 @@ func (h *OpenAIGatewayHandler) ensureGrokMediaAccountEligibility(ctx context.Con
 func grokMediaRequiredCapability(endpoint service.GrokMediaEndpoint) service.OpenAIEndpointCapability {
 	if endpoint.IsSeedance() {
 		return service.OpenAIEndpointCapabilitySeedance
+	}
+	if endpoint.IsMidjourneyNative() {
+		return ""
 	}
 	if endpoint.IsGenerationRequest() {
 		return service.OpenAIEndpointCapabilityGrokMediaGeneration

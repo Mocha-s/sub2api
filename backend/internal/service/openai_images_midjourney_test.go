@@ -51,15 +51,87 @@ func TestMidjourneyTierCandidates(t *testing.T) {
 	}
 }
 
+func TestMidjourneyNativeSubmitAndFetchUseBoundProtocolPaths(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{ID: 73, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "secret", "base_url": "https://mj.example.test/v1"}}
+	createBody := []byte(`{"botType":"MID_JOURNEY","prompt":"cat","speed":"fast"}`)
+	var boundTask string
+	upstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{mjResp(200, `{"code":1,"description":"提交成功","properties":{},"result":1320098173412546}`)}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", bytes.NewReader(createBody))
+	c.Request.Header.Set("Content-Type", "application/json")
+	ctx := WithMidjourneyNativeTaskBinder(context.Background(), func(id string) error {
+		boundTask = id
+		return nil
+	})
+	result, err := svc.ForwardGrokMedia(ctx, c, account, GrokMediaEndpointMJImagine, "", createBody, "application/json")
+	require.NoError(t, err)
+	require.Equal(t, "1320098173412546", boundTask)
+	require.Equal(t, boundTask, result.ResponseID)
+	require.Equal(t, 1, result.ImageCount)
+	require.Equal(t, []string{"fast"}, result.ImageBillingTierCandidates)
+	require.Equal(t, http.MethodPost, upstream.reqs[0].Method)
+	require.Equal(t, "https://mj.example.test/mj/submit/imagine", upstream.reqs[0].URL.String())
+	require.Equal(t, "Bearer secret", upstream.reqs[0].Header.Get("Authorization"))
+	require.Equal(t, createBody, upstream.bodies[0])
+
+	fetchUpstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{mjResp(200, `{"id":"1320098173412546","status":"IN_PROGRESS","isCompleted":false,"progress":"45%"}`)}}
+	svc.httpUpstream = fetchUpstream
+	fetchRec := httptest.NewRecorder()
+	fetchContext, _ := gin.CreateTestContext(fetchRec)
+	fetchContext.Request = httptest.NewRequest(http.MethodGet, "/mj/task/1320098173412546/fetch", nil)
+	_, err = svc.ForwardGrokMedia(context.Background(), fetchContext, account, GrokMediaEndpointMJTaskFetch, boundTask, nil, "")
+	require.NoError(t, err)
+	require.Equal(t, http.MethodGet, fetchUpstream.reqs[0].Method)
+	require.Equal(t, "https://mj.example.test/mj/task/1320098173412546/fetch", fetchUpstream.reqs[0].URL.String())
+	require.Empty(t, fetchUpstream.bodies[0])
+}
+
+func TestMidjourneyNativeSubmitFailsClosedWhenTaskBindingFails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{ID: 73, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "secret", "base_url": "https://mj.example.test/v1"}}
+	body := []byte(`{"botType":"MID_JOURNEY","prompt":"cat"}`)
+	upstream := &httpUpstreamSequenceRecorder{responses: []*http.Response{
+		mjResp(200, `{"code":1,"description":"提交成功","properties":{},"result":1320098173412546}`),
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", bytes.NewReader(body))
+	bindAttempts := 0
+	ctx := WithMidjourneyNativeTaskBinder(context.Background(), func(string) error {
+		bindAttempts++
+		return errors.New("cache unavailable")
+	})
+	result, err := svc.ForwardGrokMedia(ctx, c, account, GrokMediaEndpointMJImagine, "", body, "application/json")
+	require.Nil(t, result)
+	var bindingErr *MidjourneyNativeTaskBindingError
+	require.ErrorAs(t, err, &bindingErr)
+	require.Equal(t, "1320098173412546", bindingErr.TaskID)
+	require.Equal(t, 2, bindAttempts)
+	require.Len(t, upstream.reqs, 1, "accepted upstream work must not be retried on another account")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, "midjourney_task_binding_failed", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+	require.NotContains(t, rec.Body.String(), bindingErr.TaskID)
+	events, ok := c.Get(OpsUpstreamErrorsKey)
+	require.True(t, ok)
+	require.Equal(t, "midjourney_native_task_binding_failed", events.([]*OpsUpstreamErrorEvent)[0].Kind)
+	require.Contains(t, events.([]*OpsUpstreamErrorEvent)[0].Message, bindingErr.TaskID)
+}
+
 func TestParseMidjourneyRequestSetsTiers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	body := []byte(`{"model":"midjourney","prompt":"cat","speed":"turbo","async":true}`)
+	body := []byte(`{"model":"midjourney","prompt":"cat","speed":"fast","async":true}`)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, openAIImagesGenerationsEndpoint, bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	parsed, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
 	require.NoError(t, err)
-	require.Equal(t, []string{"turbo"}, parsed.MidjourneyTierCandidates)
+	require.Equal(t, []string{"fast"}, parsed.MidjourneyTierCandidates)
 	stripped, err := stripMidjourneyClientAsync(body, "application/json")
 	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(stripped, "async").Exists())
@@ -70,6 +142,14 @@ func TestParseMidjourneyRequestSetsTiers(t *testing.T) {
 	parsed, err = (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, gpt)
 	require.NoError(t, err)
 	require.Nil(t, parsed.MidjourneyTierCandidates)
+}
+
+func TestIsAsyncMidjourneyImageRequest(t *testing.T) {
+	require.True(t, IsAsyncMidjourneyImageRequest("application/json", []byte(`{"model":"midjourney","prompt":"cat","async":true}`)))
+	require.True(t, IsAsyncMidjourneyImageRequest("application/json", []byte(`{"model":"midjourney-niji8","prompt":"cat","async":true}`)))
+	require.False(t, IsAsyncMidjourneyImageRequest("application/json", []byte(`{"model":"midjourney","prompt":"cat","async":false}`)))
+	require.False(t, IsAsyncMidjourneyImageRequest("multipart/form-data; boundary=x", []byte(`{"model":"midjourney","async":true}`)))
+	require.False(t, IsAsyncMidjourneyImageRequest("application/json", []byte(`{"model":"gpt-image-2","async":true}`)))
 }
 
 func TestResolveImageChannelTier(t *testing.T) {

@@ -7,12 +7,17 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-// CleanupExpired only removes optional image logs. Video/batch rows and every financial
-// table stay intact. SKIP LOCKED avoids waiting for work/settlement transactions.
+// CleanupExpired removes expired media bindings/logs and scrubs safe video/batch metadata.
+// Financial tables stay intact, and SKIP LOCKED avoids work/settlement transactions.
 func (r *imageTaskLogRepository) CleanupExpired(ctx context.Context, now time.Time, limit int) error {
 	limit = min(max(limit, 1), 100)
 	cutoff := now.Add(-service.MediaRetention)
 	queries := []string{
+		`WITH due AS (
+	 SELECT task_id,group_id,user_id,api_key_id FROM midjourney_native_task_bindings WHERE expires_at<=$1+INTERVAL '72 hours'
+ ORDER BY expires_at,task_id LIMIT $2 FOR UPDATE SKIP LOCKED
+ ) DELETE FROM midjourney_native_task_bindings b USING due
+ WHERE (b.task_id,b.group_id,b.user_id,b.api_key_id)=(due.task_id,due.group_id,due.user_id,due.api_key_id)`,
 		`WITH due AS (
  SELECT task_id FROM image_task_logs WHERE COALESCE(finished_at,deadline_at)<=$1
  ORDER BY COALESCE(finished_at,deadline_at),task_id LIMIT $2 FOR UPDATE SKIP LOCKED

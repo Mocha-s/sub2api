@@ -22,7 +22,7 @@ const (
 
 func isMidjourneyImagineContract(model string) bool {
 	switch strings.ToLower(strings.TrimSpace(model)) {
-	case "midjourney", "mj2-midjourney":
+	case "midjourney", "mj2-midjourney", "midjourney-niji8":
 		return true
 	}
 	return false
@@ -67,14 +67,34 @@ func cangyuanMJDirectTargetURL(target string) (string, error) {
 }
 
 type cangyuanMJRequest struct {
-	Model          string   `json:"model"`
-	Prompt         string   `json:"prompt"`
-	N              int      `json:"n"`
-	Images         []string `json:"images,omitempty"`
-	Speed          string   `json:"speed,omitempty"`
-	Size           string   `json:"size,omitempty"`
-	ResponseFormat string   `json:"response_format,omitempty"`
-	Async          bool     `json:"async,omitempty"`
+	Model          string          `json:"model"`
+	Prompt         string          `json:"prompt"`
+	N              int             `json:"n"`
+	Images         []string        `json:"images,omitempty"`
+	Speed          string          `json:"speed,omitempty"`
+	Size           string          `json:"size,omitempty"`
+	ResponseFormat string          `json:"response_format,omitempty"`
+	Quality        string          `json:"quality,omitempty"`
+	Async          bool            `json:"async,omitempty"`
+	Version        json.RawMessage `json:"version,omitempty"`
+	NijiVersion    json.RawMessage `json:"niji_version,omitempty"`
+	Resolution     json.RawMessage `json:"resolution,omitempty"`
+	HD             json.RawMessage `json:"hd,omitempty"`
+	Stylize        json.RawMessage `json:"stylize,omitempty"`
+	Chaos          json.RawMessage `json:"chaos,omitempty"`
+	Weird          json.RawMessage `json:"weird,omitempty"`
+	Seed           json.RawMessage `json:"seed,omitempty"`
+	No             json.RawMessage `json:"no,omitempty"`
+	Raw            json.RawMessage `json:"raw,omitempty"`
+	Tile           json.RawMessage `json:"tile,omitempty"`
+	Stop           json.RawMessage `json:"stop,omitempty"`
+	IW             json.RawMessage `json:"iw,omitempty"`
+	Sref           json.RawMessage `json:"sref,omitempty"`
+	SW             json.RawMessage `json:"sw,omitempty"`
+	Cref           json.RawMessage `json:"cref,omitempty"`
+	CW             json.RawMessage `json:"cw,omitempty"`
+	Oref           json.RawMessage `json:"oref,omitempty"`
+	OW             json.RawMessage `json:"ow,omitempty"`
 }
 
 // Only counts are logged. URLs may include signatures and inline data may be large.
@@ -242,14 +262,20 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 		}
 	}
 	isMJ2 := strings.EqualFold(strings.TrimSpace(model), "mj2-midjourney")
+	isNiji8 := strings.EqualFold(strings.TrimSpace(model), "midjourney-niji8")
 	limit := 4
 	if isMJ2 {
 		limit = 5
+	} else if isNiji8 {
+		limit = 20
 	}
 	if len(refs) > limit {
 		return nil, "", "", false, stats, mjInputError(fmt.Sprintf("%s accepts at most %d reference images", model, limit))
 	}
-	if parsed.N != 1 {
+	if isNiji8 && parsed.Endpoint == openAIImagesEditsEndpoint && len(refs) == 0 {
+		return nil, "", "", false, stats, mjInputError("该模型需要参考素材，请补充后重试。")
+	}
+	if !isNiji8 && parsed.N != 1 {
 		return nil, "", "", false, stats, mjInputError("Midjourney accepts n=1 and returns one group of images")
 	}
 	if parsed.HasMask || parsed.MaskImageURL != "" || parsed.MaskUpload != nil || root.Get("mask").Exists() {
@@ -258,6 +284,22 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 	prompt := strings.TrimSpace(parsed.Prompt)
 	if prompt == "" {
 		return nil, "", "", false, stats, mjInputError("prompt is required")
+	}
+	if isNiji8 {
+		for _, field := range strings.Fields(strings.ToLower(prompt)) {
+			switch field {
+			case "--ar", "--aspect", "--niji", "--hd":
+				return nil, "", "", false, stats, mjInputError("midjourney-niji8 uses size and quality fields, not Midjourney prompt suffixes")
+			}
+			if strings.HasPrefix(field, "--ar=") || strings.HasPrefix(field, "--aspect=") || strings.HasPrefix(field, "--niji=") || strings.HasPrefix(field, "--hd=") {
+				return nil, "", "", false, stats, mjInputError("midjourney-niji8 uses size and quality fields, not Midjourney prompt suffixes")
+			}
+		}
+		for _, field := range []string{"version", "niji_version", "resolution", "hd", "stylize", "chaos", "weird", "seed", "no", "raw", "tile", "stop", "iw", "sref", "sw", "cref", "cw", "oref", "ow", "speed"} {
+			if root.Get(field).Exists() {
+				return nil, "", "", false, stats, mjInputError(field + " is not supported by midjourney-niji8; use its documented size and quality fields")
+			}
+		}
 	}
 	if !isMJ2 {
 		speed := strings.ToLower(strings.TrimSpace(parsed.Speed))
@@ -274,19 +316,17 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 		}
 	}
 	for i, ref := range refs {
-		if strings.HasPrefix(ref, "data:") || !isMJ2 && !validMJReferenceURL(ref, false) {
-			if isMJ2 || !validMJInline(ref) {
+		httpsOnly := isMJ2 || isNiji8
+		if strings.HasPrefix(ref, "data:") || !validMJReferenceURL(ref, httpsOnly) {
+			if !validMJInline(ref) {
 				return nil, "", "", false, stats, mjInputError(fmt.Sprintf("reference image %d must be a valid PNG, JPEG, or WebP image", i+1))
 			}
 			stats.inline++
-		} else if !validMJReferenceURL(ref, isMJ2) {
-			return nil, "", "", false, stats, mjInputError(fmt.Sprintf("reference image %d must be an %s image URL", i+1, map[bool]string{true: "HTTPS", false: "public HTTP or HTTPS"}[isMJ2]))
+		} else if !validMJReferenceURL(ref, httpsOnly) {
+			return nil, "", "", false, stats, mjInputError(fmt.Sprintf("reference image %d must be an %s image URL", i+1, map[bool]string{true: "HTTPS", false: "public HTTP or HTTPS"}[httpsOnly]))
 		}
 	}
-	if !isMJ2 && parsed.Size != "" {
-		prompt = mjPromptWithSize(prompt, parsed.Size)
-	}
-	if !isMJ2 {
+	if !isMJ2 && !isNiji8 {
 		promptLimit := 10000
 		if midjourneyMainVersion(prompt) == "9" {
 			promptLimit = 6000
@@ -299,28 +339,84 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 	for _, ref := range refs {
 		refsLength += len(ref)
 	}
-	if !isMJ2 && refsLength > cangyuanMJMaxChars {
+	if !isMJ2 && !isNiji8 && refsLength > cangyuanMJMaxChars {
 		return nil, "", "", false, stats, mjInputError("reference images exceed the 8388608-character limit")
 	}
 	endpoint := openAIImagesGenerationsEndpoint
-	if isMJ2 && len(refs) > 0 {
+	if (isMJ2 || isNiji8) && len(refs) > 0 {
 		endpoint = openAIImagesEditsEndpoint
 	}
 	request := cangyuanMJRequest{Model: model, Prompt: prompt, N: 1, Speed: parsed.Speed, Size: parsed.Size, ResponseFormat: parsed.ResponseFormat, Async: false, Images: refs}
 	if isMJ2 {
 		request.Speed = ""
 		request.Size = normalizedMJ2Size(parsed.Size)
-		if hasMJ2PromptAspectOption(prompt) {
-			request.Size = ""
+		copyCangyuanMJOptions(root, &request)
+	} else if isNiji8 {
+		request.N = 4
+		request.Speed = ""
+		request.Size = normalizedNiji8Size(parsed.Size)
+		if request.Size == "" {
+			if strings.TrimSpace(parsed.Size) != "" {
+				return nil, "", "", false, stats, mjInputError("size must be one of the supported Midjourney Niji 8 aspect ratios")
+			}
+			request.Size = "1:1"
+		}
+		request.Quality = strings.ToLower(strings.TrimSpace(parsed.Quality))
+		if request.Quality == "" {
+			request.Quality = "auto"
+		}
+		if request.Quality != "auto" && request.Quality != "hd" {
+			return nil, "", "", false, stats, mjInputError("quality must be auto or hd")
+		}
+		if request.Quality == "hd" && (request.Size == "7:1" || request.Size == "1:7" || request.Size == "14:1" || request.Size == "1:14") {
+			return nil, "", "", false, stats, mjInputError("HD quality does not support 7:1, 1:7, 14:1, or 1:14")
+		}
+		if request.ResponseFormat == "" {
+			request.ResponseFormat = "url"
+		}
+		if request.ResponseFormat != "url" && request.ResponseFormat != "b64_json" {
+			return nil, "", "", false, stats, mjInputError("response_format must be url or b64_json")
 		}
 	} else {
-		request.Size = ""
+		request.Size = strings.TrimSpace(parsed.Size)
+		copyCangyuanMJOptions(root, &request)
 	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
 		return nil, "", "", false, stats, err
 	}
 	return encoded, "application/json", endpoint, stats.inline > 0, stats, nil
+}
+
+// copyCangyuanMJOptions preserves validated structured parameters on the
+// upstream OpenAI-compatible request. Prompt commands remain in prompt when
+// they were supplied without an equal JSON field.
+func copyCangyuanMJOptions(root gjson.Result, request *cangyuanMJRequest) {
+	options := []struct {
+		name string
+		dest *json.RawMessage
+	}{
+		{"version", &request.Version}, {"niji_version", &request.NijiVersion}, {"resolution", &request.Resolution}, {"hd", &request.HD},
+		{"stylize", &request.Stylize}, {"chaos", &request.Chaos}, {"weird", &request.Weird}, {"seed", &request.Seed},
+		{"no", &request.No}, {"raw", &request.Raw}, {"tile", &request.Tile}, {"stop", &request.Stop}, {"iw", &request.IW},
+		{"sref", &request.Sref}, {"sw", &request.SW}, {"cref", &request.Cref}, {"cw", &request.CW}, {"oref", &request.Oref}, {"ow", &request.OW},
+	}
+	for _, option := range options {
+		value := root.Get(option.name)
+		if value.Exists() {
+			*option.dest = json.RawMessage(value.Raw)
+		}
+	}
+}
+
+func normalizedNiji8Size(size string) string {
+	size = strings.ToLower(strings.TrimSpace(size))
+	switch size {
+	case "1:1", "9:16", "16:9", "3:4", "4:3", "3:2", "2:3", "4:1", "1:4", "7:1", "1:7", "14:1", "1:14":
+		return size
+	default:
+		return ""
+	}
 }
 
 func midjourneyMainVersion(prompt string) string {

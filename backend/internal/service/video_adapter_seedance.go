@@ -252,6 +252,22 @@ func seedanceCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 	if ratio == "" {
 		ratio = strings.TrimSpace(rawStringField(payload, "aspect_ratio"))
 	}
+	if ratio != "" {
+		ratio, err = normalizeSeedanceRatio(ratio)
+		if err != nil {
+			return nil, err
+		}
+	}
+	resolution := ""
+	if rawResolution := rawStringField(payload, "resolution"); rawResolution != "" {
+		resolution = NormalizeVideoResolutionTier(rawResolution)
+		switch resolution {
+		case "480p", "720p", "768p", "1080p", "4k":
+		default:
+			return nil, invalidVideoTaskRequest("Unsupported video resolution")
+		}
+		out["resolution"] = resolution
+	}
 	if duration, ok, err := seedanceRawNumericField(payload, "duration"); err != nil {
 		return nil, err
 	} else if ok {
@@ -269,13 +285,15 @@ func seedanceCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 		out["ratio"] = ratio
 	}
 	if size := strings.TrimSpace(rawStringField(payload, "size")); size != "" {
-		resolution := NormalizeVideoResolutionTier(size)
-		switch resolution {
-		case "480p", "720p", "768p", "1080p", "4k":
-		default:
-			return nil, invalidVideoTaskRequest(unsupportedVideoSizeMessage)
+		if resolution == "" {
+			resolution = NormalizeVideoResolutionTier(size)
+			switch resolution {
+			case "480p", "720p", "768p", "1080p", "4k":
+			default:
+				return nil, invalidVideoTaskRequest(unsupportedVideoSizeMessage)
+			}
+			out["resolution"] = resolution
 		}
-		out["resolution"] = resolution
 		if ratio == "" {
 			if sizeRatio := videoAspectRatioFromSize(size); sizeRatio != "" {
 				switch strings.ToLower(strings.TrimSpace(size)) {
@@ -288,7 +306,7 @@ func seedanceCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 			}
 		}
 	}
-	for _, key := range []string{"resolution", "return_last_frame", "web_search", "content", "images", "videos", "audios"} {
+	for _, key := range []string{"return_last_frame", "web_search", "content", "images", "videos", "audios"} {
 		if raw := payload[key]; len(raw) > 0 {
 			value, err := seedanceRawValue(raw)
 			if err != nil {
@@ -298,6 +316,26 @@ func seedanceCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 		}
 	}
 	return json.Marshal(out)
+}
+
+func normalizeSeedanceRatio(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	left, right, ok := strings.Cut(value, ":")
+	if !ok {
+		left, right, ok = strings.Cut(value, "/")
+	}
+	if !ok {
+		left, right, ok = strings.Cut(value, "x")
+	}
+	if !ok {
+		left, right, ok = strings.Cut(value, "X")
+	}
+	width, widthErr := strconv.Atoi(strings.TrimSpace(left))
+	height, heightErr := strconv.Atoi(strings.TrimSpace(right))
+	if !ok || widthErr != nil || heightErr != nil || width <= 0 || height <= 0 {
+		return "", invalidVideoTaskRequest("ratio must use WIDTH:HEIGHT format")
+	}
+	return strconv.Itoa(width) + ":" + strconv.Itoa(height), nil
 }
 
 func seedanceRawPayload(body []byte) (map[string]json.RawMessage, error) {

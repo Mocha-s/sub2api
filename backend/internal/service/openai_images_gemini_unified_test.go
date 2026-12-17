@@ -101,7 +101,7 @@ func TestGeminiUnifiedRejectsUnsupportedCombinations(t *testing.T) {
 		{"gemini-nano-banana-2.1", `"quality":"8k"`, "quality"},
 		{"gemini-3-pro-image", `"quality":"8k"`, "quality"},
 		{"gemini-nano-banana-3", `"background":"invalid"`, "background"},
-		{"gemini-nano-banana-3", `"size":"7680x4320"`, "aspect ratio"},
+		{"gemini-nano-banana-3", `"size":"7680x1000"`, "aspect ratio"},
 		{"gemini-nano-banana-3", `"size":"8k"`, "aspect ratio"},
 		{"gemini-nano-banana-2.1", `"task":"UPSCALE"`, "UPSCALE"},
 		{"gemini-3.1-flash-image", `"background":"transparent"`, "background"},
@@ -141,6 +141,7 @@ func TestGeminiUnifiedNativeResolutionAndRatioCapabilities(t *testing.T) {
 	}{
 		{name: "Nano Banana 3 default", model: "gemini-nano-banana-3", options: ``, wantTier: "1K"},
 		{name: "Nano Banana 3 8K", model: "gemini-nano-banana-3", options: `,"quality":"8k"`, wantTier: "8K"},
+		{name: "Nano Banana 3 pixel dimensions infer quality", model: "gemini-nano-banana-3", options: `,"size":"4608x8192"`, wantTier: "8K", wantRatio: "9:16"},
 		{name: "Nano Banana 2.1 default", model: "gemini-nano-banana-2.1", options: `,"size":"8:1"`, wantTier: "1K", wantRatio: "8:1"},
 		{name: "Flash default", model: "gemini-3.1-flash-image", options: ``, wantTier: "1K"},
 		{name: "Pro default", model: "gemini-3-pro-image", options: `,"size":"21:9"`, wantTier: "1K", wantRatio: "21:9"},
