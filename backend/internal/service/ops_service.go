@@ -697,7 +697,7 @@ func (s *OpsService) GetErrorLogs(ctx context.Context, filter *OpsErrorLogFilter
 	}
 	if result != nil {
 		for _, item := range result.Errors {
-			if item != nil && item.Type == OpsErrorTypeVideoTaskFailed {
+			if item != nil && item.isVideoError() {
 				item.Message = SanitizeVideoFailureMessage(item.Message)
 			}
 		}
@@ -770,9 +770,9 @@ func (s *OpsService) GetErrorLogByID(ctx context.Context, id int64) (*OpsErrorLo
 			detail.UpstreamErrors = normalized
 		}
 	}
-	if detail != nil && detail.Type == OpsErrorTypeVideoTaskFailed {
+	if detail != nil && detail.isVideoError() {
 		detail.Message = SanitizeVideoFailureMessage(detail.Message)
-		detail.ErrorBody = SanitizeVideoFailureMessage(detail.ErrorBody)
+		detail.ErrorBody = detail.videoErrorBody()
 		detail.UpstreamErrorMessage = SanitizeVideoFailureMessage(detail.UpstreamErrorMessage)
 		detail.UpstreamErrorDetail = SanitizeVideoFailureMessage(detail.UpstreamErrorDetail)
 		if detail.UpstreamErrors != "" {

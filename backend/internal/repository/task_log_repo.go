@@ -33,13 +33,16 @@ const taskLogUnionSQL = `(
 		COALESCE(s.pricing_snapshot->'effective'->>'resolution','') AS resolution,
 		COALESCE((s.pricing_snapshot->'effective'->>'seconds')::int,0) AS seconds,
 		0 AS item_count, 0 AS success_count, 0 AS fail_count,
-		COALESCE(s.actual_cost_usd - s.refunded_cost_usd, t.billed_usd)::float8 AS cost_usd,
+		(CASE WHEN s.state='released' THEN 0
+			ELSE COALESCE(s.actual_cost_usd - s.refunded_cost_usd, t.billed_usd) END)::float8 AS cost_usd,
 		t.prompt AS prompt, COALESCE(t.error_code,'') AS error_code,
 		CASE WHEN t.status IN ('failed','expired','cancelled') THEN COALESCE(t.error_message,'') ELSE '' END AS error_message,
 		(t.status='completed') AS has_result, COALESCE(NULLIF(BTRIM(t.result_url),''),t.result_metadata->>'result_url','') AS result_url,
 		COALESCE(s.state,'') AS settlement_state,
 		COALESCE(s.actual_cost_usd,0)::float8 AS actual_cost_usd, COALESCE(s.refunded_cost_usd,0)::float8 AS refunded_cost_usd,
-		t.user_id AS user_id, t.user_deleted_at AS user_deleted_at, ''::text AS request_mode,NULL::boolean AS cost_known,COALESCE(s.team_id,(SELECT k.team_id FROM api_keys k WHERE k.id=t.api_key_id)) AS team_id
+		t.user_id AS user_id, t.user_deleted_at AS user_deleted_at, ''::text AS request_mode,
+		CASE WHEN s.id IS NULL THEN t.billed_usd > 0 ELSE s.state IN ('charged','refunded','released') END AS cost_known,
+		COALESCE(s.team_id,(SELECT k.team_id FROM api_keys k WHERE k.id=t.api_key_id)) AS team_id
 	FROM video_tasks t LEFT JOIN video_task_settlements s ON s.video_task_id=t.id
  WHERE t.retention_scrubbed_at IS NULL AND
  CASE WHEN t.status IN ('completed','failed','cancelled','expired') THEN COALESCE(t.completed_at,t.updated_at)
@@ -56,7 +59,7 @@ const taskLogUnionSQL = `(
 		(j.status='completed' AND j.api_key_id IS NOT NULL), '',
 		'',
 		0::float8, 0::float8,
-		j.user_id, j.user_deleted_at, '',NULL::boolean,j.team_id
+		j.user_id, j.user_deleted_at, '',(j.actual_cost IS NOT NULL OR j.estimated_cost > 0),j.team_id
 	FROM batch_image_jobs j
  WHERE j.retention_scrubbed_at IS NULL AND (j.status NOT IN ('completed','failed','cancelled','output_deleted')
  OR COALESCE(j.finished_at,j.updated_at) > NOW()-INTERVAL '72 hours')

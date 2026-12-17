@@ -14,18 +14,19 @@ export function formatTaskDuration(ms: number): string {
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
 }
 
-export function taskSummary(row: TaskLog, t: Translate): string {
-  const parts = [row.model]
+export function taskListSummary(row: TaskLog, t: Translate): string {
   if (row.type === 'video') {
-    if (row.resolution) parts.push(row.resolution)
-    if (row.seconds) parts.push(`${row.seconds}s`)
-  } else if (row.type === 'batch_image') {
-    parts.push(t('taskLogs.batchItems', { total: row.item_count ?? 0, success: row.success_count ?? 0 }))
-  } else {
-    if (row.request_mode) parts.push(t(`taskLogs.requestModes.${row.request_mode}`))
-    parts.push(t('taskLogs.imageItems', { total: row.item_count ?? 0, saved: row.success_count ?? 0 }))
+    return [row.resolution, row.seconds == null ? undefined : `${row.seconds}s`].filter(Boolean).join(' · ')
   }
-  parts.push(row.cost_known === false ? '—' : `$${row.cost_usd.toFixed(4)}`)
+
+  if (row.item_count == null || row.success_count == null) return ''
+  if (row.type === 'batch_image') {
+    return t('taskLogs.batchItems', { total: row.item_count, success: row.success_count })
+  }
+
+  const parts = []
+  if (row.request_mode) parts.push(t(`taskLogs.requestModes.${row.request_mode}`))
+  parts.push(t('taskLogs.imageItems', { total: row.item_count, saved: row.success_count }))
   return parts.join(' · ')
 }
 
@@ -42,4 +43,33 @@ export const settlementLabelKey: Record<string, string> = {
   charged: 'admin.usage.videoSettlementCharged',
   refunded: 'admin.usage.videoSettlementRefunded',
   released: 'admin.usage.videoSettlementReleased'
+}
+
+export function supportsTaskDetail(row: TaskLog): row is TaskLog & { type: 'video' | 'image' } {
+  return row.type === 'image' || (row.type === 'video' && !row.task_id.startsWith('task_canvas_'))
+}
+
+const usd = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 10
+})
+
+export function formatTaskUSD(value?: number) {
+  return value == null ? undefined : usd.format(value)
+}
+
+export const billingModeTranslationKeys: Record<string, string> = {
+  video: 'taskLogs.modes.video',
+  video_reference: 'taskLogs.modes.videoReference',
+  per_request: 'taskLogs.modes.perRequest',
+  image: 'taskLogs.modes.image',
+  token: 'taskLogs.modes.token'
+}
+
+// 批量图片的列表金额可能来自预估值。视频列表也不保证已完成结算。
+export function taskCostLabel(row: TaskLog): string {
+  if (row.settlement_state && settlementLabelKey[row.settlement_state]) return settlementLabelKey[row.settlement_state]
+  if (row.type === 'batch_image' && isTaskActive(row) && row.cost_known === true) return 'taskLogs.estimate'
+  if (row.cost_known !== true) return 'taskLogs.costUnknown'
+  if (row.type === 'batch_image') return 'taskLogs.listCost'
+  return isTaskActive(row) && row.type === 'video' ? 'taskLogs.pendingCost' : 'taskLogs.listCost'
 }

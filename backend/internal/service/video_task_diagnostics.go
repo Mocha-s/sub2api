@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
@@ -35,7 +36,7 @@ func SanitizeVideoTaskPublicResponse(body []byte) []byte {
 	if json.Unmarshal(body, &value) != nil {
 		return body
 	}
-	sanitizeVideoPublicResponseValue(&value)
+	sanitizeVideoResponse(value, true)
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return body
@@ -43,8 +44,10 @@ func SanitizeVideoTaskPublicResponse(body []byte) []byte {
 	return encoded
 }
 
-func sanitizeVideoPublicResponseValue(value *any) {
-	switch v := (*value).(type) {
+// Admin diagnostic payloads keep provider error codes and messages after
+// credential and URL redaction. Client responses also hide channel names.
+func sanitizeVideoResponse(value any, public bool) {
+	switch v := value.(type) {
 	case map[string]any:
 		for key, child := range v {
 			normalized := auditNormalizeBodyKey(key)
@@ -54,16 +57,28 @@ func sanitizeVideoPublicResponseValue(value *any) {
 				delete(v, key)
 				continue
 			}
-			if message, ok := child.(string); ok && normalized == "message" {
-				v[key] = sanitizeVideoFailureText(message)
-				continue
+			if text, ok := child.(string); ok {
+				if public {
+					switch normalized {
+					case "message", "error", "errormessage", "failreason", "failurereason", "reason", "detail":
+						v[key] = SanitizeVideoFailureMessage(text)
+					case "code", "errorcode":
+						v[key] = sanitizeVideoFailureCode(text)
+					case "type":
+						if videoChannelName.MatchString(text) {
+							v[key] = "invalid_request_error"
+						}
+					}
+				} else if normalized == "message" {
+					v[key] = sanitizeVideoFailureText(text)
+				}
+			} else {
+				sanitizeVideoResponse(child, public)
 			}
-			sanitizeVideoPublicResponseValue(&child)
-			v[key] = child
 		}
 	case []any:
-		for i := range v {
-			sanitizeVideoPublicResponseValue(&v[i])
+		for _, item := range v {
+			sanitizeVideoResponse(item, public)
 		}
 	}
 }
@@ -132,9 +147,8 @@ func videoDiagnosticsResponse(raw []byte) (map[string]any, bool) {
 	if decoder.Decode(&body) != nil || body == nil {
 		return nil, false
 	}
-	var safe any = body
-	sanitizeVideoPublicResponseValue(&safe)
-	body = sanitizeMediaDiagnosticResponseValue(safe).(map[string]any)
+	sanitizeVideoResponse(body, false)
+	body = sanitizeMediaDiagnosticResponseValue(body).(map[string]any)
 	encoded, err := json.Marshal(body)
 	if err != nil || len(encoded) > videoDiagnosticsRequestLimit {
 		return nil, true
@@ -188,9 +202,73 @@ func sanitizeVideoFailureText(message string) string {
 	return truncateString(message, openAIVideoMaxErrorBodySize)
 }
 
-// SanitizeVideoFailureMessage is the public-safe provider failure reason.
+const videoChannelPattern = `mega[-_ ]?ai|cangyuan|沧元|seedance|jimeng|new[-_ ]?api`
+const videoChannelNamePattern = `mega[-_ ]?ai|cangyuan|沧元|jimeng|new[-_]?api|minimax-h3-f-fast`
+
+var (
+	videoWrappedError  = regexp.MustCompile(`(?i)error:\s*code=\S+\s+reason="[^"]*"\s+message=`)
+	videoSizeError     = regexp.MustCompile(`(?i)unsupported (?:(?:mega[-_ ]?ai|seedance) size\b|video size\b)`)
+	videoChannelName   = regexp.MustCompile(`(?i)` + videoChannelNamePattern)
+	videoSeedanceName  = regexp.MustCompile(`(?i)\bseedance\b`)
+	videoChannelPrefix = regexp.MustCompile(`(?i)^(?:invalid jimeng OpenAI video create JSON|` + videoChannelPattern + `)\s*[:：]\s*`)
+)
+
+// SanitizeVideoFailureMessage is for errors only. A public model name or a
+// prompt can legitimately contain a word also used by a video adapter.
 func SanitizeVideoFailureMessage(message string) string {
-	return sanitizeVideoFailureText(message)
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return ""
+	}
+	// Historical ApplicationError.Error() uses %q. Decode only its quoted
+	// message and discard the outer context, metadata and optional cause.
+	if loc := videoWrappedError.FindStringIndex(message); loc != nil {
+		quoted, err := strconv.QuotedPrefix(message[loc[1]:])
+		if err != nil {
+			return "Video request failed. Check the request and try again."
+		}
+		message, _ = strconv.Unquote(quoted)
+	}
+	if videoSizeError.MatchString(message) {
+		return unsupportedVideoSizeMessage
+	}
+	lower := strings.ToLower(message)
+	if strings.Contains(lower, "model minimax-h3-f-fast does not support resolution 768p") {
+		return unsupportedVideo768pMessage
+	}
+	if strings.Contains(lower, "error: code=") || strings.Contains(lower, "metadata=map[") {
+		return "Video request failed. Check the request and try again."
+	}
+	message = sanitizeVideoFailureText(message)
+	message = videoChannelPrefix.ReplaceAllString(message, "")
+	if message == "" {
+		return "Video request failed. Check the request and try again."
+	}
+	message = videoChannelName.ReplaceAllString(message, "Video service")
+	matches := videoSeedanceName.FindAllStringIndex(message, -1)
+	if len(matches) == 0 {
+		return message
+	}
+	var safe strings.Builder
+	offset := 0
+	for _, match := range matches {
+		end := match[1]
+		if end+1 < len(message) && message[end] == '-' && message[end+1] >= '0' && message[end+1] <= '9' {
+			continue
+		}
+		safe.WriteString(message[offset:match[0]])
+		safe.WriteString("Video service")
+		offset = end
+	}
+	safe.WriteString(message[offset:])
+	return safe.String()
+}
+
+func sanitizeVideoFailureCode(code string) string {
+	if videoChannelName.MatchString(code) || strings.Contains(strings.ToLower(code), "error: code=") {
+		return "VIDEO_GENERATION_FAILED"
+	}
+	return sanitizeVideoFailureText(code)
 }
 
 // The generic ops sanitizer does not strip signed URLs or inline media.

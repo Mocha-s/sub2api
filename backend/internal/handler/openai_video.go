@@ -62,7 +62,7 @@ func (h *VideoTaskHandler) TryExclusiveReplay(c *gin.Context, key *service.APIKe
 	requestmodel.ResetRequestBody(c.Request, b)
 	body, content, err := service.NormalizeVideoTaskRequestBody(b, c.GetHeader("Content-Type"))
 	if err != nil {
-		videoTaskErrorResponse(c, 400, "invalid_request_error", err.Error())
+		videoTaskErrorResponse(c, 400, "invalid_request_error", videoTaskErrorMessage(err))
 		return true
 	}
 	result, err := replay.ReplayAcceptedExclusive(c.Request.Context(), service.VideoTaskCreateParams{APIKey: key, User: key.User, Body: body, ContentType: content, Endpoint: ep, IdempotencyKey: idem})
@@ -120,7 +120,7 @@ func (h *VideoTaskHandler) Create(c *gin.Context) {
 	}
 	normalized, contentType, err := service.NormalizeVideoTaskRequestBody(body, c.GetHeader("Content-Type"))
 	if err != nil {
-		videoTaskErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		videoTaskErrorResponse(c, http.StatusBadRequest, "invalid_request_error", videoTaskErrorMessage(err))
 		return
 	}
 	c.Request.Header.Set("Content-Type", contentType)
@@ -144,7 +144,7 @@ func (h *VideoTaskHandler) CreateGenerationsCompat(c *gin.Context) {
 	}
 	normalized, contentType, err := service.NormalizeVideoTaskRequestBody(body, c.GetHeader("Content-Type"))
 	if err != nil {
-		videoTaskErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		videoTaskErrorResponse(c, http.StatusBadRequest, "invalid_request_error", videoTaskErrorMessage(err))
 		return
 	}
 	c.Request.Header.Set("Content-Type", contentType)
@@ -746,8 +746,9 @@ func videoTaskServiceError(c *gin.Context, err error) {
 	var upstreamErr *service.OpenAIVideoUpstreamError
 	if errors.As(err, &upstreamErr) {
 		status, errType := videoTaskUpstreamErrorStatus(upstreamErr.StatusCode)
-		service.SetOpsUpstreamError(c, upstreamErr.StatusCode, videoTaskUpstreamErrorMessage(upstreamErr), "")
-		videoTaskErrorResponse(c, status, errType, videoTaskUpstreamErrorMessage(upstreamErr))
+		message := videoTaskUpstreamErrorMessage(upstreamErr)
+		service.SetOpsUpstreamError(c, upstreamErr.StatusCode, message, "")
+		videoTaskErrorResponse(c, status, errType, message)
 		return
 	}
 	var protocolErr *service.OpenAIVideoProtocolError
@@ -791,7 +792,7 @@ func videoTaskServiceError(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrVideoTaskActionUnsupported):
 		videoTaskErrorResponse(c, http.StatusBadRequest, "invalid_request_error", videoTaskErrorMessage(err))
 	case isVideoTaskBadRequestError(err):
-		videoTaskErrorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		videoTaskErrorResponse(c, http.StatusBadRequest, "invalid_request_error", videoTaskErrorMessage(err))
 	default:
 		videoTaskErrorResponse(c, http.StatusInternalServerError, "server_error", "Internal server error")
 	}
@@ -822,7 +823,7 @@ func videoTaskUpstreamErrorMessage(err *service.OpenAIVideoUpstreamError) string
 		return "Video generation request failed"
 	}
 	if message := safeVideoTaskUpstreamMessage(err.Body); message != "" {
-		return service.SanitizeUpstreamErrorMessage(message)
+		return service.SanitizeVideoFailureMessage(message)
 	}
 	switch err.StatusCode {
 	case http.StatusUnauthorized:
@@ -901,11 +902,19 @@ func containsBlockedVideoTaskUpstreamDetail(message string) bool {
 }
 
 func videoTaskErrorMessage(err error) string {
-	message := strings.TrimSpace(infraerrors.Message(err))
-	if message == "" || message == infraerrors.UnknownMessage {
-		return err.Error()
+	var appErr *infraerrors.ApplicationError
+	if errors.As(err, &appErr) {
+		if strings.TrimSpace(appErr.Message) == "" {
+			return "Video request failed. Check the request and try again."
+		}
+		return service.SanitizeVideoFailureMessage(appErr.Message)
 	}
-	return message
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+		return "Invalid video request. Check the JSON syntax and field types."
+	}
+	return service.SanitizeVideoFailureMessage(err.Error())
 }
 
 func isVideoTaskBadRequestError(err error) bool {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -100,7 +101,8 @@ func TestMegaAi768pSizeNormalization(t *testing.T) {
 
 func TestMegaAiFastModelRejects768p(t *testing.T) {
 	_, err := megaAiCreateBody([]byte(`{"resolution":"768p"}`), "minimax-h3-f-fast")
-	require.EqualError(t, err, `error: code=400 reason="VIDEO_TASK_INVALID_REQUEST" message="model minimax-h3-f-fast does not support resolution 768p" metadata=map[]`)
+	require.Equal(t, "VIDEO_TASK_INVALID_REQUEST", infraerrors.Reason(err))
+	require.Equal(t, "This model does not support 768p. Choose another resolution.", infraerrors.Message(err))
 }
 
 func TestMegaAiPortraitSizeMatchesBillingResolution(t *testing.T) {

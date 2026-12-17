@@ -206,7 +206,7 @@ func sanitizeImageTaskLogDiagnosticJSON(raw []byte, upstream bool) ([]byte, bool
 		return nil, false
 	}
 	if upstream {
-		sanitizeVideoPublicResponseValue(&value)
+		sanitizeVideoResponse(value, false)
 		value = sanitizeMediaDiagnosticResponseValue(value)
 	} else {
 		value = redactVideoRequestValue(value, "")

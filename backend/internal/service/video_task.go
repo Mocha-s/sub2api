@@ -30,6 +30,8 @@ const (
 	VideoTaskEndpointVideoGenerations = "video_generations"
 	VideoTaskEndpointMetadataKey      = "video_task_endpoint"
 	videoTaskDefaultLifetime          = 24 * time.Hour
+	unsupportedVideoSizeMessage       = "Unsupported video size. Use resolution and ratio instead."
+	unsupportedVideo768pMessage       = "This model does not support 768p. Choose another resolution."
 )
 
 var (

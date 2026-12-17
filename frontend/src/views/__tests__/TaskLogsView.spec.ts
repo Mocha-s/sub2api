@@ -124,24 +124,105 @@ describe('task log user filter', () => {
   })
 })
 
-describe('video task details', () => {
-  it('loads task status details without placing JSON logs in the detail dialog', async () => {
-    get.mockResolvedValueOnce(page([task({ status: 'failed', raw_status: 'failed', has_result: false })]))
-      .mockResolvedValueOnce({ data: {
-        task_id: 'task_1', status: 'failed', provider_status: 'FAILED',
-        error_message: '视频生成超时，请稍后重试。',
-        request_body: { model: 'sora-2', input: '[redacted]' }, request_body_truncated: false
-      } })
+describe('task details and diagnostics', () => {
+  it('loads only the encoded detail path and preserves the row, zero values and final bill', async () => {
+    get.mockResolvedValueOnce(page([task({
+      task_id: 't/a #', status: 'failed', raw_status: 'failed', has_result: false, error_message: 'Timeout'
+    })])).mockResolvedValueOnce({ data: {
+      task_id: 't/a #', request: { aspect_ratio: '16:9', image_count: 0, seconds: 8 },
+      billing: { billing_mode: 'video', initial_cost_usd: 0.8, final_cost_usd: 0, rate_multiplier: 0 }
+    } })
     render(true)
     await flushPromises()
     expect(get).toHaveBeenCalledTimes(1)
     await button('taskLogs.view').trigger('click')
     await flushPromises()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenLastCalledWith('/admin/task-logs/video/t%2Fa%20%23/detail', expect.anything())
+    const dialog = wrapper!.get('[role=dialog]').text()
+    for (const value of ['draw a cat', 'Timeout', '16:9', 'taskLogs.noReferences', '$0.8000', '$0.0000', '0×']) {
+      expect(dialog).toContain(value)
+    }
+    expect(dialog).not.toContain('taskLogs.requestBody')
+    expect(dialog).not.toContain('taskLogs.videoCount')
+  })
+
+  it('keeps task-row details and retries when the billing request fails', async () => {
+    get.mockResolvedValueOnce(page([task({ status: 'failed', has_result: false })]))
+      .mockRejectedValueOnce(new Error('detail unavailable'))
+      .mockResolvedValueOnce({ data: { task_id: 'task_1', request: { image_count: 0 }, billing: { final_cost_usd: 0 } } })
+    render(true)
+    await flushPromises()
+    await button('taskLogs.view').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role=alert]').text()).toContain('taskLogs.detailFailed')
+    expect(wrapper!.get('[role=dialog]').text()).toContain('draw a cat')
+    await button('common.tryAgain').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role=dialog]').text()).toContain('taskLogs.noReferences')
+    expect(wrapper!.get('[role=dialog]').text()).toContain('$0.0000')
+  })
+
+  it('ignores a late billing response after switching between tasks', async () => {
+    const pending = deferred<{ data: { task_id: string; request: Record<string, unknown>; billing: Record<string, unknown> } }>()
+    get.mockResolvedValueOnce(page([task(), task({ task_id: 'task_2', model: 'veo-3' })]))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ data: { task_id: 'task_2', request: {}, billing: { final_cost_usd: 0.25 } } })
+    render()
+    await flushPromises()
+    const views = wrapper!.findAll('button').filter(node => node.text() === 'taskLogs.view')
+    await views[0].trigger('click')
+    await views[1].trigger('click')
+    await flushPromises()
+    pending.resolve({ data: { task_id: 'task_1', request: { resolution: 'stale' }, billing: { final_cost_usd: 7 } } })
+    await flushPromises()
     const dialog = wrapper!.get('[role=dialog]')
-    expect(dialog.text()).toContain('视频生成超时，请稍后重试。')
-    expect(dialog.text()).toContain('FAILED')
-    expect(dialog.text()).not.toContain('taskLogs.requestBody')
-    expect(get).toHaveBeenCalledWith('/admin/task-logs/video/task_1/diagnostics', expect.anything())
+    expect(dialog.text()).toContain('veo-3')
+    expect(dialog.text()).toContain('$0.2500')
+    expect(dialog.text()).not.toContain('stale')
+    expect(dialog.text()).not.toContain('$7.0000')
+  })
+
+  it.each(['batch_image', 'video'] as const)('copies IDs and shows only existing fields for batch and canvas rows (%s)', async type => {
+    const id = type === 'video' ? 'task_canvas_123' : 'batch_1'
+    get.mockResolvedValueOnce(page([task({ type, task_id: id, cost_known: false, cost_usd: 0 })]))
+    render(true)
+    await flushPromises()
+    await button(id).trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith(id)
+    await button('taskLogs.view').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(wrapper!.get('[role=dialog]').text()).toContain('draw a cat')
+    expect(wrapper!.get('[role=dialog]').text()).not.toContain('taskLogs.partialDetail')
+    expect(wrapper!.text()).not.toContain('$0.0000')
+  })
+
+  it('renders JSON as text, expands long values, copies the full record and switches to diagnostics', async () => {
+    const data = {
+      task_id: 'task_1', provider_status: 'DONE', request_body: { prompt: '<img src=x>' + 'x'.repeat(350) + 'TAIL' },
+      upstream_response_body: { result: 'https://example.com/private.jpg' }
+    }
+    get.mockResolvedValueOnce(page([task()])).mockResolvedValueOnce({ data })
+    render(true)
+    await flushPromises()
+    await button('task_1').trigger('click')
+    await flushPromises()
+    const dialog = wrapper!.get('[role=dialog]')
+    expect(dialog.find('img, a').exists()).toBe(false)
+    expect(dialog.text()).not.toContain('TAIL')
+    await button('taskLogs.copyJson').trigger('click')
+    expect(JSON.parse(copyToClipboard.mock.calls[0][0])).toEqual(data)
+    await button('taskLogs.expand').trigger('click')
+    expect(dialog.text()).toContain('TAIL')
+    await button('taskLogs.collapse').trigger('click')
+    expect(dialog.text()).not.toContain('TAIL')
+    await button('taskLogs.diagnostics').trigger('click')
+    expect(dialog.text()).toContain('taskLogs.providerStatus')
+    expect(dialog.text()).toContain('DONE')
+    expect(dialog.text()).toContain('taskLogs.requestBody')
+    expect(dialog.text()).toContain('taskLogs.upstreamResponseBody')
+    expect(get).toHaveBeenCalledTimes(2)
   })
 
   it('shows missing or truncated request JSON from the task ID popup and offers recovery', async () => {
@@ -170,8 +251,8 @@ describe('video task details', () => {
     get.mockResolvedValueOnce(page([task({ status: 'failed', has_result: false })])).mockReturnValueOnce(pending.promise)
     render(true)
     await flushPromises()
-    await button('taskLogs.view').trigger('click')
-    expect(wrapper!.get('[role=status]').text()).toContain('taskLogs.loadingDiagnostics')
+    await button('task_1').trigger('click')
+    expect(wrapper!.get('[role=status]').text()).toContain('taskLogs.loadingJsonLog')
     await button('common.close').trigger('click')
     pending.resolve({ data: {
       task_id: 'task_1', status: 'failed', provider_status: 'failed', error_message: 'STALE RESULT',
@@ -191,7 +272,8 @@ describe('video task details', () => {
     expect(wrapper!.find('[role=dialog]').exists()).toBe(false)
     await button('taskLogs.view').trigger('click')
     await flushPromises()
-    expect(get).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenCalledTimes(type === 'batch_image' ? 1 : 2)
+    if (type !== 'batch_image') expect(get).toHaveBeenLastCalledWith(`/task-logs/${type}/task_1/detail`, expect.anything())
     expect(wrapper!.text()).not.toContain('taskLogs.requestBody')
     expect(wrapper!.text()).not.toContain('taskLogs.upstreamResponseBody')
   })
@@ -227,9 +309,8 @@ describe('video task details', () => {
     } })
     render(true)
     await flushPromises()
-    const views = wrapper!.findAll('button').filter(node => node.text() === 'taskLogs.view')
-    await views[0].trigger('click')
-    await views[1].trigger('click')
+    await button('task_1').trigger('click')
+    await button('task_2').trigger('click')
     await flushPromises()
     pending.resolve({ data: {
       task_id: 'task_1', status: 'failed', provider_status: 'failed', error_message: 'STALE TASK ONE',
@@ -398,6 +479,85 @@ describe('task log results', () => {
     await flushPromises()
     expect(get).toHaveBeenLastCalledWith('/admin/task-logs/batch-image/batch_1/download', expect.objectContaining({ responseType: 'blob' }))
     expect(saveAs).toHaveBeenCalledWith(zip, 'batch_1.zip')
+  })
+})
+
+describe('task list', () => {
+  it('shows concise resolution and generation or batch counts beside each task type', async () => {
+    get.mockResolvedValueOnce(page([
+      task({ resolution: '720p', seconds: 8 }),
+      task({ type: 'batch_image', task_id: 'batch_1', item_count: 20, success_count: 11 }),
+      task({ type: 'image', task_id: 'image_1', item_count: 2, success_count: 1 })
+    ]))
+    render()
+    await flushPromises()
+    const rows = wrapper!.findAll('.task-list > li')
+    expect(rows[0].find('.classification').text()).toContain('720p · 8s')
+    expect(rows[1].find('.classification').text()).toContain('taskLogs.batchItems')
+    expect(rows[2].find('.classification').text()).toContain('taskLogs.imageItems')
+  })
+
+  it('keeps an omitted cost-known flag distinct from a confirmed zero cost', async () => {
+    get.mockResolvedValueOnce(page([
+      task({ type: 'image', cost_usd: 0 }),
+      task({ type: 'image', task_id: 'known_zero', cost_usd: 0, cost_known: true })
+    ]))
+    render()
+    await flushPromises()
+    const costs = wrapper!.findAll('.task-list .cost')
+    expect(costs[0].text()).toContain('taskLogs.costUnknown')
+    expect(costs[0].text()).not.toContain('$0.0000')
+    expect(costs[1].text()).toContain('$0.0000')
+  })
+
+  it('keeps batch cost explanation in details while the list label stays short', async () => {
+    get.mockResolvedValueOnce(page([task({
+      type: 'batch_image', task_id: 'batch_cost', status: 'succeeded', item_count: 3,
+      success_count: 3, cost_usd: 0.4, cost_known: true
+    })]))
+    render()
+    await flushPromises()
+    expect(wrapper!.find('.task-list .cost').text()).toContain('taskLogs.listCost')
+    expect(wrapper!.text()).not.toContain('taskLogs.batchCost')
+    await button('taskLogs.view').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role=dialog]').text()).toContain('taskLogs.batchCost')
+    expect(wrapper!.get('[role=dialog]').text()).toContain('$0.4000')
+  })
+
+  it('counts only visible statuses and resets all filters after a search', async () => {
+    const res = page([task({ status: 'running', raw_status: 'running', progress: 30 }), task({ task_id: 'task_2', status: 'failed', raw_status: 'failed', progress: 100 })])
+    res.data.total = 31
+    get.mockResolvedValue(res)
+    render()
+    await flushPromises()
+    const overview = wrapper!.get('.legend').text()
+    expect(overview).toContain('taskLogs.status.running1')
+    expect(overview).toContain('taskLogs.status.failed1')
+    expect(overview).not.toContain('31')
+    await wrapper!.get('[aria-label="taskLogs.columns.taskId"]').setValue('task_2')
+    await wrapper!.get('[aria-label="taskLogs.columns.platform"]').setValue('openai')
+    await button('common.search').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith('/task-logs', expect.objectContaining({
+      params: expect.objectContaining({ platform: 'openai', task_id: 'task_2', page: 1 })
+    }))
+    await button('taskLogs.reset').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith('/task-logs', expect.objectContaining({
+      params: expect.objectContaining({ platform: undefined, task_id: undefined, status: undefined, page: 1 })
+    }))
+  })
+
+  it('recovers from a failed list request without showing an empty state', async () => {
+    get.mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce(page([]))
+    render()
+    await flushPromises()
+    expect(wrapper!.get('[role=alert]').text()).toContain('taskLogs.loadFailed')
+    expect(wrapper!.text()).not.toContain('taskLogs.empty')
+    await button('common.tryAgain').trigger('click')
+    await flushPromises()
+    expect(wrapper!.text()).toContain('taskLogs.empty')
   })
 })
 

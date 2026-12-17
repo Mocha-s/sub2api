@@ -85,13 +85,9 @@ func (h *TaskLogHandler) list(c *gin.Context, filter service.TaskLogFilter, admi
 		return
 	}
 	for i := range rows {
-		// Media is served through authenticated proxies for both roles. Failure
-		// text may contain provider-owned links, so sanitize it for every viewer.
-		rows[i].ResultURL = ""
-		if rows[i].Type == service.TaskLogTypeVideo {
-			rows[i].ErrorMessage = service.SanitizeVideoFailureMessage(rows[i].ErrorMessage)
-		}
-		if !admin {
+		if admin {
+			rows[i].RedactForList()
+		} else {
 			rows[i].RedactForUser()
 		}
 	}
@@ -148,6 +144,45 @@ func requireTaskLogAdmin(c *gin.Context) bool {
 		return false
 	}
 	return true
+}
+
+func (h *TaskLogHandler) VideoDetail(c *gin.Context) {
+	h.detail(c, service.TaskLogTypeVideo, false)
+}
+
+func (h *TaskLogHandler) ImageDetail(c *gin.Context) {
+	h.detail(c, service.TaskLogTypeImage, false)
+}
+
+func (h *TaskLogHandler) AdminVideoDetail(c *gin.Context) {
+	h.detail(c, service.TaskLogTypeVideo, true)
+}
+
+func (h *TaskLogHandler) AdminImageDetail(c *gin.Context) {
+	h.detail(c, service.TaskLogTypeImage, true)
+}
+
+func (h *TaskLogHandler) detail(c *gin.Context, taskType string, admin bool) {
+	var viewerID int64
+	if admin {
+		if !requireTaskLogAdmin(c) {
+			return
+		}
+	} else {
+		c.Header("Cache-Control", "private, no-store")
+		subject, ok := middleware2.GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			response.Unauthorized(c, "User not authenticated")
+			return
+		}
+		viewerID = subject.UserID
+	}
+	detail, err := h.repo.Detail(c.Request.Context(), viewerID, taskType, strings.TrimSpace(c.Param("task_id")))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, detail)
 }
 
 func (h *TaskLogHandler) AdminVideoDiagnostics(c *gin.Context) {
