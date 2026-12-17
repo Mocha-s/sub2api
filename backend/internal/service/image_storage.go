@@ -20,6 +20,7 @@ import (
 // Gemini 8K PNGs are commonly larger than 32 MiB after URL download.
 const defaultImageMaxDownloadBytes int64 = config.DefaultImageResponseReadMaxBytes
 const legacyDefaultImageMaxDownloadBytes int64 = 32 << 20
+const imageStorageSaveAttempts = 2
 
 // ImageStorage 把图片字节写入对象存储并返回可访问 URL。
 //
@@ -91,7 +92,7 @@ func (u *ImageResultUploader) Rewrite(ctx context.Context, taskID string, result
 			return nil, fmt.Errorf("image %d: %w", i, err)
 		}
 		key := u.buildKey(taskID, i, contentType)
-		url, err := u.storage.Save(ctx, key, contentType, data)
+		url, err := u.saveWithRetry(ctx, key, contentType, data)
 		if err != nil {
 			return nil, fmt.Errorf("image %d: upload to object storage: %w", i, err)
 		}
@@ -123,7 +124,7 @@ func (u *ImageResultUploader) rewriteNativeResults(ctx context.Context, taskID s
 	}
 	items := make([]map[string]string, 0, len(images))
 	for i, image := range images {
-		url, err := u.storage.Save(ctx, u.buildKey(taskID, i, image.ContentType), image.ContentType, image.Data)
+		url, err := u.saveWithRetry(ctx, u.buildKey(taskID, i, image.ContentType), image.ContentType, image.Data)
 		if err != nil {
 			return nil, fmt.Errorf("image %d: upload: %w", i, err)
 		}
@@ -139,6 +140,36 @@ func (u *ImageResultUploader) rewriteNativeResults(ctx context.Context, taskID s
 	out = append(out, links...)
 	out = append(out, result[array.Index+len(array.Raw):]...)
 	return out, nil
+}
+
+func (u *ImageResultUploader) saveWithRetry(ctx context.Context, key, contentType string, data []byte) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var lastErr error
+	for attempt := 0; attempt < imageStorageSaveAttempts; attempt++ {
+		imageURL, err := u.storage.Save(ctx, key, contentType, data)
+		if err == nil {
+			return imageURL, nil
+		}
+		lastErr = err
+		if attempt+1 == imageStorageSaveAttempts || ctx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return "", errors.Join(lastErr, ctx.Err())
+		case <-timer.C:
+		}
+	}
+	return "", lastErr
 }
 
 func (u *ImageResultUploader) fetchImageBytes(ctx context.Context, item map[string]json.RawMessage) ([]byte, string, error) {

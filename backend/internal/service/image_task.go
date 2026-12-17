@@ -28,6 +28,7 @@ var (
 	ErrImageTaskNotFound      = infraerrors.New(http.StatusNotFound, "IMAGE_TASK_NOT_FOUND", "image task not found")
 	ErrImageTaskForbidden     = infraerrors.New(http.StatusForbidden, "IMAGE_TASK_FORBIDDEN", "image task does not belong to this API key")
 	ErrImageTaskUnavailable   = infraerrors.New(http.StatusServiceUnavailable, "IMAGE_TASK_UNAVAILABLE", "image task storage is unavailable")
+	ErrImageTaskOffloadFailed = errors.New("image task result offload failed")
 )
 
 // ImageTaskRecord is the private Redis representation of an asynchronous image
@@ -248,7 +249,10 @@ func (s *ImageTaskService) CompleteWithCapture(ctx context.Context, id string, s
 		if err != nil {
 			// 转存失败不回退存 base64，避免大 blob 撑爆 Redis：直接把任务标记为失败。
 			logger.L().Error("image_task.offload_failed", zap.String("task_id", id), zap.Error(err))
-			return s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "failed to store generated image to object storage"))
+			if failErr := s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "failed to store generated image to object storage")); failErr != nil {
+				return errors.Join(ErrImageTaskOffloadFailed, failErr)
+			}
+			return ErrImageTaskOffloadFailed
 		}
 		result = rewritten
 	}
