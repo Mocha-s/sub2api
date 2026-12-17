@@ -679,10 +679,10 @@ onBeforeUnmount(() => {
   }
   .task-list > li { grid-template-areas: none; }
   .task-list .identity, .task-list .classification, .task-list .state, .task-list .cost, .task-list .time, .task-list .owner, .task-list .actions { grid-area: auto; }
-  .state {
+  .task-list .state {
     @apply text-left;
   }
-  .state > div {
+  .task-list .state > div {
     @apply ml-0;
   }
   .classification, .time, .owner, .cost {
