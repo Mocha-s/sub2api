@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -123,6 +124,22 @@ func TestImageTaskServiceInvalidResultBecomesFailed(t *testing.T) {
 	require.Equal(t, ImageTaskStatusFailed, got.Status)
 	require.Equal(t, http.StatusBadGateway, got.HTTPStatus)
 	require.Contains(t, string(got.Error), "non-JSON")
+}
+
+func TestImageTaskServiceOffloadFailureIsReportedAsFailure(t *testing.T) {
+	store := &imageTaskMemoryStore{}
+	uploader := NewImageResultUploader(&fakeImageStorage{err: errors.New("object storage unavailable")}, "images/", 1<<20, nil)
+	svc := NewImageTaskServiceWithUploader(store, uploader, time.Hour, time.Minute)
+	task, err := svc.Create(t.Context(), ImageTaskOwner{UserID: 1, APIKeyID: 2})
+	require.NoError(t, err)
+	result := json.RawMessage(`{"data":[{"b64_json":"` + base64.StdEncoding.EncodeToString(pngBytes) + `"}]}`)
+
+	err = svc.CompleteWithCapture(t.Context(), task.ID, http.StatusOK, result, nil)
+	require.ErrorIs(t, err, ErrImageTaskOffloadFailed)
+	got, err := svc.Get(t.Context(), ImageTaskOwner{UserID: 1, APIKeyID: 2}, task.ID)
+	require.NoError(t, err)
+	require.Equal(t, ImageTaskStatusFailed, got.Status)
+	require.Contains(t, string(got.Error), "failed to store generated image")
 }
 
 func TestImageTaskServiceMapsStoreFailures(t *testing.T) {

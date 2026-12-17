@@ -47,6 +47,34 @@ func (f *fakeImageStorage) Save(_ context.Context, key, contentType string, data
 	return "https://cdn.test/" + key, nil
 }
 
+type transientImageStorage struct {
+	calls      int
+	failBefore int
+	saved      []savedImage
+}
+
+func (s *transientImageStorage) Save(_ context.Context, key, contentType string, data []byte) (string, error) {
+	s.calls++
+	if s.calls <= s.failBefore {
+		return "", errors.New("temporary object storage failure")
+	}
+	s.saved = append(s.saved, savedImage{key: key, contentType: contentType, data: append([]byte(nil), data...)})
+	return "https://cdn.test/" + key, nil
+}
+
+func TestImageResultUploaderRetriesTransientStorageFailure(t *testing.T) {
+	storage := &transientImageStorage{failBefore: 1}
+	uploader := NewImageResultUploader(storage, "images/", 0, nil)
+	result := json.RawMessage(`{"data":[{"b64_json":"` + base64.StdEncoding.EncodeToString(pngBytes) + `"}]}`)
+
+	out, err := uploader.Rewrite(context.Background(), "imgtask_retry", result)
+	require.NoError(t, err)
+	require.Equal(t, 2, storage.calls)
+	require.Len(t, storage.saved, 1)
+	require.Equal(t, pngBytes, storage.saved[0].data)
+	require.Contains(t, string(out), "https://cdn.test/images/imgtask_retry-0.png")
+}
+
 func TestImageResultUploaderRewritesB64JSON(t *testing.T) {
 	storage := &fakeImageStorage{}
 	uploader := NewImageResultUploader(storage, "images/", 0, nil)
@@ -255,7 +283,7 @@ func TestImageTaskServiceCompleteOffloadFailureMarksFailed(t *testing.T) {
 
 	b64 := base64.StdEncoding.EncodeToString(pngBytes)
 	result := json.RawMessage(`{"data":[{"b64_json":"` + b64 + `"}]}`)
-	require.NoError(t, svc.Complete(context.Background(), created.ID, http.StatusOK, result))
+	require.ErrorIs(t, svc.Complete(context.Background(), created.ID, http.StatusOK, result), ErrImageTaskOffloadFailed)
 
 	got, err := svc.Get(context.Background(), owner, created.ID)
 	require.NoError(t, err)
