@@ -106,6 +106,49 @@ func TestAsyncImageHandlerSubmitAndPoll(t *testing.T) {
 	require.Contains(t, pollWriter.Body.String(), "https://example.test/image.png")
 }
 
+func TestGeminiUnifiedAsyncSubmitAndPoll(t *testing.T) {
+	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
+	tasks := service.NewImageTaskServiceWithUploader(store, nil, time.Hour, time.Minute)
+	h := &AsyncImageHandler{tasks: tasks}
+	h.execute = func(platform string, c *gin.Context) {
+		if platform != service.PlatformGemini {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"url": "https://cdn.example.org/0.png"}, {"url": "https://cdn.example.org/1.png"}}})
+	}
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 9, UserID: 7,
+			Group: &service.Group{ID: 1, Platform: service.PlatformGemini, AllowImageGeneration: true}})
+	})
+	router.POST("/v1/images/edits", h.Submit)
+	router.GET("/v1/images/tasks/:task_id", h.Get)
+	for _, model := range []string{"gemini-nano-banana-2.1", "gemini-3-pro-image", "gemini-3.1-flash-image", "gemini-nano-banana-3"} {
+		t.Run(model, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", strings.NewReader(`{"model":"`+model+`","prompt":"edit","async":true,"image":"https://cdn.example.org/ref.png"}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			var response struct {
+				Status string
+				Data   []struct{ URL string }
+				Result json.RawMessage
+			}
+			require.Eventually(t, func() bool {
+				out := httptest.NewRecorder()
+				router.ServeHTTP(out, httptest.NewRequest(http.MethodGet, rec.Header().Get("Location"), nil))
+				return out.Code == 200 && json.Unmarshal(out.Body.Bytes(), &response) == nil && response.Status == "completed"
+			}, time.Second, time.Millisecond)
+			require.Len(t, response.Data, 2)
+			require.Equal(t, "https://cdn.example.org/1.png", response.Data[1].URL)
+			require.Contains(t, string(response.Result), "https://cdn.example.org/0.png")
+		})
+	}
+}
+
+
 // When object storage is not configured the feature is fully disabled: the
 // endpoints must return 404 without creating a task or writing to Redis.
 func TestAsyncImageHandlerDisabledReturns404(t *testing.T) {

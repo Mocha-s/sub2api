@@ -96,6 +96,7 @@ type OpenAIImagesRequest struct {
 	Speed                      string
 	ReasoningEffort            string
 	ThinkingLevel              string
+	Task                       string
 	Async                      bool
 	ImageBillingTierCandidates []string
 	OutputCompression          *int
@@ -209,6 +210,41 @@ func (r *OpenAIImagesRequest) StickySessionSeed() string {
 	return seed
 }
 
+// IsAsyncGeminiImageRequest inspects only the two routing fields. Don't
+// materialize multipart files or search their bytes for embedded JSON here.
+func IsAsyncGeminiImageRequest(contentType string, body []byte) bool {
+	mediaType, params, _ := mime.ParseMediaType(contentType)
+	if mediaType != "multipart/form-data" {
+		return gjson.GetBytes(body, "async").Type == gjson.True && IsUnifiedGeminiImageModel(gjson.GetBytes(body, "model").String())
+	}
+	var model string
+	var async bool
+	reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			return async && IsUnifiedGeminiImageModel(model)
+		}
+		if err != nil {
+			return false
+		}
+		name := strings.TrimSpace(part.FormName())
+		if part.FileName() != "" || (name != "model" && name != "async") {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize+1))
+		if err != nil || len(data) > openAIImageMaxUploadPartSize {
+			return false
+		}
+		value := strings.TrimSpace(string(data))
+		if name == "model" {
+			model = value
+		} else {
+			async, _ = strconv.ParseBool(value)
+		}
+	}
+}
+
 func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []byte) (*OpenAIImagesRequest, error) {
 	if c == nil || c.Request == nil {
 		return nil, fmt.Errorf("missing request context")
@@ -266,12 +302,9 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 			return nil, refErr
 		}
 		req.InputImageURLs = refs
-	} else if !req.Multipart && (req.IsEdits() || isNanoBanana3(req.Model)) {
+	} else if !req.Multipart && (req.IsEdits() || IsUnifiedGeminiImageModel(req.Model)) {
 		if err := parseOpenAIImagesJSONInputs(body, req); err != nil {
 			return nil, err
-		}
-		if !isNanoBanana3(req.Model) && req.IsEdits() && len(req.InputImageURLs) == 0 {
-			return nil, fmt.Errorf("images[].image_url is required")
 		}
 	}
 	if req.Multipart && IsGeminiImagesFamily(req.Model) && req.IsEdits() && len(req.Uploads) == 0 {
@@ -284,7 +317,7 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 			}
 		}
 	}
-	if err := parseNanoBanana3Options(req, layerFields); err != nil {
+	if err := parseGeminiImageOptions(req, layerFields); err != nil {
 		return nil, err
 	}
 	if isMidjourneyImageGenerationModel(req.Model) && !req.Multipart {
@@ -331,6 +364,7 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	req.Moderation = strings.TrimSpace(gjson.GetBytes(body, "moderation").String())
 	req.InputFidelity = strings.TrimSpace(gjson.GetBytes(body, "input_fidelity").String())
 	req.ThinkingLevel = strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "thinking_level").String()))
+	req.Task = strings.ToUpper(strings.TrimSpace(gjson.GetBytes(body, "task").String()))
 	req.Async = gjson.GetBytes(body, "async").Bool()
 	req.Style = strings.TrimSpace(gjson.GetBytes(body, "style").String())
 	req.ReasoningEffort = normalizeImageReasoningEffort(gjson.GetBytes(body, "reasoning_effort").String())
@@ -519,6 +553,8 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			req.ReasoningEffort = normalizeImageReasoningEffort(value)
 		case "thinking_level":
 			req.ThinkingLevel = strings.ToLower(value)
+		case "task":
+			req.Task = strings.ToUpper(value)
 		case "async":
 			parsed, err := strconv.ParseBool(value)
 			if err != nil {
@@ -724,11 +760,12 @@ func (s *OpenAIGatewayService) ForwardImages(
 		return nil, fmt.Errorf("parsed images request is required")
 	}
 	if (parsed.Layer || (isNanoBanana3(parsed.Model) && parsed.Background == "transparent")) &&
-		(account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey) {
+		(account.Platform != PlatformGemini || account.Type != AccountTypeAPIKey) &&
+		!isCangyuanGeminiImage(account, parsed.Model) {
 		upstreamErr := &OpenAIImagesUpstreamError{
 			StatusCode: http.StatusBadRequest,
 			ErrorType:  "invalid_request_error",
-			Message:    "Nano Banana 3 layer splitting and transparent output require a Gemini API-key account.",
+			Message:    "Nano Banana 3 layer splitting and transparent output require a Gemini API-key account or Cangyuan AIStudio.",
 		}
 		writeOpenAIImagesUpstreamErrorResponse(c, upstreamErr)
 		return nil, upstreamErr
@@ -769,22 +806,17 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	// 图片生成在客户端断开后仍会产生上游费用，保留已有的独立转发生命周期。
 	upstreamCtx, release := detachUpstreamContext(ctx)
 	defer release()
-	// Gemini 账号一律走原生 generateContent：实测各中转站的 OpenAI Images 端点对 Gemini 模型
-	// 或 404、或只支持 Imagen、或按档位拒尺寸，而原生接口全部能出图（含中转站自定义 SKU）。
-	cangyuanNano := isCangyuanNanoBanana3(account, upstreamModel) || isCangyuanNanoBanana3(account, parsed.Model)
+	// Only Cangyuan's unified image models use the Images API. Other Gemini
+	// relays and legacy IDs still require native generateContent.
+	cangyuanNano := isCangyuanGeminiImage(account, upstreamModel) || isCangyuanGeminiImage(account, parsed.Model)
 	native := account.Platform == PlatformGemini && !cangyuanNano
 	var upstreamReq *http.Request
 	var err error
 	var token string
 	asyncPoll := false
-	cangyuanAsyncPoll := false
 	useDirectMJNode := false
 	cangyuanMJ := false
 	if cangyuanNano {
-		cangyuanAsyncPoll = parsed.Async
-		if parsed.Stream {
-			return nil, &OpenAIImagesUpstreamError{StatusCode: http.StatusBadRequest, ErrorType: "invalid_request_error", Message: "stream is not supported for Nano Banana 3"}
-		}
 		baseURL := account.GetOpenAIBaseURL()
 		if account.Platform == PlatformGemini {
 			baseURL = strings.TrimSpace(account.GetCredential("base_url"))
@@ -796,7 +828,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 		if err == nil {
 			var forwardBody []byte
-			forwardBody, err = buildCangyuanNanoBanana3JSON(parsed, upstreamModel)
+			forwardBody, err = buildCangyuanGeminiImageJSON(parsed, upstreamModel)
 			if err == nil {
 				forwardEndpoint := parsed.Endpoint
 				if len(parsed.InputImageURLs)+len(parsed.Uploads) > 0 {
@@ -891,7 +923,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	}
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
-	if cangyuanNano && err == nil && (cangyuanAsyncPoll || resp.StatusCode == http.StatusGatewayTimeout) {
+	// A rejected request has no task to poll. Preserve the provider's group
+	// restrictions while keeping 504s on the existing no-resubmit path.
+	if cangyuanNano && err == nil && ((parsed.Async && resp.StatusCode < 300) || resp.StatusCode == http.StatusGatewayTimeout) {
 		createURL := upstreamReq.URL.String()
 		resp, err = s.awaitCangyuanNanoBanana3Task(upstreamCtx, c, account, token, proxyURL, createURL, resp)
 	}

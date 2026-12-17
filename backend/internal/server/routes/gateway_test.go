@@ -1,7 +1,9 @@
 package routes
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -213,11 +215,39 @@ func TestGatewayRoutesAsyncImagesPathsAreRegistered(t *testing.T) {
 		"POST /v1/images/generations/async",
 		"POST /v1/images/edits/async",
 		"GET /v1/images/tasks/:task_id",
+		"GET /v1/images/generations/:task_id",
+		"GET /v1/images/edits/:task_id",
 		"POST /images/generations/async",
 		"POST /images/edits/async",
 		"GET /images/tasks/:task_id",
+		"GET /images/generations/:task_id",
+		"GET /images/edits/:task_id",
 	} {
 		require.True(t, registered[route], "%s should be registered", route)
+	}
+}
+
+func TestGeminiUnifiedAsyncDispatch(t *testing.T) {
+	router := newGatewayRoutesTestRouter(service.PlatformGemini)
+	for _, model := range []string{"gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3-pro-image", "gemini-3.1-flash-image"} {
+		t.Run(model, func(t *testing.T) {
+			var buf bytes.Buffer
+			writer := multipart.NewWriter(&buf)
+			require.NoError(t, writer.WriteField("async", "true"))
+			require.NoError(t, writer.WriteField("model", model))
+			require.NoError(t, writer.Close())
+			for _, in := range []struct{ path, contentType, body string }{
+				{"/v1/images/generations", "application/json", `{"model":"` + model + `","async":true}`},
+				{"/v1/images/edits", writer.FormDataContentType(), buf.String()},
+			} {
+				req := httptest.NewRequest(http.MethodPost, in.path, strings.NewReader(in.body))
+				req.Header.Set("Content-Type", in.contentType)
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				// This router has async storage disabled. Only the async handler returns this error.
+				require.Contains(t, rec.Body.String(), "async image tasks are not enabled", in.path)
+			}
+		})
 	}
 }
 

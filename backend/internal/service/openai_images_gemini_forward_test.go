@@ -22,7 +22,7 @@ const fixtureGeminiPixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlE
 
 func TestBuildGeminiNativeImagesBodyPreserves8KAndReferenceImage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	body := []byte(fmt.Sprintf(`{"model":"gemini-nano-banana-3","prompt":"edit this","size":"7680x4320","images":["data:image/png;base64,%s"]}`, fixtureGeminiPixel))
+	body := []byte(fmt.Sprintf(`{"model":"gemini-nano-banana-3","prompt":"edit this","size":"16:9","quality":"8k","images":["data:image/png;base64,%s"]}`, fixtureGeminiPixel))
 	c, _ := newOpenAIImagesTestContext(t, body)
 	c.Request.URL.Path = "/v1/images/edits"
 	parsed, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
@@ -42,7 +42,8 @@ func TestBuildGeminiNativeImagesBodyReadsMultipartReferenceImage(t *testing.T) {
 	w := multipart.NewWriter(&buf)
 	require.NoError(t, w.WriteField("model", "gemini-nano-banana-2.1"))
 	require.NoError(t, w.WriteField("prompt", "edit"))
-	require.NoError(t, w.WriteField("size", "8K"))
+	require.NoError(t, w.WriteField("size", "9:16"))
+	require.NoError(t, w.WriteField("quality", "4K"))
 	part, err := w.CreateFormFile("image", "ref.png")
 	require.NoError(t, err)
 	data, err := base64.StdEncoding.DecodeString(fixtureGeminiPixel)
@@ -78,6 +79,10 @@ func TestForwardImagesGeminiFamilyNativeHTTP(t *testing.T) {
 	const upstreamModel = "vendor-BANANA-next"
 	for _, alias := range []string{"gemini-nano-banana-3", "gemini-nano-banana-2.1", "vendor-GeMiNi-next"} {
 		t.Run(alias, func(t *testing.T) {
+			quality, wantSize := "8k", "8K"
+			if alias == "gemini-nano-banana-2.1" {
+				quality, wantSize = "4k", "4K"
+			}
 			received := make(chan []byte, 2)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -103,7 +108,7 @@ func TestForwardImagesGeminiFamilyNativeHTTP(t *testing.T) {
 			svc.cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 			account := &Account{ID: 101, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture-key", "base_url": server.URL + "/v1", "model_mapping": map[string]any{"channel-image": upstreamModel}}}
 			const second = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
-			body := []byte(fmt.Sprintf(`{"model":%q,"prompt":"edit both","size":"9:16","quality":"8k","images":["data:image/png;base64,%s","data:image/gif;base64,%s"]}`, alias, fixtureGeminiPixel, second))
+			body := []byte(fmt.Sprintf(`{"model":%q,"prompt":"edit both","size":"9:16","quality":%q,"images":["data:image/png;base64,%s","data:image/gif;base64,%s"]}`, alias, quality, fixtureGeminiPixel, second))
 			c, rec := newOpenAIImagesTestContext(t, body)
 			c.Request.URL.Path = openAIImagesEditsEndpoint
 			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
@@ -117,7 +122,7 @@ func TestForwardImagesGeminiFamilyNativeHTTP(t *testing.T) {
 			require.Equal(t, []string{"1x1"}, result.ImageOutputSizes)
 			select {
 			case sent := <-received:
-				require.Equal(t, "8K", gjsonString(sent, "generationConfig.imageConfig.imageSize"))
+				require.Equal(t, wantSize, gjsonString(sent, "generationConfig.imageConfig.imageSize"))
 				require.Equal(t, "9:16", gjsonString(sent, "generationConfig.imageConfig.aspectRatio"))
 				require.Equal(t, fixtureGeminiPixel, gjsonString(sent, "contents.0.parts.1.inlineData.data"))
 				require.Equal(t, second, gjsonString(sent, "contents.0.parts.2.inlineData.data"))

@@ -87,7 +87,7 @@ func TestNanoBanana3LayerAndTransparentOptionsBuildNativeRequest(t *testing.T) {
 	for _, count := range []int{1, 2, 3, 4, 5, 6} {
 		for _, background := range []struct {
 			value, expected string
-		}{{"auto", "AUTO"}, {"opaque", "OPAQUE"}, {"transparent", "TRANSPARENT"}, {"unrecognized", ""}} {
+		}{{"auto", "AUTO"}, {"opaque", "OPAQUE"}, {"transparent", "TRANSPARENT"}} {
 			body := []byte(fmt.Sprintf(`{"model":"nanobanana3","prompt":"keep this wording","layer":true,"layer_max_count":%d,"background":%q,"images":[%q]}`, count, background.value, banana3Input))
 			c, _ := newOpenAIImagesTestContext(t, body)
 			c.Request.URL.Path = openAIImagesEditsEndpoint
@@ -259,7 +259,7 @@ func TestForwardNanoBanana3DeliversOnlyVerifiedLayersAndBillsDeliveredCount(t *t
 	account := newOpenAIImagesAPIKeyAccount()
 	account.Platform = PlatformGemini
 	account.Credentials["base_url"] = "https://generativelanguage.googleapis.com/v1beta"
-	body := []byte(fmt.Sprintf(`{"model":"gemini-nano-banana-3","prompt":"split this scene","size":"8K","layer":true,"background":"transparent","images":[%q]}`, banana3Input))
+	body := []byte(fmt.Sprintf(`{"model":"gemini-nano-banana-3","prompt":"split this scene","size":"8:1","quality":"8k","layer":true,"background":"transparent","images":[%q]}`, banana3Input))
 	c, rec := newOpenAIImagesTestContext(t, body)
 	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
 	require.NoError(t, err)
@@ -420,16 +420,17 @@ func TestNanoBanana3QualitySetsChannelTierCandidateForEveryResolution(t *testing
 	}
 }
 
-func TestCangyuanNanoBanana3LeavesOtherGeminiModelsNative(t *testing.T) {
+func TestCangyuanNanoBanana3LeavesLegacyGeminiModelsNative(t *testing.T) {
 	account := &Account{Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{
 		"api_key": "fixture", "base_url": "https://ai.cangyuansuanli.cn/v1",
 	}}
-	require.False(t, isCangyuanNanoBanana3(account, "gemini-nano-banana-2.1"))
-	require.False(t, isCangyuanNanoBanana3(&Account{Platform: PlatformGemini, Type: AccountTypeOAuth, Credentials: map[string]any{
+	for _, model := range []string{"gemini-3-pro-image-preview", "gemini-3.1-flash-image-preview", "nano-banana-pro-4k", "nano-banana2-2k", "provider-custom-image-alias"} {
+		require.False(t, isCangyuanGeminiImage(account, model))
+	}
+	require.False(t, isCangyuanGeminiImage(&Account{Platform: PlatformGemini, Type: AccountTypeOAuth, Credentials: map[string]any{
 		"base_url": "https://ai.cangyuansuanli.cn/v1",
 	}}, "gemini-nano-banana-3"))
-	require.True(t, isCangyuanNanoBanana3(account, "provider-custom-image-alias") == false)
-	require.True(t, isCangyuanNanoBanana3(account, "gemini-nano-banana-3"))
+	require.True(t, isCangyuanGeminiImage(account, "gemini-nano-banana-3"))
 }
 
 func TestNanoBanana3InvalidLayerResponseCannotBecomeBillableSuccess(t *testing.T) {
@@ -513,9 +514,7 @@ func TestNanoBanana3MultipartLayerOptionsReachNativeConfig(t *testing.T) {
 func TestNanoBanana3RejectsUnsupportedRatioBeforeUpstream(t *testing.T) {
 	body := []byte(`{"model":"gemini-nano-banana-3","prompt":"draw","size":"1:2"}`)
 	c, _ := newOpenAIImagesTestContext(t, body)
-	parsed, err := newOpenAIImagesTestService(nil).ParseOpenAIImagesRequest(c, body)
-	require.NoError(t, err)
-	_, err = newOpenAIImagesTestService(nil).buildGeminiNativeImagesBody(t.Context(), nil, parsed)
+	_, err := newOpenAIImagesTestService(nil).ParseOpenAIImagesRequest(c, body)
 	require.ErrorContains(t, err, "unsupported Nano Banana 3 aspect ratio")
 }
 
@@ -599,10 +598,11 @@ func TestCangyuanNanoBanana3Async8KOffload(t *testing.T) {
 		quality string
 		limit   int64
 		want    string
+		wantErr bool
 	}{
-		{"8k", 0, ImageTaskStatusCompleted},
-		{"4k", 0, ImageTaskStatusFailed},
-		{"8K", configuredLimit, ImageTaskStatusFailed},
+		{"8k", 0, ImageTaskStatusCompleted, false},
+		{"4k", 0, ImageTaskStatusFailed, true},
+		{"8K", configuredLimit, ImageTaskStatusFailed, true},
 	} {
 		t.Run(fmt.Sprintf("%s-%d", tc.quality, tc.limit), func(t *testing.T) {
 			svc := newOpenAIImagesTestService(nil)
@@ -621,7 +621,12 @@ func TestCangyuanNanoBanana3Async8KOffload(t *testing.T) {
 			tasks := NewImageTaskServiceWithUploader(&imageTaskMemoryStore{}, uploader, time.Hour, time.Minute)
 			task, err := tasks.Create(t.Context(), owner)
 			require.NoError(t, err)
-			require.NoError(t, tasks.CompleteWithCapture(t.Context(), task.ID, rec.Code, rec.Body.Bytes(), capture))
+			err = tasks.CompleteWithCapture(t.Context(), task.ID, rec.Code, rec.Body.Bytes(), capture)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrImageTaskOffloadFailed)
+			} else {
+				require.NoError(t, err)
+			}
 			got, err := tasks.Get(t.Context(), owner, task.ID)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got.Status)

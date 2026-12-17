@@ -14,6 +14,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -88,9 +89,12 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
-	if platform == service.PlatformGemini && !service.IsNanoBanana3Model(service.ExtractGrokMediaModel(c.GetHeader("Content-Type"), body)) {
-		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this Gemini model")
-		return
+	if platform == service.PlatformGemini {
+		if !service.IsUnifiedGeminiImageModel(requestmodel.FromBody(c.GetHeader("Content-Type"), body)) {
+			imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this Gemini model")
+			return
+		}
+		c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformGemini))
 	}
 	if h.openAI != nil {
 		info := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
@@ -218,7 +222,22 @@ func (h *AsyncImageHandler) Get(c *gin.Context) {
 	if task.Status == service.ImageTaskStatusProcessing {
 		c.Header("Retry-After", "3")
 	}
-	c.JSON(http.StatusOK, task)
+	// Keep the original result envelope and expose completed images at the
+	// top level for clients polling the Images API.
+	var response struct {
+		*service.ImageTask
+		Data json.RawMessage `json:"data,omitempty"`
+	}
+	response.ImageTask = task
+	if task.Status == service.ImageTaskStatusCompleted {
+		var result struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(task.Result, &result) == nil {
+			response.Data = result.Data
+		}
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (h *AsyncImageHandler) validateRequest(c *gin.Context, platform string, body []byte) error {
@@ -315,6 +334,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 		}
 		if err := h.tasks.CompleteWithCapture(context.Background(), taskID, statusCode, json.RawMessage(body), capture); err != nil {
 			logger.L().Error("image_task.complete_store_failed", zap.String("task_id", taskID), zap.Error(err))
+			return
 		}
 		if raw, ok := taskCtx.Get(imageTaskLogEntryKey); ok {
 			h.openAI.imageLogs.FinishNativeCapture(*raw.(*service.ImageTaskLogEntry), capture)

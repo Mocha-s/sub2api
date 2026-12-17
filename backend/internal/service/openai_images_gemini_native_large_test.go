@@ -65,7 +65,7 @@ func TestForwardGeminiNativeImagesOver128MiB(t *testing.T) {
 		{openAIImagesEditsEndpoint, "url", `,"images":["data:image/png;base64,` + fixtureGeminiPixel + `"]`, `"url":"data:image/png;base64,`},
 	} {
 		t.Run(tc.endpoint, func(t *testing.T) {
-			body := []byte(fmt.Sprintf(`{"model":"gemini-nano-banana-3","prompt":"draw","size":"8K","response_format":%q%s}`, tc.format, tc.inputs))
+			body := []byte(fmt.Sprintf(`{"model":"gemini-nano-banana-3","prompt":"draw","size":"16:9","quality":"8k","response_format":%q%s}`, tc.format, tc.inputs))
 			out, err := os.Create(filepath.Join(t.TempDir(), "response.json"))
 			require.NoError(t, err)
 			defer out.Close()

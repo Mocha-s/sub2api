@@ -58,7 +58,8 @@ func (s *OpenAIGatewayService) buildGeminiNativeImagesBody(ctx context.Context, 
 	if parsed.truncatedUpload {
 		return nil, geminiImageInputError("multipart field exceeds 20 MiB")
 	}
-	if parsed.Prompt == "" {
+	upscale := isNanoBanana3(parsed.Model) && parsed.Task == "UPSCALE"
+	if parsed.Prompt == "" && !upscale {
 		return nil, geminiImageInputError("prompt is required")
 	}
 	if parsed.HasMask || parsed.Stream || parsed.PartialImages != nil || parsed.OutputCompression != nil || parsed.OutputFormat != "" || (parsed.Background != "" && !isNanoBanana3(parsed.Model)) || parsed.Style != "" || parsed.InputFidelity != "" || parsed.Moderation != "" || parsed.ReasoningEffort != "" {
@@ -68,6 +69,9 @@ func (s *OpenAIGatewayService) buildGeminiNativeImagesBody(ctx context.Context, 
 		return nil, geminiImageInputError("unsupported response_format")
 	}
 	config := map[string]any{"responseModalities": []string{"TEXT", "IMAGE"}}
+	if IsUnifiedGeminiImageModel(parsed.Model) && parsed.ThinkingLevel != "" {
+		config["thinkingConfig"] = map[string]string{"thinkingLevel": strings.ToUpper(parsed.ThinkingLevel)}
+	}
 	if parsed.N > 1 {
 		config["candidateCount"] = parsed.N
 	}
@@ -75,12 +79,19 @@ func (s *OpenAIGatewayService) buildGeminiNativeImagesBody(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	if isNanoBanana3(parsed.Model) {
-		if ratio := geometry["aspectRatio"]; ratio != "" && !nanoBanana3AspectRatios[ratio] {
-			return nil, geminiImageInputError("unsupported Nano Banana 3 aspect ratio")
+	if IsUnifiedGeminiImageModel(parsed.Model) {
+		if ratio := geometry["aspectRatio"]; ratio != "" {
+			if !geminiImageAspectRatios(parsed.Model)[ratio] {
+				return nil, geminiImageInputError("unsupported Gemini image aspect ratio")
+			}
 		}
+	}
+	if isNanoBanana3(parsed.Model) {
 		if parsed.Background != "" {
 			geometry["background"] = strings.ToUpper(parsed.Background)
+		}
+		if upscale {
+			geometry["task"] = parsed.Task
 		}
 	}
 	if len(geometry) > 0 {
@@ -90,7 +101,10 @@ func (s *OpenAIGatewayService) buildGeminiNativeImagesBody(ctx context.Context, 
 	if isNanoBanana3(parsed.Model) && parsed.Layer {
 		prompt += nanoBanana3LayerInstruction(parsed.LayerMaxCount)
 	}
-	parts := []geminiPart{{Text: prompt}}
+	var parts []geminiPart
+	if prompt != "" {
+		parts = append(parts, geminiPart{Text: prompt})
+	}
 	var total int64
 	limit := int64(openAIImageMaxUploadPartSize * 4)
 	if s.cfg != nil && s.cfg.Gateway.MaxBodySize > 0 {

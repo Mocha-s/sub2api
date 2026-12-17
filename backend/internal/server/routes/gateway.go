@@ -106,11 +106,7 @@ func RegisterGatewayRoutes(
 			return
 		}
 		c.Request.Body = pkghttputil.NewPrereadBody(body)
-		if service.IsNanoBanana3Model(gjson.GetBytes(body, "model").String()) &&
-			gjson.GetBytes(body, "async").Type == gjson.True {
-			if getGroupPlatform(c) == service.PlatformGemini {
-				c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformGemini))
-			}
+		if service.IsAsyncGeminiImageRequest(c.GetHeader("Content-Type"), body) {
 			h.AsyncImage.Submit(c)
 			return
 		}
@@ -317,6 +313,8 @@ func RegisterGatewayRoutes(
 		gateway.POST("/images/generations/async", h.AsyncImage.Submit)
 		gateway.POST("/images/edits/async", h.AsyncImage.Submit)
 		gateway.GET("/images/tasks/:task_id", h.AsyncImage.Get)
+		gateway.GET("/images/generations/:task_id", h.AsyncImage.Get)
+		gateway.GET("/images/edits/:task_id", h.AsyncImage.Get)
 		gateway.POST("/images/batches", h.BatchImage.Submit)
 		gateway.GET("/images/batches", h.BatchImage.List)
 		gateway.GET("/images/batches/models", h.BatchImage.Models)
@@ -505,6 +503,8 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/images/generations/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodGet, "/images/tasks/:task_id", bodyLimit, h.AsyncImage.Get)
+	rootRoute(http.MethodGet, "/images/generations/:task_id", bodyLimit, h.AsyncImage.Get)
+	rootRoute(http.MethodGet, "/images/edits/:task_id", bodyLimit, h.AsyncImage.Get)
 	rootRoute(http.MethodPost, "/videos", bodyLimit, videoCreateHandler)
 	rootRoute(http.MethodGet, "/videos", bodyLimit, openAIVideoTaskHandler(h.VideoTask.List))
 	rootRoute(http.MethodPost, "/videos/estimate", bodyLimit, openAIVideoTaskHandler(h.VideoTask.Estimate))
