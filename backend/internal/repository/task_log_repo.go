@@ -41,7 +41,7 @@ const taskLogUnionSQL = `(
 		COALESCE(s.state,'') AS settlement_state,
 		COALESCE(s.actual_cost_usd,0)::float8 AS actual_cost_usd, COALESCE(s.refunded_cost_usd,0)::float8 AS refunded_cost_usd,
 		t.user_id AS user_id, t.user_deleted_at AS user_deleted_at, ''::text AS request_mode,
-		CASE WHEN s.id IS NULL THEN t.billed_usd > 0 ELSE s.state IN ('charged','refunded','released') END AS cost_known,
+		CASE WHEN s.id IS NULL THEN t.billed_usd > 0 ELSE s.state IN ('charged','refunded','released') END AS cost_known, NULL::boolean AS cost_estimated,
 		COALESCE(s.team_id,(SELECT k.team_id FROM api_keys k WHERE k.id=t.api_key_id)) AS team_id
 	FROM video_tasks t LEFT JOIN video_task_settlements s ON s.video_task_id=t.id
  WHERE t.retention_scrubbed_at IS NULL AND
@@ -59,7 +59,7 @@ const taskLogUnionSQL = `(
 		(j.status='completed' AND j.api_key_id IS NOT NULL), '',
 		'',
 		0::float8, 0::float8,
-		j.user_id, j.user_deleted_at, '',(j.actual_cost IS NOT NULL OR j.estimated_cost > 0),j.team_id
+		j.user_id, j.user_deleted_at, '',(j.actual_cost IS NOT NULL OR j.estimated_cost > 0), (j.actual_cost IS NULL), j.team_id
 	FROM batch_image_jobs j
  WHERE j.retention_scrubbed_at IS NULL AND (j.status NOT IN ('completed','failed','cancelled','output_deleted')
  OR COALESCE(j.finished_at,j.updated_at) > NOW()-INTERVAL '72 hours')
@@ -73,7 +73,7 @@ const taskLogUnionSQL = `(
   i.prompt,
   CASE WHEN i.status='processing' AND i.deadline_at<=NOW() THEN 'execution_expired' ELSE i.error_code END,
   CASE WHEN i.status='processing' AND i.deadline_at<=NOW() THEN 'Image execution deadline elapsed; execution may have been interrupted.' ELSE i.error_message END,
-  (i.success_count>0),'','',0::float8,0::float8,i.user_id,NULL::timestamptz,i.request_mode,(b.cost_usd IS NOT NULL),i.team_id
+  (i.success_count>0),'','',0::float8,0::float8,i.user_id,NULL::timestamptz,i.request_mode,(b.cost_usd IS NOT NULL),NULL::boolean,i.team_id
  FROM image_task_logs i
  LEFT JOIN LATERAL (
   SELECT u.actual_cost-COALESCE(u.refunded_cost,0) AS cost_usd
@@ -187,7 +187,7 @@ func (r *taskLogRepository) List(ctx context.Context, params pagination.Paginati
 
 	query := `SELECT x.type,x.task_id,x.platform,x.model,x.raw_status,x.progress,x.submitted_at,x.finished_at,
 		x.resolution,x.seconds,x.item_count,x.success_count,x.fail_count,x.cost_usd,x.prompt,x.error_code,x.error_message,
-		x.has_result,x.result_url,x.settlement_state,x.actual_cost_usd,x.refunded_cost_usd,x.user_id,COALESCE(u.email,''),x.request_mode,x.cost_known
+		x.has_result,x.result_url,x.settlement_state,x.actual_cost_usd,x.refunded_cost_usd,x.user_id,COALESCE(u.email,''),x.request_mode,x.cost_known,x.cost_estimated
 		FROM ` + taskLogUnionSQL + ` LEFT JOIN users u ON u.id=x.user_id` + where +
 		fmt.Sprintf(" ORDER BY x.submitted_at DESC, x.task_id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	rows, err := r.db.QueryContext(ctx, query, append(args, params.Limit(), params.Offset())...)
@@ -202,7 +202,7 @@ func (r *taskLogRepository) List(ctx context.Context, params pagination.Paginati
 		var finishedAt sql.NullTime
 		if err := rows.Scan(&item.Type, &item.TaskID, &item.Platform, &item.Model, &item.RawStatus, &item.Progress, &item.SubmittedAt, &finishedAt,
 			&item.Resolution, &item.Seconds, &item.ItemCount, &item.SuccessCount, &item.FailCount, &item.CostUSD, &item.Prompt, &item.ErrorCode, &item.ErrorMessage,
-			&item.HasResult, &item.ResultURL, &item.SettlementState, &item.ActualCostUSD, &item.RefundedCostUSD, &item.UserID, &item.UserEmail, &item.RequestMode, &item.CostKnown); err != nil {
+			&item.HasResult, &item.ResultURL, &item.SettlementState, &item.ActualCostUSD, &item.RefundedCostUSD, &item.UserID, &item.UserEmail, &item.RequestMode, &item.CostKnown, &item.CostEstimated); err != nil {
 			return nil, nil, err
 		}
 		if finishedAt.Valid {

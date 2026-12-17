@@ -292,6 +292,7 @@ func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
 				require.NotNil(t, row.CostKnown)
 				require.True(t, *row.CostKnown)
 				require.Equal(t, 1.25, row.CostUSD)
+				require.Equal(t, new(true), row.CostEstimated)
 			}
 		}
 		require.ElementsMatch(t, want, ids)
@@ -357,6 +358,15 @@ func TestTaskLogRepository_ListMergesVideoAndBatchImage(t *testing.T) {
 	require.Equal(t, "running", rows[0].RawStatus)
 	require.Equal(t, 50, rows[0].Progress)
 	require.Equal(t, 4, rows[0].ItemCount)
+	require.Equal(t, new(false), rows[0].CostKnown)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE batch_image_jobs SET actual_cost=0,estimated_cost=1.25,status='completed' WHERE batch_id=$1`, batchID)
+	require.NoError(t, err)
+	settled, _, err := repo.List(ctx, firstPage, service.TaskLogFilter{TaskID: batchID})
+	require.NoError(t, err)
+	require.Len(t, settled, 1)
+	require.Equal(t, new(true), settled[0].CostKnown)
+	require.Equal(t, new(false), settled[0].CostEstimated)
+	require.Zero(t, settled[0].CostUSD)
 
 	require.Equal(t, f.publicID, rows[1].TaskID)
 	require.Equal(t, service.TaskLogTypeVideo, rows[1].Type)

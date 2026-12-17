@@ -77,13 +77,15 @@ async function load() {
   }
 }
 
-watch(() => props.row.status, load, { immediate: true })
+watch([
+  () => props.row.status, () => props.row.cost_usd, () => props.row.cost_known, () => props.row.settlement_state
+], load, { immediate: true })
 onBeforeUnmount(() => request?.abort())
 
 const seconds = (n?: number) => n == null ? undefined : `${n}s`
 const count = (n?: number) => n === 0 ? t('taskLogs.noReferences') : n
 const detailCostLabel = (row: TaskLog) =>
-  row.type === 'batch_image' && row.cost_known === true ? 'taskLogs.batchCost' : taskCostLabel(row)
+  taskCostLabel(row) === 'taskLogs.estimate' ? 'taskLogs.batchCost' : taskCostLabel(row)
 
 interface Field { label: string; value?: number | string; wide?: boolean }
 function section(title: string, fields: Field[]) {
@@ -108,7 +110,7 @@ const sections = computed(() => {
       { label: 'taskLogs.columns.platform', value: row.platform },
       { label: 'taskLogs.requestMode', value: row.request_mode && t(`taskLogs.requestModes.${row.request_mode}`) },
       { label: 'taskLogs.itemCount', value: row.item_count },
-      { label: 'taskLogs.successCount', value: row.success_count },
+      { label: 'taskLogs.successCount', value: row.item_count == null ? undefined : row.success_count ?? 0 },
       { label: 'taskLogs.failCount', value: row.fail_count }
     ]),
     section('taskLogs.billing', [

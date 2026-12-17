@@ -510,14 +510,37 @@ describe('task list', () => {
     expect(costs[1].text()).toContain('$0.0000')
   })
 
+  it('updates the open bill on refund even if task status stays the same', async () => {
+    const bill = (amount: number) => ({ data: { task_id: 'task_1', request: {}, billing: { final_cost_usd: amount } } })
+    get.mockResolvedValueOnce(page([task({ cost_known: true })])).mockResolvedValueOnce(bill(0.8))
+      .mockResolvedValueOnce(page([task({ cost_known: true, cost_usd: 0 })])).mockResolvedValueOnce(bill(0))
+    render()
+    await flushPromises()
+    await button('taskLogs.view').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role=dialog]').text()).toContain('$0.8000')
+    await vi.advanceTimersByTimeAsync(10000)
+    await flushPromises()
+    expect(wrapper!.get('[role=dialog]').text()).toContain('$0.0000')
+  })
+
+  it('labels a settled batch as paid even when the charge is zero', async () => {
+    get.mockResolvedValueOnce(page([task({ type: 'batch_image', cost_known: true, cost_estimated: false, cost_usd: 0 })]))
+    render()
+    await flushPromises()
+    await button('taskLogs.view').trigger('click')
+    expect(wrapper!.get('[role=dialog]').text()).toContain('taskLogs.finalCost')
+    expect(wrapper!.get('[role=dialog]').text()).not.toContain('taskLogs.batchCost')
+  })
+
   it('keeps batch cost explanation in details while the list label stays short', async () => {
     get.mockResolvedValueOnce(page([task({
       type: 'batch_image', task_id: 'batch_cost', status: 'succeeded', item_count: 3,
-      success_count: 3, cost_usd: 0.4, cost_known: true
+      success_count: 3, cost_usd: 0.4, cost_known: true, cost_estimated: true
     })]))
     render()
     await flushPromises()
-    expect(wrapper!.find('.task-list .cost').text()).toContain('taskLogs.listCost')
+    expect(wrapper!.find('.task-list .cost').text()).toContain('taskLogs.estimate')
     expect(wrapper!.text()).not.toContain('taskLogs.batchCost')
     await button('taskLogs.view').trigger('click')
     await flushPromises()

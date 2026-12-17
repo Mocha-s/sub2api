@@ -525,13 +525,13 @@ watch(() => props.admin, () => {
   resetFilters()
 })
 
-// 有未完成任务且页面可见时，每 10 秒静默刷新当前页（与后端轮询间隔一致）。
+// 有未完成任务或正在查看费用时，每 10 秒静默刷新当前页（与后端轮询间隔一致）。
 let timer: number | undefined
 onMounted(() => {
   void load()
   timer = window.setInterval(() => {
     now.value = Date.now()
-    if (!document.hidden && rows.value.some(isTaskActive)) void load(true)
+    if (!document.hidden && (detailRow.value || rows.value.some(isTaskActive))) void load(true)
   }, 10_000)
 })
 onBeforeUnmount(() => {

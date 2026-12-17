@@ -65,7 +65,7 @@ func sanitizeVideoResponse(value any, public bool) {
 					case "code", "errorcode":
 						v[key] = sanitizeVideoFailureCode(text)
 					case "type":
-						if videoChannelName.MatchString(text) {
+						if videoChannelCode.MatchString(text) {
 							v[key] = "invalid_request_error"
 						}
 					}
@@ -208,6 +208,7 @@ const videoChannelNamePattern = `mega[-_ ]?ai|cangyuan|沧元|jimeng|new[-_]?api
 var (
 	videoWrappedError  = regexp.MustCompile(`(?i)error:\s*code=\S+\s+reason="[^"]*"\s+message=`)
 	videoSizeError     = regexp.MustCompile(`(?i)unsupported (?:(?:mega[-_ ]?ai|seedance) size\b|video size\b)`)
+	videoChannelCode   = regexp.MustCompile(`(?i)` + videoChannelPattern + `|minimax-h3-f-fast`)
 	videoChannelName   = regexp.MustCompile(`(?i)` + videoChannelNamePattern)
 	videoSeedanceName  = regexp.MustCompile(`(?i)\bseedance\b`)
 	videoChannelPrefix = regexp.MustCompile(`(?i)^(?:invalid jimeng OpenAI video create JSON|` + videoChannelPattern + `)\s*[:：]\s*`)
@@ -265,7 +266,7 @@ func SanitizeVideoFailureMessage(message string) string {
 }
 
 func sanitizeVideoFailureCode(code string) string {
-	if videoChannelName.MatchString(code) || strings.Contains(strings.ToLower(code), "error: code=") {
+	if videoChannelCode.MatchString(code) || strings.Contains(strings.ToLower(code), "error: code=") {
 		return "VIDEO_GENERATION_FAILED"
 	}
 	return sanitizeVideoFailureText(code)

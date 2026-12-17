@@ -19,14 +19,14 @@ export function taskListSummary(row: TaskLog, t: Translate): string {
     return [row.resolution, row.seconds == null ? undefined : `${row.seconds}s`].filter(Boolean).join(' · ')
   }
 
-  if (row.item_count == null || row.success_count == null) return ''
+  if (row.item_count == null) return ''
   if (row.type === 'batch_image') {
-    return t('taskLogs.batchItems', { total: row.item_count, success: row.success_count })
+    return t('taskLogs.batchItems', { total: row.item_count, success: row.success_count ?? 0 })
   }
 
   const parts = []
   if (row.request_mode) parts.push(t(`taskLogs.requestModes.${row.request_mode}`))
-  parts.push(t('taskLogs.imageItems', { total: row.item_count, saved: row.success_count }))
+  parts.push(t('taskLogs.imageItems', { total: row.item_count, saved: row.success_count ?? 0 }))
   return parts.join(' · ')
 }
 
@@ -68,8 +68,10 @@ export const billingModeTranslationKeys: Record<string, string> = {
 // 批量图片的列表金额可能来自预估值。视频列表也不保证已完成结算。
 export function taskCostLabel(row: TaskLog): string {
   if (row.settlement_state && settlementLabelKey[row.settlement_state]) return settlementLabelKey[row.settlement_state]
-  if (row.type === 'batch_image' && isTaskActive(row) && row.cost_known === true) return 'taskLogs.estimate'
   if (row.cost_known !== true) return 'taskLogs.costUnknown'
-  if (row.type === 'batch_image') return 'taskLogs.listCost'
+  if (row.type === 'batch_image') {
+    if (row.cost_estimated === false) return 'taskLogs.finalCost'
+    return row.cost_estimated || isTaskActive(row) ? 'taskLogs.estimate' : 'taskLogs.listCost'
+  }
   return isTaskActive(row) && row.type === 'video' ? 'taskLogs.pendingCost' : 'taskLogs.listCost'
 }

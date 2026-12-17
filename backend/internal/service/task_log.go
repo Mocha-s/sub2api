@@ -23,27 +23,28 @@ const (
 
 // TaskLog 是任务日志的一行：一个视频任务或一个批量图片任务。
 type TaskLog struct {
-	Type         string     `json:"type"`
-	RequestMode  string     `json:"request_mode,omitempty"`
-	TaskID       string     `json:"task_id"`
-	Platform     string     `json:"platform"`
-	Model        string     `json:"model"`
-	Status       string     `json:"status"`
-	RawStatus    string     `json:"raw_status"`
-	Progress     int        `json:"progress"`
-	SubmittedAt  time.Time  `json:"submitted_at"`
-	FinishedAt   *time.Time `json:"finished_at"`
-	Resolution   string     `json:"resolution,omitempty"`
-	Seconds      int        `json:"seconds,omitempty"`
-	ItemCount    int        `json:"item_count,omitempty"`
-	SuccessCount int        `json:"success_count,omitempty"`
-	FailCount    int        `json:"fail_count,omitempty"`
-	CostUSD      float64    `json:"cost_usd"`
-	CostKnown    *bool      `json:"cost_known,omitempty"`
-	Prompt       string     `json:"prompt"`
-	ErrorCode    string     `json:"error_code,omitempty"`
-	ErrorMessage string     `json:"error_message,omitempty"`
-	HasResult    bool       `json:"has_result"`
+	Type          string     `json:"type"`
+	RequestMode   string     `json:"request_mode,omitempty"`
+	TaskID        string     `json:"task_id"`
+	Platform      string     `json:"platform"`
+	Model         string     `json:"model"`
+	Status        string     `json:"status"`
+	RawStatus     string     `json:"raw_status"`
+	Progress      int        `json:"progress"`
+	SubmittedAt   time.Time  `json:"submitted_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
+	Resolution    string     `json:"resolution,omitempty"`
+	Seconds       int        `json:"seconds,omitempty"`
+	ItemCount     int        `json:"item_count,omitempty"`
+	SuccessCount  int        `json:"success_count,omitempty"`
+	FailCount     int        `json:"fail_count,omitempty"`
+	CostUSD       float64    `json:"cost_usd"`
+	CostKnown     *bool      `json:"cost_known,omitempty"`
+	CostEstimated *bool      `json:"cost_estimated,omitempty"`
+	Prompt        string     `json:"prompt"`
+	ErrorCode     string     `json:"error_code,omitempty"`
+	ErrorMessage  string     `json:"error_message,omitempty"`
+	HasResult     bool       `json:"has_result"`
 
 	// 以下字段仅管理端可见，用户端响应前必须 RedactForUser。
 	ResultURL       string  `json:"result_url,omitempty"`

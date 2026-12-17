@@ -51,6 +51,7 @@ describe('taskLog utils', () => {
   it('列表摘要：批量图片显示成功数和总数', () => {
     const batch = row({ type: 'batch_image', model: 'imagen', item_count: 20, success_count: 18, cost_usd: 1.5 })
     expect(taskListSummary(batch, t)).toBe('taskLogs.batchItems:{"total":20,"success":18}')
+    expect(taskListSummary({ ...batch, success_count: undefined }, t)).toBe('taskLogs.batchItems:{"total":20,"success":0}')
     expect(taskListSummary({ ...batch, item_count: undefined }, t)).toBe('')
   })
 

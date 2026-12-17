@@ -34,6 +34,9 @@ func TestVideoFailureMessages95706(t *testing.T) {
 }
 
 func TestVideoFailureResponse95706(t *testing.T) {
+	for _, code := range []string{"SEEDANCE_400", "New API 400", "new-api-400"} {
+		require.Equal(t, "VIDEO_GENERATION_FAILED", sanitizeVideoFailureCode(code))
+	}
 	raw := []byte(`{"id":"task_1","model":"seedance-2.5","prompt":"MegaAi demo","status":"failed",
 		"error":{"code":"MegaAi_400","detail":"MegaAi: invalid seconds"},"data":{"error_message":"Cangyuan: check duration",
 		"failure_reason":"MEGAAI: retry","fail_reason":"Seedance: bad request","error":"Jimeng: invalid input"}}`)

@@ -26,6 +26,7 @@ export interface TaskLog {
   fail_count?: number
   cost_usd: number
   cost_known?: boolean
+  cost_estimated?: boolean
   prompt: string
   error_code?: string
   error_message?: string
