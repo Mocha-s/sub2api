@@ -387,6 +387,7 @@ type ImageTaskLogCapture struct {
 	upstream                                               bool
 	nativeResults                                          []ImageTaskLogResult
 	nativeSlot                                             bool
+	offloadImageLimit                                      int64
 }
 
 const imageTaskLogCaptureKey = "image_task_log_capture"

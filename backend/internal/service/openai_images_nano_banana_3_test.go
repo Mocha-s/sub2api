@@ -572,3 +572,68 @@ func TestNanoBanana3ReferencesRespectAggregateBodyLimit(t *testing.T) {
 	_, err = svc.buildGeminiNativeImagesBody(t.Context(), nil, parsed)
 	require.ErrorContains(t, err, "reference images exceed size limit")
 }
+
+func TestCangyuanNanoBanana3Async8KOffload(t *testing.T) {
+	const configuredLimit = 64 << 20
+	const sourceURL = "https://tmp.cangyuansuanli.cn/gen-images/fixture/0.png"
+	// Reuse one opaque row to encode a real PNG above the production download limit.
+	row := make([]byte, 8192*4)
+	for i := 3; i < len(row); i += 4 {
+		row[i] = 255
+	}
+	var pngBody bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	require.NoError(t, encoder.Encode(&pngBody, &image.RGBA{Pix: row, Rect: image.Rect(0, 0, 8192, 2731)}))
+	require.Greater(t, pngBody.Len(), configuredLimit)
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, sourceURL, r.URL.String())
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}},
+			Body: io.NopCloser(bytes.NewReader(pngBody.Bytes())), ContentLength: int64(pngBody.Len())}, nil
+	})}
+	storage := &fakeImageStorage{}
+	uploader := NewImageResultUploader(storage, "images/", configuredLimit, client)
+	owner := ImageTaskOwner{UserID: 1, APIKeyID: 2}
+	for _, tc := range []struct {
+		quality string
+		limit   int64
+		want    string
+	}{
+		{"8k", 0, ImageTaskStatusCompleted},
+		{"4k", 0, ImageTaskStatusFailed},
+		{"8K", configuredLimit, ImageTaskStatusFailed},
+	} {
+		t.Run(fmt.Sprintf("%s-%d", tc.quality, tc.limit), func(t *testing.T) {
+			svc := newOpenAIImagesTestService(nil)
+			svc.cfg.Gateway.ImageResponseReadMaxBytes = tc.limit
+			body := []byte(fmt.Sprintf(`{"model":"gemini-nano-banana-3","quality":%q,"prompt":"vase","async":true,"response_format":"url"}`, tc.quality))
+			c, rec := newOpenAIImagesTestContext(t, body)
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+			capture := NewImageTaskLogCapture()
+			defer capture.ReleaseNativeResults()
+			SetImageTaskLogCapture(c, capture)
+			resp := mjResp(http.StatusOK, fmt.Sprintf(`{"status":"completed","data":[{"url":%q,"b64_json":""}],"id":"task_fixture","usage":{"total_tokens":14}}`, sourceURL))
+			_, count, _, err := svc.handleCangyuanNanoBanana3Response(t.Context(), resp, c, nil, parsed)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			tasks := NewImageTaskServiceWithUploader(&imageTaskMemoryStore{}, uploader, time.Hour, time.Minute)
+			task, err := tasks.Create(t.Context(), owner)
+			require.NoError(t, err)
+			require.NoError(t, tasks.CompleteWithCapture(t.Context(), task.ID, rec.Code, rec.Body.Bytes(), capture))
+			got, err := tasks.Get(t.Context(), owner, task.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.Status)
+			require.EqualValues(t, configuredLimit, uploader.maxDownloadBytes)
+			if tc.want == ImageTaskStatusCompleted {
+				require.Equal(t, "https://cdn.test/images/"+task.ID+"-0.png", got.ImageURL)
+				require.Equal(t, int64(14), gjson.GetBytes(got.Result, "usage.total_tokens").Int())
+				require.NotContains(t, string(got.Result), "b64_json")
+				require.Len(t, storage.saved, 1)
+				require.True(t, bytes.Equal(pngBody.Bytes(), storage.saved[0].data))
+			}
+		})
+	}
+	require.Equal(t, 3, calls)
+}

@@ -234,6 +234,14 @@ func (s *ImageTaskService) CompleteWithCapture(ctx context.Context, id string, s
 		var rewritten json.RawMessage
 		if capture != nil && len(capture.nativeResults) > 0 && uploader.storage != nil {
 			rewritten, err = uploader.rewriteNativeResults(ctx, id, result, capture.nativeResults)
+		} else if capture != nil && capture.offloadImageLimit > 0 {
+			// The resolver caches its uploader across accounts and concurrent tasks.
+			// Share Gemini's large-image concurrency bound, never its mutable state.
+			nativeImageResponseSlots <- struct{}{}
+			defer func() { <-nativeImageResponseSlots }()
+			scoped := *uploader
+			scoped.maxDownloadBytes = capture.offloadImageLimit
+			rewritten, err = scoped.Rewrite(ctx, id, result)
 		} else {
 			rewritten, err = uploader.Rewrite(ctx, id, result)
 		}

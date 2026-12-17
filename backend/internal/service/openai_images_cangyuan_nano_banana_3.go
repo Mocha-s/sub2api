@@ -170,6 +170,15 @@ func (s *OpenAIGatewayService) handleCangyuanNanoBanana3Response(
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err
 	}
+	// Cangyuan returns a small JSON receipt even when the actual 8K PNG is
+	// larger than the generic URL limit. Carry the image budget to async storage.
+	if parsed != nil && strings.EqualFold(parsed.Quality, "8k") {
+		if value, ok := c.Get(imageTaskLogCaptureKey); ok {
+			if capture, ok := value.(*ImageTaskLogCapture); ok && capture != nil {
+				capture.offloadImageLimit = s.cangyuanNanoImageLimit()
+			}
+		}
+	}
 	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := "application/json"
@@ -311,10 +320,7 @@ func (s *OpenAIGatewayService) cangyuanNanoOutputBytes(ctx context.Context, acco
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("image download returned http %d", response.StatusCode)
 	}
-	limit := int64(config.DefaultImageResponseReadMaxBytes)
-	if s.cfg != nil && s.cfg.Gateway.ImageResponseReadMaxBytes > 0 {
-		limit = s.cfg.Gateway.ImageResponseReadMaxBytes
-	}
+	limit := s.cangyuanNanoImageLimit()
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return nil, err
@@ -323,6 +329,13 @@ func (s *OpenAIGatewayService) cangyuanNanoOutputBytes(ctx context.Context, acco
 		return nil, errors.New("downloaded output is too large or not an image")
 	}
 	return data, nil
+}
+
+func (s *OpenAIGatewayService) cangyuanNanoImageLimit() int64 {
+	if s.cfg != nil && s.cfg.Gateway.ImageResponseReadMaxBytes > 0 {
+		return s.cfg.Gateway.ImageResponseReadMaxBytes
+	}
+	return config.DefaultImageResponseReadMaxBytes
 }
 
 func (s *OpenAIGatewayService) validateOutboundImageURL(raw string) error {
