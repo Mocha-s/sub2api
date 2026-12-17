@@ -420,6 +420,20 @@ func TestNanoBanana3QualitySetsChannelTierCandidateForEveryResolution(t *testing
 	}
 }
 
+func TestNanoBanana3PreservesLegacyOpenAIQualityAndPixelSizeCompatibility(t *testing.T) {
+	body := []byte(`{"model":"gemini-nano-banana-3","n":1,"prompt":"draw","quality":"medium","size":"4608x8192","metadata":{"ratio":"9:16","resolution":"8k"},"response_format":"url","watermark":false}`)
+	c, _ := newOpenAIImagesTestContext(t, body)
+	svc := newOpenAIImagesTestService(nil)
+	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	require.Equal(t, []string{"8K"}, parsed.ImageBillingTierCandidates)
+
+	upstream, err := svc.buildGeminiNativeImagesBody(t.Context(), nil, parsed)
+	require.NoError(t, err)
+	require.Equal(t, "8K", gjsonString(upstream, "generationConfig.imageConfig.imageSize"))
+	require.Equal(t, "9:16", gjsonString(upstream, "generationConfig.imageConfig.aspectRatio"))
+}
+
 func TestCangyuanNanoBanana3LeavesLegacyGeminiModelsNative(t *testing.T) {
 	account := &Account{Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{
 		"api_key": "fixture", "base_url": "https://ai.cangyuansuanli.cn/v1",

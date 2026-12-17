@@ -117,6 +117,21 @@ func geminiImageTierCandidates(quality string) []string {
 	}
 }
 
+// The previous Nano Banana 3 Gemini-native path accepted OpenAI image quality
+// labels. Gemini has no equivalent for them, so preserve them as ignored aliases
+// and let size or the provider default determine the output resolution.
+func isLegacyOpenAIQualityAlias(model, quality string) bool {
+	if !isNanoBanana3(model) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(quality)) {
+	case "auto", "standard", "hd", "high", "medium", "low":
+		return true
+	default:
+		return false
+	}
+}
+
 func cangyuanDirectImagesBaseURL(raw string) (string, error) {
 	return normalizeCangyuanImagesBaseURL(raw, true)
 }
@@ -330,7 +345,8 @@ func parseGeminiImageOptions(req *OpenAIImagesRequest, fields map[string]string)
 			return errors.New("UPSCALE quality must be 2k, 4k or 8k")
 		}
 	}
-	if IsUnifiedGeminiImageModel(req.Model) {
+	legacyQualityAlias := isLegacyOpenAIQualityAlias(req.Model, req.Quality)
+	if IsUnifiedGeminiImageModel(req.Model) && !legacyQualityAlias {
 		if req.Quality == "" {
 			req.Quality = "1k"
 			if req.Task == "UPSCALE" {
@@ -358,7 +374,10 @@ func parseGeminiImageOptions(req *OpenAIImagesRequest, fields map[string]string)
 	}
 	if IsUnifiedGeminiImageModel(req.Model) {
 		size := strings.ToLower(strings.TrimSpace(req.Size))
-		if size != "" && size != "auto" && !geminiImageAspectRatios(req.Model)[size] {
+		// Nano Banana 3 previously accepted WIDTHxHEIGHT and converted it to
+		// imageSize plus a discrete aspect ratio for the Gemini request.
+		// Keep that input form working while newer model contracts stay discrete.
+		if size != "" && size != "auto" && !geminiImageAspectRatios(req.Model)[size] && !isNanoBanana3(req.Model) {
 			if strings.EqualFold(NormalizeGeminiModelID(req.Model), "gemini-3-pro-image") {
 				return errors.New("size must be auto or a standard gemini-3-pro-image aspect ratio")
 			}
@@ -378,7 +397,7 @@ func parseGeminiImageOptions(req *OpenAIImagesRequest, fields map[string]string)
 		}
 	}
 	qualityTier := req.Quality
-	if strings.TrimSpace(qualityTier) == "" {
+	if strings.TrimSpace(qualityTier) == "" || legacyQualityAlias {
 		qualityTier = geometry["imageSize"]
 		if qualityTier == "" {
 			qualityTier = "1k"
