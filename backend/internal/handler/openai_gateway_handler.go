@@ -264,7 +264,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if requestID, _ := parent.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
 		base = context.WithValue(base, ctxkey.RequestID, strings.TrimSpace(requestID))
 	}
-	return base
+	return service.CopyRequestUserGroupRateState(parent, base)
 }
 
 // wrapUsageRecordTaskContext 包装计费任务：复制请求级 context 值，并接管请求的在途余额预留引用。
@@ -2106,32 +2106,21 @@ const (
 	openAISlotAcquireProfitVetoed
 )
 
-// openAIWSTurnPricing 持有 WebSocket 连接内「当前 turn」的计费定价时刻。
-// 由 BeforeTurn 在每个 turn 开始时冻结，AfterTurn 的用量提交读取它；turn 在
-// 连接内串行推进，互斥锁只为跨用量提交 goroutine 的读取安全。
-//
-// 零值语义（重要）：首轮准入由握手路径完成，不调用 BeforeTurn，因此首轮保持
-// 零值并回退到 TurnStarted 记录的首轮开始时刻。后续 turn 在 response.create
-// 写入上游前调用 BeforeTurn，按当时的利润门复核并冻结定价。绝不能用建连时刻
-// 初始化，否则会把长连接的所有 turn 钉死在建连时的峰谷因子。
+// 异步结算可能晚于下一轮准入，定价时刻和个人倍率必须按轮次一起取回。
 type openAIWSTurnPricing struct {
-	mu sync.Mutex
-	at time.Time
+	turns sync.Map
 }
 
-func (p *openAIWSTurnPricing) freeze(at time.Time) {
-	p.mu.Lock()
-	p.at = at
-	p.mu.Unlock()
+func (p *openAIWSTurnPricing) freeze(turn int, ctx context.Context) {
+	p.turns.Store(turn, ctx)
 }
 
-func (p *openAIWSTurnPricing) currentOr(fallback time.Time) time.Time {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.at.IsZero() {
-		return p.at
+func (p *openAIWSTurnPricing) take(turn int, fallback context.Context, start time.Time) (context.Context, time.Time) {
+	if stored, ok := p.turns.LoadAndDelete(turn); ok {
+		ctx := stored.(context.Context)
+		return ctx, service.OpenAIPricingAtFromContext(ctx)
 	}
-	return fallback
+	return fallback, start
 }
 
 // openAIWSTurnAPIKeyLookup 是后续 turn 重取 API Key 认证快照的入口
@@ -3056,7 +3045,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return service.ErrTeamForbidden
 				}
 			}
-			turnCtx = withOpenAIWSTurnBillingGroup(turnCtx, key)
+			turnCtx = service.NewTurnUserGroupRateState(withOpenAIWSTurnBillingGroup(turnCtx, key))
 			if turn > 1 {
 				if err := h.billingCacheService.CheckBillingEligibility(turnCtx, key.User, key, key.Group, nil, service.QuotaPlatform(turnCtx, key)); err != nil {
 					return err
@@ -3172,7 +3161,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				} else {
 					turnBillingCtx = turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
 				}
-				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
+				priceTurn := h.gatewayService.WithOpenAITurnPricingContext
+				if turn == 1 || apiKey.TeamID != nil {
+					priceTurn = h.gatewayService.WithOpenAIReservedTurnPricingContext
+				}
+				turnCtx, _ := priceTurn(turnBillingCtx, apiKey.GroupID)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
 					reqLog.Info("openai.websocket_turn_profit_vetoed",
 						zap.Int("turn", turn),
@@ -3180,7 +3173,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						zap.String("reason", reason))
 					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
 				}
-				turnPricing.freeze(turnAt)
+				turnPricing.freeze(turn, turnCtx)
 				if turn == 1 {
 					return nil
 				}
@@ -3217,7 +3210,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					usageCtx = stored.(context.Context)
 					defer service.InflightReservationFromContext(usageCtx).HandlerDone()
 				}
-				turnStart := getTurnStart(turn)
+				usageCtx, turnRecordPricingAt := turnPricing.take(turn, usageCtx, getTurnStart(turn))
 				cyberBlockBody := takeCyberTurnBody(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
 				// 避免同一逻辑 turn 换号后重复落风控。CyberBlocked 必须在 submit 前
@@ -3292,7 +3285,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 				sessionID := service.ExtractClientSessionID(c)
-				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				h.submitOpenAIUsageRecordTask(usageCtx, result, func(taskCtx context.Context) {

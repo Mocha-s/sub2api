@@ -748,6 +748,18 @@ describe('PlazaModelPricingTable 分时计价', () => {
     })
   }
 
+  it('动态报价已含个人倍率，分时折扣后的小额价格仍保留精度', () => {
+    const model = timePricedModel()
+    model.rate_multiplier = 0.004 // 接口已计算 0.04 × 0.1
+    model.pricing!.input_price = 1e-5
+    model.time_pricing!.periods[0].multiplier = 0.1
+    const rows = mountTable([model], 1, 0.1).findAll('tbody tr')
+    expect(rows[0].findAll('td')[2].text()).toBe('$0.04')
+    const night = rows[1].findAll('td')
+    expect(night[2].text()).toBe('$0.004')
+    expect(night.at(-1)!.text()).toBe('0.0004x')
+  })
+
   it('有分时倍率的模型展开为标准行 + 每时段一行,时段行价格按倍率折算且倍率列显示生效倍率', () => {
     const wrapper = mountTable([timePricedModel(), tokenModel({ name: 'next' })], 0.8)
     const trs = wrapper.findAll('tbody tr')

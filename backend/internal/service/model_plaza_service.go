@@ -277,6 +277,10 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		pg := byGroup[gid]
 		if models, ok := s.compositePlazaModels(compositeCtx, groupEnt[gid], byGroup); ok {
 			pg.Models = models
+		} else if pg.Platform == PlatformComposite && groupEnt[gid].DynamicRateBillingEnabled && !pg.FixedMediaPrice {
+			for i := range pg.Models {
+				pg.Models[i].RateMultiplier = pg.modelRate(pg.Models[i].Pricing)
+			}
 		}
 		if len(pg.Models) == 0 {
 			continue

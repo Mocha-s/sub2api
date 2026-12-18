@@ -1025,22 +1025,15 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 	if s.cfg != nil {
 		multiplier = s.cfg.Default.RateMultiplier
 	}
-	billingGroup, billingGroupID, dynamicManagedRate := customerBillingGroup(ctx, apiKey)
-	if billingGroupID != nil && billingGroup != nil {
-		multiplier = billingGroup.RateMultiplier
-		if user != nil && (apiKey == nil || apiKey.TeamID == nil) {
-			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *billingGroupID, multiplier)
-		}
+	var userID int64
+	if user != nil {
+		userID = user.ID
 	}
-	if dynamicManagedRate {
-		multiplier = effectiveRequestRateMultiplier(account, multiplier)
-	}
-	// 高峰因子按请求时刻现算，不并入 getUserGroupRateMultiplier，以免污染 user:group 倍率缓存。
 	if pricingAt.IsZero() {
 		pricingAt = timezone.Now()
 	}
-	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKeyWithBillingGroup(apiKey, billingGroup, billingGroupID), multiplier, pricingAt)
-	return multiplier, imageMultiplier, pricingAt
+	rates := resolveUsageRates(ctx, s.ResolveUserGroupRateMultiplier, apiKey, userID, account, multiplier, pricingAt)
+	return rates.text, rates.image, pricingAt
 }
 
 // recordUsageBillingModel 按计费模型来源、composite 规则与无价兜底确定计费模型。

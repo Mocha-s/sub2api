@@ -202,3 +202,35 @@ func TestWebSearch_RejectsWhenInflightExceedsBalance(t *testing.T) {
 	require.Contains(t, w.Body.String(), "balance")
 	require.Equal(t, 1, cache.count(), "rejected request must not leave a reservation behind")
 }
+
+func TestReserveInflightBalance_DisabledStillFreezesDynamicRate(t *testing.T) {
+	cfg := &config.Config{}
+	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	require.False(t, billing.InflightReservationEnabled())
+	group := &service.Group{ID: 41, Platform: service.PlatformComposite, RateMultiplier: .2, DynamicRateBillingEnabled: true}
+	key := &service.APIKey{UserID: 11, User: &service.User{ID: 11}, GroupID: &group.ID, Group: group}
+	price := service.NewBillingService(cfg, nil)
+	worker := service.NewOpenAIGatewayService(nil, nil, nil, nil, nil, &keyBillingUserGroupRateRepo{rate: testPtr(3)}, nil, cfg, nil, nil, price, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	for _, tc := range []struct {
+		name    string
+		gateway inflightReservationEstimator
+	}{
+		{"shared", newKeyBillingGatewayService(&keyBillingUserGroupRateRepo{rate: testPtr(2)})},
+		{"openai", newKeyBillingOpenAIGatewayService(&keyBillingUserGroupRateRepo{rate: testPtr(2)})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newInflightTestGinContext()
+			req := service.InflightEstimateRequest{Model: "grok-imagine-video", Kind: service.InflightEstimateVideo, VideoResolution: "480p", VideoDurationSeconds: 10}
+			done, err := reserveInflightBalance(c, billing, tc.gateway, key, nil, req)
+			require.NoError(t, err)
+			defer done()
+			task, _ := wrapUsageRecordTaskContext(c.Request.Context(), func(ctx context.Context) {
+				cost, priced := worker.EstimateInflightReservation(ctx, key, req)
+				require.True(t, priced)
+				require.InDelta(t, .2, cost, 1e-12)
+			})
+			task(context.Background())
+		})
+	}
+}

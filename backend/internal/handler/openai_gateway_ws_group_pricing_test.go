@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -325,4 +327,45 @@ func TestOpenAIWSTurnBillingAPIKeysKeepPreviousTurnUntilItIsRecorded(t *testing.
 	keys.set(4, conn)
 	require.Same(t, conn, keys.forTurn(2, conn), "only the current and previous turn are kept")
 	require.Len(t, keys.keys, 2)
+}
+
+type wsPersonalRates struct {
+	service.UserGroupRateRepository
+	discounted atomic.Bool
+}
+
+func (r *wsPersonalRates) GetByUserAndGroup(_ context.Context, userID, groupID int64) (*float64, error) {
+	if userID != 1701 || groupID != 41 {
+		return nil, errors.New("unexpected billing identity")
+	}
+	if r.discounted.Load() {
+		return testPtr(.5), nil
+	}
+	return testPtr(2), nil
+}
+
+func TestOpenAIResponsesWebSocket_DynamicPersonalRateExpiresDuringFirstTurn(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+		t.Run(mode, func(t *testing.T) {
+			rates := &wsPersonalRates{}
+			repo := newWSGroupPricingAPIKeyRepoStub(3)
+			repo.group.ProfitControlEnabled = true
+			source := &service.Group{ID: 41, Hydrated: true, Status: service.StatusActive, Platform: service.PlatformComposite, DynamicRateBillingEnabled: true, RateMultiplier: .8}
+			got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload: wsGroupPricingFirst, secondPayload: wsGroupPricingSecond, ingressMode: mode,
+				apiKeyService: newWSGroupPricingAPIKeyService(repo), apiKeyCredential: wsGroupPricingKey,
+				userRates: rates, billingGroup: source, accountRateMultiplier: testPtr(.3),
+				afterFirstUpstreamRequest: func(*service.ChannelService) error {
+					rates.discounted.Store(true)
+					time.Sleep(1100 * time.Millisecond) // 首轮返回前让 1 秒倍率缓存过期。
+					return nil
+				},
+			})
+			require.Len(t, got.logs, 2)
+			require.InDelta(t, 1.6, got.logs[0].RateMultiplier, 1e-12)
+			require.InDelta(t, .4, got.logs[1].RateMultiplier, 1e-12)
+			require.Positive(t, got.logs[0].ActualCost)
+			require.InDelta(t, got.logs[0].ActualCost/4, got.logs[1].ActualCost, 1e-15)
+		})
+	}
 }

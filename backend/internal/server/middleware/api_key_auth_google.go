@@ -137,9 +137,11 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
+		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		if apiKey.TeamID != nil {
-			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.TeamID, *apiKey.TeamID))
+			ctx = context.WithValue(ctx, ctxkey.TeamID, *apiKey.TeamID)
 		}
+		c.Request = c.Request.WithContext(ctx)
 		// 简易模式：跳过余额和订阅检查
 		if apiKey.TeamID != nil && (cfg.RunMode == config.RunModeSimple || !service.TeamGatewayGroupAllowed(apiKey.Group) || !hasActiveTeamPrincipal(apiKey)) {
 			abortWithGoogleError(c, 403, "Team keys require an active wallet group in standard mode")

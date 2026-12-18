@@ -75,7 +75,7 @@ export interface PlazaModel {
   /** 仅配置了分时倍率的模型返回。 */
   time_pricing?: PlazaTimePricing
   status?: PlazaModelStatus
-  /** 动态聚合报价取目标组在此计费模式下的倍率；省略时使用当前分组规则。 */
+  /** 动态聚合报价已含适用的用户专属倍率，省略时使用当前分组规则。 */
   rate_multiplier?: number
   recommended?: boolean
   best_value?: boolean

@@ -51,6 +51,13 @@ func (h *GatewayHandler) KeyBillingInfo(c *gin.Context) {
 		return
 	}
 
+	// v1 只支持固定倍率。旧版探测器识别 404 为不支持，不会写回账号成本。
+	if apiKey.Group.Platform == service.PlatformComposite && apiKey.Group.DynamicRateBillingEnabled {
+		c.Header("Cache-Control", "no-store")
+		h.errorResponseWithCode(c, http.StatusNotFound, "not_found_error", "dynamic_pricing", "Dynamic pricing has no fixed billing multiplier")
+		return
+	}
+
 	resolvedRate, ok := h.resolveKeyBillingRate(c, apiKey)
 	if !ok {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "Billing information is unavailable")

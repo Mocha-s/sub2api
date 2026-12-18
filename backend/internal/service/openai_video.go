@@ -103,35 +103,23 @@ func (s *OpenAIGatewayService) resolveVideoTaskPricingAt(ctx context.Context, in
 	if s.cfg != nil {
 		groupMultiplier = s.cfg.Default.RateMultiplier
 	}
-	billingGroup, billingGroupID, dynamicManagedRate := customerBillingGroup(ctx, input.APIKey)
-	rateGroupID := input.GroupID
-	if compositeBillingGroup, ok := CompositeBillingGroupFromContext(ctx); ok {
-		billingGroup = compositeBillingGroup
-		sourceGroupID := compositeBillingGroup.ID
-		billingGroupID = &sourceGroupID
-		rateGroupID = sourceGroupID
-	}
-	if billingGroup != nil && rateGroupID > 0 {
-		resolver := s.userGroupRateResolver
-		if resolver == nil {
-			resolver = newUserGroupRateResolver(nil, nil, resolveUserGroupRateCacheTTL(s.cfg), nil, "service.openai_gateway")
+	// 直连视频按请求的定价组查专属倍率，聚合路由仍由来源组计费。
+	key := input.APIKey
+	if key != nil {
+		billingGroup, _, _ := customerBillingGroup(ctx, key)
+		pricingKey := *key
+		pricingKey.GroupID = &input.GroupID
+		// 非动态视频沿用成员报价，仅对定价副本恢复该规则。
+		if billingGroup != nil && !(billingGroup.Platform == PlatformComposite && billingGroup.DynamicRateBillingEnabled) {
+			pricingKey.TeamID = nil
 		}
-		groupMultiplier = resolver.Resolve(ctx, input.UserID, rateGroupID, billingGroup.RateMultiplier)
+		key = &pricingKey
 	}
-	baseMultiplier := groupMultiplier
-	if dynamicManagedRate {
-		baseMultiplier = effectiveRequestRateMultiplier(input.Account, baseMultiplier)
-	}
-	selection.RateMultiplier = baseMultiplier
+	rates := resolveUsageRates(ctx, s.ResolveUserGroupRateMultiplier, key, input.UserID, input.Account, groupMultiplier, now)
 	if selection.Pricing.BillingMode == BillingModePerRequest {
-		selection.RateMultiplier, _ = computePeakAwareMultipliers(apiKeyWithBillingGroup(input.APIKey, billingGroup, billingGroupID), baseMultiplier, now)
-	}
-	if isVideoBillingMode(selection.Pricing.BillingMode) {
-		videoRateKey := input.APIKey
-		if _, composite := CompositeBillingGroupFromContext(ctx); composite {
-			videoRateKey = apiKeyWithBillingGroup(input.APIKey, billingGroup, billingGroupID)
-		}
-		selection.RateMultiplier = resolveVideoRateMultiplier(videoRateKey, baseMultiplier)
+		selection.RateMultiplier = rates.text
+	} else {
+		selection.RateMultiplier = rates.video
 	}
 	return selection
 }

@@ -309,3 +309,17 @@ func TestGatewayHandlerKeyBillingInfoSharesBillingResolverCacheByPlatform(t *tes
 		})
 	}
 }
+
+func TestGatewayHandlerKeyBillingInfoDynamicPricingCannotSyncAsFixed(t *testing.T) {
+	group := &service.Group{ID: 7, Platform: service.PlatformComposite, RateMultiplier: 2, DynamicRateBillingEnabled: true}
+	rate := .8
+	repo := &keyBillingUserGroupRateRepo{rate: &rate}
+	c, w := newKeyBillingContext(&service.APIKey{UserID: 11, GroupID: &group.ID, Group: group})
+	newKeyBillingHandler(repo).KeyBillingInfo(c)
+
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), `"code":"dynamic_pricing"`)
+	require.NotContains(t, w.Body.String(), "rate_multiplier")
+	require.Zero(t, repo.lookupCalls)
+}

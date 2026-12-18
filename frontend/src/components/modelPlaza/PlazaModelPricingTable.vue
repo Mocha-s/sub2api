@@ -366,7 +366,7 @@
               v-if="period"
               class="font-bold text-primary-600 dark:text-primary-400"
               :title="t('modelPlaza.table.timePricingRateHint', { rate: rateFor(m), multiplier: period.multiplier })"
-              >{{ periodRate(m, period) }}x</span
+              >{{ Number(periodRate(m, period).toPrecision(12)) }}x</span
             >
             <span
               v-else-if="usesIndependentMediaRate(m)"
@@ -488,14 +488,13 @@ const rows = computed<PlazaRow[]>(() =>
   })
 )
 
-/** 动态报价使用目标组在此计费模式下的倍率。 */
+/** 动态报价由接口叠加专属倍率，页面只追加时段倍率。 */
 function rateFor(m: PlazaModel): number {
   return m.rate_multiplier ?? effectiveRate.value
 }
 
-/** 时段行的生效倍率 = 生效倍率 × 时段倍率(去掉浮点噪声)。 */
 function periodRate(m: PlazaModel, period: PlazaTimePricingPeriod): number {
-  return Math.round(rateFor(m) * period.multiplier * 1000) / 1000
+  return rateFor(m) * period.multiplier
 }
 
 /** 实付价 = 渠道单价 × 生效倍率(时段行再乘时段倍率),按 $/1M token 展示。 */

@@ -48,17 +48,7 @@ func (s *ModelPlazaService) compositePlazaModels(ctx context.Context, g *Group, 
 			}
 			m.Name = name
 			if g.DynamicRateBillingEnabled {
-				m.RateMultiplier = &target.RateMultiplier
-				switch plazaRouteEndpoint(m.Pricing) {
-				case CompositeRouteEndpointImages:
-					if target.ImageRateIndependent {
-						m.RateMultiplier = &target.ImageRateMultiplier
-					}
-				case CompositeRouteEndpointVideo:
-					if target.VideoRateIndependent {
-						m.RateMultiplier = &target.VideoRateMultiplier
-					}
-				}
+				m.RateMultiplier = target.modelRate(m.Pricing)
 			}
 			models = append(models, m)
 			break
@@ -71,6 +61,20 @@ func (s *ModelPlazaService) compositePlazaModels(ctx context.Context, g *Group, 
 		return models[i].Platform < models[j].Platform
 	})
 	return models, true
+}
+
+func (g *PlazaGroup) modelRate(pricing *ChannelModelPricing) *float64 {
+	switch plazaRouteEndpoint(pricing) {
+	case CompositeRouteEndpointImages:
+		if g.ImageRateIndependent {
+			return &g.ImageRateMultiplier
+		}
+	case CompositeRouteEndpointVideo:
+		if g.VideoRateIndependent {
+			return &g.VideoRateMultiplier
+		}
+	}
+	return &g.RateMultiplier
 }
 
 func (s *ModelPlazaService) compositeResolution(ctx context.Context, g *Group, byGroup map[int64]*PlazaGroup) (*plazaCompositeResolution, error) {

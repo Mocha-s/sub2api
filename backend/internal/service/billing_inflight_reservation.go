@@ -415,10 +415,10 @@ type inflightEstimateDeps struct {
 	billing        *BillingService
 	resolver       *ModelPricingResolver
 	resolveMapping func(ctx context.Context, groupID int64, model string) ChannelMappingResult
-	userGroupRate  func(ctx context.Context, userID, groupID int64, groupDefault float64) float64
+	userGroupRate  userGroupRateLookup
 	// managedAccountRate returns the highest configured managed-account rate in
 	// the target pool; it keeps balance reservations conservative before account selection.
-	managedAccountRate func(ctx context.Context, apiKey *APIKey) float64
+	managedAccountRate func(ctx context.Context, apiKey *APIKey, model string) float64
 	// accountMappedModels 返回调度器可选账号对 model 的账号级映射结果（去重，不含 model 本身）。
 	// 准入时账号尚未选定，计费侧 billableModelWithFallback 会回退到实际转发模型（UpstreamModel，
 	// 即账号映射后的模型），因此这里取所有候选映射模型的最高估算。
@@ -515,24 +515,28 @@ func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDe
 	return primary, fallbacks, upstreamInput
 }
 
-func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, image float64) {
+func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, model string) (text, image, video float64) {
 	rate := 1.0
 	if d.cfg != nil && d.cfg.Default.RateMultiplier > 0 {
 		rate = d.cfg.Default.RateMultiplier
 	}
 	billingGroup, billingGroupID, dynamicManagedRate := customerBillingGroup(ctx, apiKey)
-	if billingGroup != nil && billingGroupID != nil {
-		rate = billingGroup.RateMultiplier
-		if d.userGroupRate != nil && apiKey.User != nil && apiKey.TeamID == nil {
-			rate = d.userGroupRate(ctx, apiKey.User.ID, *billingGroupID, rate)
-		}
+	var userID int64
+	if apiKey != nil && apiKey.User != nil {
+		userID = apiKey.User.ID
+	} else if apiKey != nil && billingGroup != nil && billingGroup.DynamicRateBillingEnabled {
+		userID = apiKey.UserID
 	}
+	rate, factor := d.userGroupRate.billingRates(ctx, apiKey, userID, billingGroup, billingGroupID, rate)
 	if dynamicManagedRate && d.managedAccountRate != nil {
-		if managedRate := d.managedAccountRate(ctx, apiKey); managedRate > rate {
+		if managedRate := d.managedAccountRate(ctx, apiKey, model); managedRate > rate {
 			rate = managedRate
 		}
 	}
-	return computePeakAwareMultipliers(apiKeyWithBillingGroup(apiKey, billingGroup, billingGroupID), rate, timezone.Now())
+	billingKey := apiKeyWithBillingGroup(apiKey, billingGroup, billingGroupID)
+	text, image = computePeakAwareMultipliers(billingKey, rate, timezone.Now())
+	video = resolveVideoRateMultiplier(billingKey, rate)
+	return text * factor, image * factor, video * factor
 }
 
 func tokenCounts(cfg config.InflightReservationConfig, bodyBytes, maxTokens int) (int, int) {
@@ -572,7 +576,7 @@ func maxPerRequestPrice(resolved *ResolvedPricing) float64 {
 func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // estimateOne 估算单个候选计费模型（未乘倍率的 token 部分与按次部分分开返回，便于套用不同倍率）。
-func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, model string, req InflightEstimateRequest, textRate, imageRate float64) float64 {
+func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, model string, req InflightEstimateRequest, textRate, imageRate, videoRate float64) float64 {
 	cfg := inflightReservationCfg(d.cfg)
 	units := req.Units
 	if units <= 0 {
@@ -622,11 +626,30 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			cost = tokenCost()
 		}
 	case InflightEstimateVideo:
-		if perRequestMode {
-			cost = maxPerRequestPrice(resolved) * float64(units) * math.Max(textRate, imageRate)
+		if resolved != nil && resolved.Mode == BillingModeVideo && d.billing != nil {
+			// 与视频结算共用分辨率档位和秒数规则，仍与分组视频价取高。
+			duration := NormalizeVideoBillingDurationSecondsOrDefault(req.VideoDurationSeconds)
+			b, err := d.billing.CalculateCostUnified(CostInput{
+				Ctx: ctx, Model: model, GroupID: apiKey.GroupID, Group: apiKey.Group,
+				UsageUnits: float64(units) * float64(duration), SizeTier: NormalizeVideoBillingResolutionOrDefault(req.VideoResolution),
+				RateMultiplier: videoRate, Resolver: d.resolver, Resolved: resolved,
+			})
+			if err == nil && b != nil {
+				cost = b.ActualCost
+			}
+		} else if perRequestMode {
+			rate := videoRate
+			if resolved.Mode == BillingModePerRequest {
+				rate = textRate
+				// Grok 渠道按次视频仍由 RecordUsage 按独立视频倍率结算。
+				if resolved.Source == PricingSourceChannel && QuotaPlatform(ctx, apiKey) == PlatformGrok {
+					rate = math.Max(rate, videoRate)
+				}
+			}
+			cost = maxPerRequestPrice(resolved) * float64(units) * rate
 		}
 		if d.billing != nil {
-			if b := d.billing.CalculateVideoCost(model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), math.Max(textRate, imageRate)); b != nil && b.ActualCost > cost {
+			if b := d.billing.CalculateVideoCost(model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), videoRate); b != nil && b.ActualCost > cost {
 				cost = b.ActualCost
 			}
 		}
@@ -676,8 +699,8 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 非计量请求（媒体状态查询、custom-voices 等）：无需预留，也不算「无法定价」。
 		return 0, true
 	}
-	textRate, imageRate := d.rates(ctx, apiKey)
-	if textRate <= 0 && imageRate <= 0 {
+	textRate, imageRate, videoRate := d.rates(ctx, apiKey, req.Model)
+	if textRate <= 0 && imageRate <= 0 && videoRate <= 0 {
 		// 免费分组：不计费，也无需预留。
 		return 0, true
 	}
@@ -685,7 +708,7 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 	bestOf := func(models []string) float64 {
 		best := 0.0
 		for _, m := range models {
-			if c := d.estimateOne(ctx, apiKey, m, req, textRate, imageRate); c > best {
+			if c := d.estimateOne(ctx, apiKey, m, req, textRate, imageRate, videoRate); c > best {
 				best = c
 			}
 		}
@@ -752,12 +775,16 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 	d.userGroupRate = s.getUserGroupRateMultiplier
 	if s.schedulerSnapshot != nil {
 		snap := s.schedulerSnapshot
-		d.managedAccountRate = func(ctx context.Context, apiKey *APIKey) float64 {
+		d.managedAccountRate = func(ctx context.Context, apiKey *APIKey, model string) float64 {
 			billingGroup, _, dynamic := customerBillingGroup(ctx, apiKey)
 			if !dynamic || billingGroup == nil || apiKey == nil || apiKey.GroupID == nil || apiKey.Group == nil {
 				return 0
 			}
-			accounts, _, err := snap.ListSchedulableAccounts(ctx, apiKey.GroupID, apiKey.Group.Platform, false)
+			platform, forced, err := s.resolvePlatform(ctx, apiKey.GroupID, apiKey.Group, model)
+			if err != nil {
+				return 0
+			}
+			accounts, _, err := snap.ListSchedulableAccounts(ctx, apiKey.GroupID, platform, forced)
 			if err != nil {
 				return 0
 			}
@@ -792,7 +819,7 @@ func (s *GatewayService) EstimateInflightReservation(ctx context.Context, apiKey
 	return s.inflightEstimateDeps().estimate(ctx, apiKey, req)
 }
 
-func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
+func (s *OpenAIGatewayService) inflightEstimateDeps(kind InflightEstimateKind) inflightEstimateDeps {
 	d := inflightEstimateDeps{cfg: s.cfg, billing: s.billingService, resolver: s.resolver}
 	if s.channelService != nil {
 		d.resolveMapping = s.channelService.ResolveChannelMapping
@@ -800,12 +827,23 @@ func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
 	d.userGroupRate = s.ResolveUserGroupRateMultiplier
 	if s.schedulerSnapshot != nil {
 		snap := s.schedulerSnapshot
-		d.managedAccountRate = func(ctx context.Context, apiKey *APIKey) float64 {
+		geminiImage := func(ctx context.Context) bool {
+			resolved, _ := ResolvedTargetPlatformFromContext(ctx)
+			return kind == InflightEstimateImage && resolved == PlatformGemini
+		}
+		d.managedAccountRate = func(ctx context.Context, apiKey *APIKey, model string) float64 {
 			billingGroup, _, dynamic := customerBillingGroup(ctx, apiKey)
 			if !dynamic || billingGroup == nil || apiKey == nil || apiKey.GroupID == nil || apiKey.Group == nil {
 				return 0
 			}
-			accounts, _, err := snap.ListSchedulableAccounts(ctx, apiKey.GroupID, apiKey.Group.Platform, false)
+			platform := PlatformGemini
+			if !geminiImage(ctx) {
+				platform = NormalizeOpenAICompatiblePlatform(apiKey.Group.Platform)
+				if resolved, ok := ResolvedTargetPlatformFromContext(ctx); ok {
+					platform = NormalizeOpenAICompatiblePlatform(resolved)
+				}
+			}
+			accounts, _, err := snap.ListSchedulableAccounts(ctx, apiKey.GroupID, platform, false)
 			if err != nil {
 				return 0
 			}
@@ -823,6 +861,9 @@ func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
 				return accounts, err
 			},
 			func(ctx context.Context, apiKey *APIKey, model string) (string, bool, bool) {
+				if geminiImage(ctx) {
+					return PlatformGemini, false, true
+				}
 				platform := PlatformOpenAI
 				if apiKey.Group != nil && apiKey.Group.Platform != "" && apiKey.Group.Platform != PlatformComposite {
 					platform = apiKey.Group.Platform
@@ -842,5 +883,5 @@ func (s *OpenAIGatewayService) EstimateInflightReservation(ctx context.Context, 
 	if s == nil {
 		return 0, false
 	}
-	return s.inflightEstimateDeps().estimate(ctx, apiKey, req)
+	return s.inflightEstimateDeps(req.Kind).estimate(ctx, apiKey, req)
 }

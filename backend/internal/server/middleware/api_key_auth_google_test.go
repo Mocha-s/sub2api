@@ -399,6 +399,7 @@ func TestApiKeyAuthWithSubscriptionGoogleSetsGroupContext(t *testing.T) {
 	r := gin.New()
 	r.Use(APIKeyAuthWithSubscriptionGoogle(apiKeyService, nil, cfg))
 	r.GET("/v1beta/test", func(c *gin.Context) {
+		require.Equal(t, user.ID, c.Request.Context().Value(ctxkey.UserID))
 		groupFromCtx, ok := c.Request.Context().Value(ctxkey.Group).(*service.Group)
 		if !ok || groupFromCtx == nil || groupFromCtx.ID != group.ID {
 			c.JSON(http.StatusInternalServerError, gin.H{"ok": false})
@@ -924,4 +925,46 @@ func TestApiKeyAuthWithSubscriptionGoogle_SubscriptionLimitExceededReturns429(t 
 	require.Equal(t, http.StatusTooManyRequests, resp.Error.Code)
 	require.Equal(t, "RESOURCE_EXHAUSTED", resp.Error.Status)
 	require.Contains(t, resp.Error.Message, "daily usage limit exceeded")
+}
+
+type googleTeamAuthRepo struct {
+	fakeAPIKeyRepo
+	service.TeamRepository
+	key *service.APIKey
+}
+
+func (r googleTeamAuthRepo) GetByTeamHashForAuth(context.Context, string) (*service.APIKey, error) {
+	return r.key, nil
+}
+func (r googleTeamAuthRepo) GetLegacyPersonalKeyForAuth(context.Context, string, string) (*service.APIKey, error) {
+	return nil, service.ErrAPIKeyNotFound
+}
+func (r googleTeamAuthRepo) GetTeamByID(context.Context, int64) (*service.Team, error) {
+	return r.key.Team, nil
+}
+func (r googleTeamAuthRepo) GetMember(context.Context, int64, int64) (*service.TeamMember, error) {
+	return r.key.TeamMember, nil
+}
+
+func TestGoogleAPIKeyAuthCarriesTeamAndUserForProfitControl(t *testing.T) {
+	group := &service.Group{ID: 99, Hydrated: true, Platform: service.PlatformGemini, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard}
+	team := &service.Team{ID: 12, Status: service.TeamStatusActive, Balance: 10, TeamPaymentEnabled: true}
+	user := &service.User{ID: 7, Status: service.StatusActive}
+	repo := googleTeamAuthRepo{key: &service.APIKey{ID: 100, Status: service.StatusActive, User: user, UserID: user.ID, Group: group, GroupID: &group.ID, TeamID: &team.ID, Team: team,
+		TeamMember: &service.TeamMember{TeamID: team.ID, UserID: user.ID, Status: service.TeamMemberStatusActive}}}
+	cfg := &config.Config{}
+	keys := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
+	keys.SetTeamAuthDependencies(repo, service.NewSettingService(fakeSettingRepo{values: map[string]string{service.SettingKeyTeamsEnabled: "true"}}, cfg))
+	r := gin.New()
+	r.Use(APIKeyAuthGoogle(keys, cfg))
+	r.GET("/v1beta/models", func(c *gin.Context) {
+		require.Equal(t, user.ID, c.Request.Context().Value(ctxkey.UserID))
+		require.Equal(t, team.ID, c.Request.Context().Value(ctxkey.TeamID))
+		c.Status(http.StatusOK)
+	})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
+	req.Header.Set("x-goog-api-key", "sk-team."+strings.Repeat("a", 64)+"-t")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
