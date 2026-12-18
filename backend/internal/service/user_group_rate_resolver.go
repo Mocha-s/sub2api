@@ -111,26 +111,43 @@ type requestUserGroupRateState struct {
 
 type requestUserGroupRateStateKey struct{}
 
-// WithDynamicUserRate 在预留或利润门关闭时也固定动态个人倍率，避免异步结算时重新取价。
+// RateUserID 只决定查谁的专属倍率，鉴权和用量归属仍是实际调用者。
+func (k *APIKey) RateUserID(userID int64) int64 {
+	if k == nil || k.TeamID == nil {
+		return userID
+	}
+	if k.Team == nil || k.Team.ID != *k.TeamID || k.Team.OwnerUserID <= 0 {
+		return 0
+	}
+	return k.Team.OwnerUserID
+}
+
+func requestRateUserID(ctx context.Context) int64 {
+	idKey := ctxkey.UserID
+	if teamID, _ := ctx.Value(ctxkey.TeamID).(int64); teamID != 0 {
+		idKey = ctxkey.TeamOwnerID
+	}
+	id, _ := ctx.Value(idKey).(int64)
+	return id
+}
+
+// WithDynamicUserRate 在预留或利润门关闭时也固定动态倍率，避免异步结算时重新取价。
 func WithDynamicUserRate(ctx context.Context, key *APIKey, lookup userGroupRateLookup) context.Context {
 	group, groupID, _ := customerBillingGroup(ctx, key)
-	userID, _ := ctx.Value(ctxkey.UserID).(int64)
-	teamID, _ := ctx.Value(ctxkey.TeamID).(int64)
+	userID := requestRateUserID(ctx)
 	if key != nil {
-		if key.TeamID != nil {
-			return ctx
-		}
 		userID = key.UserID
 		if key.User != nil {
 			userID = key.User.ID
 		}
+		userID = key.RateUserID(userID)
 	} else if group == nil {
 		group, _ = ctx.Value(ctxkey.Group).(*Group)
 		if group != nil {
 			groupID = &group.ID
 		}
 	}
-	if teamID != 0 || userID <= 0 || group == nil || groupID == nil || group.Platform != PlatformComposite || !group.DynamicRateBillingEnabled {
+	if userID <= 0 || group == nil || groupID == nil || group.Platform != PlatformComposite || !group.DynamicRateBillingEnabled {
 		return ctx
 	}
 	ctx = withRequestUserGroupRateState(ctx)
@@ -179,17 +196,14 @@ func (lookup userGroupRateLookup) dynamicFactor(ctx context.Context, userID, gro
 
 // 动态聚合组保留原报价，专属倍率在独立媒体价和托管加价确定后再乘。
 // 其他分组继续用专属倍率替换分组默认值。
-func (lookup userGroupRateLookup) billingRates(ctx context.Context, key *APIKey, userID int64, group *Group, groupID *int64, fallback float64) (base, factor float64) {
-	if group == nil || groupID == nil {
+func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64, group *Group, groupID *int64, fallback float64) (base, factor float64) {
+	if group == nil || groupID == nil || lookup == nil || userID <= 0 {
 		return fallback, 1
 	}
-	if lookup == nil || userID <= 0 || (key != nil && key.TeamID != nil) {
-		return group.RateMultiplier, 1
-	}
 	if group.Platform == PlatformComposite && group.DynamicRateBillingEnabled {
-		return group.RateMultiplier, lookup.dynamicFactor(ctx, userID, *groupID)
+		return fallback, lookup.dynamicFactor(ctx, userID, *groupID)
 	}
-	return lookup(ctx, userID, *groupID, group.RateMultiplier), 1
+	return lookup(ctx, userID, *groupID, fallback), 1
 }
 
 type usageRates struct {
@@ -198,10 +212,13 @@ type usageRates struct {
 
 func resolveUsageRates(ctx context.Context, lookup userGroupRateLookup, key *APIKey, userID int64, account *Account, fallback float64, at time.Time) usageRates {
 	group, groupID, dynamic := customerBillingGroup(ctx, key)
-	base, factor := lookup.billingRates(ctx, key, userID, group, groupID, fallback)
-	if dynamic {
-		base = effectiveRequestRateMultiplier(account, base)
+	if group != nil && groupID != nil {
+		fallback = group.RateMultiplier
 	}
+	if dynamic {
+		fallback = effectiveRequestRateMultiplier(account, fallback)
+	}
+	base, factor := lookup.billingRates(ctx, key.RateUserID(userID), group, groupID, fallback)
 	billingKey := apiKeyWithBillingGroup(key, group, groupID)
 	text, image := computePeakAwareMultipliers(billingKey, base, at)
 	video := resolveVideoRateMultiplier(billingKey, base)

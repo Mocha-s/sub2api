@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
@@ -120,6 +121,13 @@ func TestCanvasVideoQuotePricesOnlyCompatibleAccounts(t *testing.T) {
 	require.Equal(t, 10., buyerPlan.PriceUSD)
 	require.Equal(t, int64(37), resolver.lastInput.UserID)
 	require.Equal(t, source.ID, resolver.lastInput.GroupID)
+
+	ctx = context.WithValue(ctx, ctxkey.TeamID, int64(5))
+	ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, int64(92))
+	teamPlan, err := policy.Quote(ctx, 37, sale.ID, "seedance-2.0-fast-reliable", []byte(body), false)
+	require.NoError(t, err)
+	require.Equal(t, int64(92), resolver.lastInput.UserID)
+	require.Equal(t, buyerPlan.PriceUSD, teamPlan.PriceUSD)
 }
 
 func TestCanvasVideoPreviewAndQuoteRankCompatibleRoutes(t *testing.T) {

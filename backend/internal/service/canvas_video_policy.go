@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -654,14 +655,14 @@ func (s *CanvasVideoPolicyService) List(ctx context.Context, salesGroupID int64)
 }
 
 type canvasVideoPreviewRoute struct {
-	SourceModel          string   `json:"source_model"`
-	AccountID            int64    `json:"account_id"`
-	SourcePriceUSD       float64  `json:"source_price_usd"`
-	SalesUnitPriceUSD    float64  `json:"sales_unit_price_usd"`
-	SalesOrderPriceUSD   float64  `json:"sales_order_price_usd"`
-	SuccessRate          *float64 `json:"success_rate"`
-	RequestResolution    string   `json:"request_resolution"`
-	BaselinePreview      bool     `json:"baseline_preview"`
+	SourceModel        string   `json:"source_model"`
+	AccountID          int64    `json:"account_id"`
+	SourcePriceUSD     float64  `json:"source_price_usd"`
+	SalesUnitPriceUSD  float64  `json:"sales_unit_price_usd"`
+	SalesOrderPriceUSD float64  `json:"sales_order_price_usd"`
+	SuccessRate        *float64 `json:"success_rate"`
+	RequestResolution  string   `json:"request_resolution"`
+	BaselinePreview    bool     `json:"baseline_preview"`
 }
 
 type CanvasVideoPreviewStrategy struct {
@@ -839,6 +840,10 @@ func (s *CanvasVideoPolicyService) Quote(ctx context.Context, userID, salesGroup
 		return nil, err
 	}
 	cat.userID = userID
+	// 团队按所有者的来源价筛选线路，销售端的固定价不变。
+	if teamID, _ := ctx.Value(ctxkey.TeamID).(int64); teamID > 0 && userID > 0 {
+		cat.userID = requestRateUserID(ctx)
+	}
 	if !cat.groups.SalesGroup.ModelAllowlist.Allows(model) {
 		return nil, ErrCanvasVideoNotFound
 	}

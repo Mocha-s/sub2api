@@ -133,6 +133,21 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.InDelta(t, 0.25, *job.HoldAmount, 1e-12)
 	})
 
+	t.Run("team keeps submitting member and prices by owner", func(t *testing.T) {
+		svc, repo, _, _, _ := newTestBatchImagePublicService(true)
+		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+			7: {ID: 7, Platform: PlatformGemini, RateMultiplier: 2, AllowBatchImageGeneration: true, BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1},
+		}}
+		rates := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}
+		svc.UserGroupRateRepo = rates
+		owner := BatchImageOwner{UserID: 11, RateUserID: 33, APIKeyID: 22, GroupID: i64p(7), TeamID: i64p(5)}
+		got, err := svc.Submit(ctx, owner, validBatchImageSubmitRequest(), "")
+		require.NoError(t, err)
+		require.Equal(t, int64(33), rates.gotUserID)
+		require.Equal(t, owner.UserID, repo.jobs[got.ID].UserID)
+		require.Equal(t, .5, repo.jobs[got.ID].GroupRateMultiplier)
+	})
+
 	t.Run("uses configured group 1k image price for batch image base price", func(t *testing.T) {
 		svc, repo, _, _, _ := newTestBatchImagePublicService(true)
 		groupID := int64(7)

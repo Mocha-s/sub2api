@@ -106,13 +106,8 @@ func (s *OpenAIGatewayService) resolveVideoTaskPricingAt(ctx context.Context, in
 	// 直连视频按请求的定价组查专属倍率，聚合路由仍由来源组计费。
 	key := input.APIKey
 	if key != nil {
-		billingGroup, _, _ := customerBillingGroup(ctx, key)
 		pricingKey := *key
 		pricingKey.GroupID = &input.GroupID
-		// 非动态视频沿用成员报价，仅对定价副本恢复该规则。
-		if billingGroup != nil && !(billingGroup.Platform == PlatformComposite && billingGroup.DynamicRateBillingEnabled) {
-			pricingKey.TeamID = nil
-		}
 		key = &pricingKey
 	}
 	rates := resolveUsageRates(ctx, s.ResolveUserGroupRateMultiplier, key, input.UserID, input.Account, groupMultiplier, now)

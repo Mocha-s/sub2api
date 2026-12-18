@@ -323,3 +323,37 @@ func TestGatewayHandlerKeyBillingInfoDynamicPricingCannotSyncAsFixed(t *testing.
 	require.NotContains(t, w.Body.String(), "rate_multiplier")
 	require.Zero(t, repo.lookupCalls)
 }
+
+func TestGatewayHandlerKeyBillingInfoTeamOwner(t *testing.T) {
+	group := &service.Group{ID: 7, RateMultiplier: 1.5}
+	team := &service.Team{ID: 9, OwnerUserID: 22}
+	key := &service.APIKey{UserID: 11, GroupID: &group.ID, Group: group, TeamID: &team.ID, Team: team}
+	for _, platform := range []string{service.PlatformOpenAI, service.PlatformAnthropic} {
+		group.Platform = platform
+		repo := &keyBillingUserGroupRateRepo{rate: new(.6)}
+		c, w := newKeyBillingContext(key)
+		newKeyBillingHandler(repo).KeyBillingInfo(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, team.OwnerUserID, repo.gotUserID)
+		var got keyBillingInfoResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		require.Equal(t, .6, got.EffectiveRateMultiplier)
+	}
+
+	repo := &keyBillingUserGroupRateRepo{rate: new(.8)}
+	group.Platform, group.DynamicRateBillingEnabled = service.PlatformComposite, true
+	c, w := newKeyBillingContext(key)
+	newKeyBillingHandler(repo).KeyBillingInfo(c)
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Contains(t, w.Body.String(), "dynamic_pricing")
+
+	key.Team = nil
+	group.DynamicRateBillingEnabled = false
+	c, w = newKeyBillingContext(key)
+	newKeyBillingHandler(repo).KeyBillingInfo(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	var got keyBillingInfoResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	require.Equal(t, group.RateMultiplier, got.ResolvedRateMultiplier)
+	require.Zero(t, repo.lookupCalls)
+}

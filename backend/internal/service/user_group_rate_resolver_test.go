@@ -12,13 +12,15 @@ import (
 type userGroupRateResolverRepoStub struct {
 	UserGroupRateRepository
 
-	rate  *float64
-	err   error
-	calls int
+	rate                  *float64
+	err                   error
+	calls                 int
+	gotUserID, gotGroupID int64
 }
 
 func (s *userGroupRateResolverRepoStub) GetByUserAndGroup(ctx context.Context, userID, groupID int64) (*float64, error) {
 	s.calls++
+	s.gotUserID, s.gotGroupID = userID, groupID
 	if s.err != nil {
 		return nil, s.err
 	}

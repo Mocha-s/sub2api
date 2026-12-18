@@ -457,3 +457,32 @@ func TestDynamicRequestPersonalRateSurvivesCacheExpiry(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamOwnerRateSharedByGateReservationAndUsage(t *testing.T) {
+	target := profitControlTestGroup(7, .151, 0)
+	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: 1, DynamicRateBillingEnabled: true}
+	key := &APIKey{TeamID: i64p(5), Team: &Team{ID: 5, OwnerUserID: 220}, UserID: 42, User: &User{ID: 42}, GroupID: &target.ID, Group: target}
+	ctx := WithCompositeBillingGroup(profitControlTestCtx(target), source)
+	ctx = context.WithValue(ctx, ctxkey.UserID, key.UserID)
+	ctx = context.WithValue(ctx, ctxkey.TeamID, *key.TeamID)
+	ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, key.Team.OwnerUserID)
+	account := &Account{RateMultiplier: testPtrFloat64(.1), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.51}}
+	repo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}
+	svc := &OpenAIGatewayService{userGroupRateResolver: newUserGroupRateResolver(repo, nil, time.Minute, nil, "")}
+	ctx = WithDynamicUserRate(ctx, key, svc.ResolveUserGroupRateMultiplier)
+	require.Equal(t, key.Team.OwnerUserID, repo.gotUserID)
+	require.Equal(t, source.ID, repo.gotGroupID)
+	repo.rate = testPtrFloat64(10)
+	svc.userGroupRateResolver.cache.Flush()
+	ctx, at := svc.WithOpenAIRequestPricingContext(ctx, &target.ID)
+	veto, _ := OpenAIProfitControlVeto(ctx, account)
+	require.True(t, veto)
+	_, _, video := svc.inflightEstimateDeps(InflightEstimateVideo).rates(ctx, key, "model")
+	require.Equal(t, .5, video)
+	async := CopyRequestUserGroupRateState(ctx, WithCompositeBillingGroup(context.Background(), source))
+	require.InDelta(t, .0755, resolveUsageRates(async, svc.ResolveUserGroupRateMultiplier, key, key.UserID, account, 1, at).text, 1e-12)
+	require.Equal(t, 1, repo.calls)
+	next, _ := svc.WithOpenAITurnPricingContext(ctx, &target.ID)
+	require.InDelta(t, 1.51, resolveUsageRates(next, svc.ResolveUserGroupRateMultiplier, key, key.UserID, account, 1, at).text, 1e-12)
+	require.Equal(t, key.UserID, ctx.Value(ctxkey.UserID))
+}

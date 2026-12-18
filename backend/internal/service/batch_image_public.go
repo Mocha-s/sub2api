@@ -78,6 +78,7 @@ type BatchImageReferenceInput struct {
 type BatchImageOwner struct {
 	TeamID      *int64
 	TeamKeyHash string `json:"-"`
+	RateUserID  int64  `json:"-"`
 	UserID      int64
 	APIKeyID    int64
 	GroupID     *int64
@@ -1033,8 +1034,12 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			groupDefaultMultiplier = 0
 		}
 		effectiveGroupMultiplier := groupDefaultMultiplier
-		if owner.TeamID == nil && s.UserGroupRateRepo != nil {
-			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, owner.UserID, group.ID)
+		rateUserID := owner.UserID
+		if owner.TeamID != nil {
+			rateUserID = owner.RateUserID
+		}
+		if rateUserID > 0 && s.UserGroupRateRepo != nil {
+			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, rateUserID, group.ID)
 			if rateErr != nil {
 				return nil, ErrBatchImageSettlementPricingMissing
 			}

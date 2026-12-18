@@ -116,7 +116,7 @@ func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw stri
 	if err != nil {
 		return nil, err
 	}
-	if team == nil || team.ID != *k.TeamID || team.Status != TeamStatusActive {
+	if team == nil || team.ID != *k.TeamID || team.OwnerUserID <= 0 || team.Status != TeamStatusActive {
 		return nil, ErrAPIKeyNotFound
 	}
 	if !team.TeamPaymentEnabled {
