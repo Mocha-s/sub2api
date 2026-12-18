@@ -48,6 +48,27 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 		return groupDefaultMultiplier
 	}
 
+	// 仅固定专属配置，未配置时预留上限与实际账号报价仍可不同。
+	var value any
+	if state, _ := ctx.Value(requestUserGroupRateStateKey{}).(*requestUserGroupRateState); state != nil {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		key := [2]int64{userID, groupID}
+		var found bool
+		if value, found = state.rates[key]; !found {
+			value = r.configuredRate(ctx, userID, groupID)
+			state.rates[key] = value
+		}
+	} else {
+		value = r.configuredRate(ctx, userID, groupID)
+	}
+	if rate, ok := value.(float64); ok {
+		return rate
+	}
+	return groupDefaultMultiplier
+}
+
+func (r *userGroupRateResolver) configuredRate(ctx context.Context, userID, groupID int64) any {
 	key := fmt.Sprintf("%d:%d", userID, groupID)
 	// 缓存专属配置本身。未配置时，普通分组回退到组价，动态报价回退到乘 1。
 	cachedRate := func() (any, bool) {
@@ -60,13 +81,10 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 		return nil, false
 	}
 	if cached, ok := cachedRate(); ok {
-		if cached == nil {
-			return groupDefaultMultiplier
-		}
-		return cached.(float64)
+		return cached
 	}
 	if r.repo == nil {
-		return groupDefaultMultiplier
+		return nil
 	}
 	userGroupRateCacheMissTotal.Add(1)
 
@@ -93,20 +111,17 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 	if err != nil {
 		userGroupRateCacheFallbackTotal.Add(1)
 		logger.LegacyPrintf(r.logComponent, "get user group rate failed, fallback to group default: user=%d group=%d err=%v", userID, groupID, err)
-		return groupDefaultMultiplier
+		return nil
 	}
 
-	if value == nil {
-		return groupDefaultMultiplier
-	}
-	return value.(float64)
+	return value
 }
 
 type userGroupRateLookup func(context.Context, int64, int64, float64) float64
 
 type requestUserGroupRateState struct {
 	mu    sync.Mutex
-	rates map[[2]int64]float64
+	rates map[[2]int64]any
 }
 
 type requestUserGroupRateStateKey struct{}
@@ -131,8 +146,8 @@ func requestRateUserID(ctx context.Context) int64 {
 	return id
 }
 
-// WithDynamicUserRate 在预留或利润门关闭时也固定动态倍率，避免异步结算时重新取价。
-func WithDynamicUserRate(ctx context.Context, key *APIKey, lookup userGroupRateLookup) context.Context {
+// WithRequestUserRate 在预留或利润门关闭时也固定专属倍率，避免异步结算时重新取价。
+func WithRequestUserRate(ctx context.Context, key *APIKey, lookup userGroupRateLookup) context.Context {
 	group, groupID, _ := customerBillingGroup(ctx, key)
 	userID := requestRateUserID(ctx)
 	if key != nil {
@@ -147,11 +162,11 @@ func WithDynamicUserRate(ctx context.Context, key *APIKey, lookup userGroupRateL
 			groupID = &group.ID
 		}
 	}
-	if userID <= 0 || group == nil || groupID == nil || group.Platform != PlatformComposite || !group.DynamicRateBillingEnabled {
+	if userID <= 0 || group == nil || groupID == nil || lookup == nil {
 		return ctx
 	}
 	ctx = withRequestUserGroupRateState(ctx)
-	lookup.dynamicFactor(ctx, userID, *groupID)
+	lookup(ctx, userID, *groupID, 1)
 	return ctx
 }
 
@@ -164,7 +179,7 @@ func withRequestUserGroupRateState(ctx context.Context) context.Context {
 
 // NewTurnUserGroupRateState isolates the turn from the connection's pricing snapshot.
 func NewTurnUserGroupRateState(ctx context.Context) context.Context {
-	return context.WithValue(ctx, requestUserGroupRateStateKey{}, &requestUserGroupRateState{})
+	return context.WithValue(ctx, requestUserGroupRateStateKey{}, &requestUserGroupRateState{rates: make(map[[2]int64]any)})
 }
 
 // CopyRequestUserGroupRateState carries the request-local rate snapshot into async billing work.
@@ -175,25 +190,6 @@ func CopyRequestUserGroupRateState(parent, base context.Context) context.Context
 	return base
 }
 
-func (lookup userGroupRateLookup) dynamicFactor(ctx context.Context, userID, groupID int64) float64 {
-	state, _ := ctx.Value(requestUserGroupRateStateKey{}).(*requestUserGroupRateState)
-	if state == nil {
-		return lookup(ctx, userID, groupID, 1)
-	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	key := [2]int64{userID, groupID}
-	if rate, ok := state.rates[key]; ok {
-		return rate
-	}
-	if state.rates == nil {
-		state.rates = make(map[[2]int64]float64)
-	}
-	rate := lookup(ctx, userID, groupID, 1)
-	state.rates[key] = rate
-	return rate
-}
-
 // 动态聚合组保留原报价，专属倍率在独立媒体价和托管加价确定后再乘。
 // 其他分组继续用专属倍率替换分组默认值。
 func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64, group *Group, groupID *int64, fallback float64) (base, factor float64) {
@@ -201,7 +197,7 @@ func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64
 		return fallback, 1
 	}
 	if group.Platform == PlatformComposite && group.DynamicRateBillingEnabled {
-		return fallback, lookup.dynamicFactor(ctx, userID, *groupID)
+		return fallback, lookup(ctx, userID, *groupID, 1)
 	}
 	return lookup(ctx, userID, *groupID, fallback), 1
 }

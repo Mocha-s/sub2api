@@ -132,7 +132,7 @@ type openAIProfitControlGate struct {
 func (s *OpenAIGatewayService) WithOpenAIRequestPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
-	ctx = WithDynamicUserRate(ctx, nil, s.ResolveUserGroupRateMultiplier)
+	ctx = WithRequestUserRate(ctx, nil, s.ResolveUserGroupRateMultiplier)
 	return s.withOpenAIProfitControlGate(ctx, groupID), pricingAt
 }
 
@@ -155,7 +155,7 @@ func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context,
 // WithOpenAIReservedTurnPricingContext 复用首帧或团队本轮预留时的快照，重装利润门。
 func (s *OpenAIGatewayService) WithOpenAIReservedTurnPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
-	ctx = WithDynamicUserRate(WithOpenAIPricingAt(ctx, pricingAt), nil, s.ResolveUserGroupRateMultiplier)
+	ctx = WithRequestUserRate(WithOpenAIPricingAt(ctx, pricingAt), nil, s.ResolveUserGroupRateMultiplier)
 	if _, suppressed := ctx.Value(openAIProfitControlSuppressCtxKey{}).(struct{}); suppressed {
 		return ctx, pricingAt
 	}
@@ -267,7 +267,7 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 
 func newProfitControlGate(ctx context.Context, group, billingGroup *Group, pricingAt time.Time, lookup userGroupRateLookup) *openAIProfitControlGate {
 	userID := requestRateUserID(ctx)
-	if source, ok := CompositeBillingGroupFromContext(ctx); ok && source.DynamicRateBillingEnabled {
+	if source, ok := CompositeBillingGroupFromContext(ctx); ok {
 		billingGroup = source
 	}
 	base, factor := lookup.billingRates(ctx, userID, billingGroup, &billingGroup.ID, billingGroup.RateMultiplier)

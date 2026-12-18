@@ -80,7 +80,7 @@ func reserveInflightBalanceCtx(
 	req service.InflightEstimateRequest,
 ) (context.Context, func(), error) {
 	if rateResolver, ok := estimator.(inflightUserRateResolver); ok && apiKey != nil {
-		ctx = service.WithDynamicUserRate(ctx, apiKey, rateResolver.ResolveUserGroupRateMultiplier)
+		ctx = service.WithRequestUserRate(ctx, apiKey, rateResolver.ResolveUserGroupRateMultiplier)
 	}
 	if apiKey != nil && apiKey.TeamID != nil {
 		if billing == nil || subscription != nil || !service.TeamGatewayGroupAllowed(apiKey.Group) {
