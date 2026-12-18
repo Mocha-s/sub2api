@@ -94,7 +94,7 @@ func (r *userGroupRateResolver) configuredRate(ctx context.Context, userID, grou
 		}
 		userGroupRateCacheLoadTotal.Add(1)
 		userRate, repoErr := r.repo.GetByUserAndGroup(ctx, userID, groupID)
-		if repoErr != nil && ctx.Err() == nil {
+		if repoErr != nil && ctx.Err() == nil && ctx.Value(requestUserGroupRateStateKey{}) != nil {
 			userRate, repoErr = r.repo.GetByUserAndGroup(ctx, userID, groupID)
 		}
 		if repoErr != nil {
