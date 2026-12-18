@@ -92,7 +92,9 @@ func adminOnlyRow() service.TaskLog {
 }
 
 func TestTaskLogHandlerListIsScopedAndRedacted(t *testing.T) {
-	repo := &taskLogRepoFake{rows: []service.TaskLog{adminOnlyRow()}}
+	row := adminOnlyRow()
+	row.Progress = 30
+	repo := &taskLogRepoFake{rows: []service.TaskLog{row}}
 	h := &TaskLogHandler{repo: repo}
 
 	item := taskLogFirstItem(t, taskLogRequest(h, 7, "/task-logs?user_id=9&page_size=500&status=running", nil))
@@ -102,6 +104,7 @@ func TestTaskLogHandlerListIsScopedAndRedacted(t *testing.T) {
 	require.Equal(t, "running", repo.filter.Status)
 	require.Equal(t, 100, repo.params.PageSize)
 	require.Equal(t, "task_1", item["task_id"])
+	require.Equal(t, float64(30), item["progress"])
 	for _, key := range []string{"result_url", "settlement_state", "actual_cost_usd", "user_id", "user_email", "request_body", "upstream_response_body", "upstream_status_code"} {
 		require.NotContains(t, item, key)
 	}

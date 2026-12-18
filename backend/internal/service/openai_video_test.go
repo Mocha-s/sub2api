@@ -284,6 +284,28 @@ func TestOpenAICompatibleVideoProviderFetchParsesStatusProgressAndResultURL(t *t
 	}
 }
 
+func TestOpenAICompatibleVideoProviderFetchParsesPercentageStringProgress(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"task_id":"video_789","status":"processing","progress":"30%"}`)
+	}))
+	defer server.Close()
+
+	provider := NewOpenAICompatibleVideoProvider(server.Client())
+	account := &Account{Credentials: map[string]any{"base_url": server.URL, "api_key": "sk-video"}}
+	result, err := provider.Fetch(context.Background(), account, &VideoTask{ProviderTaskID: "video_789"})
+	require.NoError(t, err)
+	require.Equal(t, float64(30), result.Metadata["progress"])
+}
+
+func TestVideoProgressIgnoresNonFiniteValues(t *testing.T) {
+	for _, raw := range []string{`{"progress":"NaN%"}`, `{"progress":"Inf%"}`} {
+		result, err := parseOpenAIVideoResponse([]byte(raw), "")
+		require.NoError(t, err)
+		require.NotContains(t, result.metadata, "progress")
+	}
+}
+
 func TestOpenAICompatibleVideoProviderFetchWrapsInvalidStatusResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")

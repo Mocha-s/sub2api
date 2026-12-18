@@ -133,13 +133,47 @@ export async function fetchImageTaskDiagnostics(taskId: string, signal?: AbortSi
 
 // 视频和压缩包可能很大，不套用默认的 30 秒超时。
 export async function fetchVideoContent(admin: boolean, taskId: string, signal?: AbortSignal, onDownloadProgress?: (event: AxiosProgressEvent) => void): Promise<Blob> {
-  const { data } = await apiClient.get(`${base(admin)}/video/${encodeURIComponent(taskId)}/content`, {
-    responseType: 'blob',
-    timeout: 0,
-    signal,
-    onDownloadProgress
-  })
-  return data
+  const request = async () => {
+    const { data, status, headers } = await apiClient.get<Blob>(`${base(admin)}/video/${encodeURIComponent(taskId)}/content`, {
+      responseType: 'blob',
+      timeout: 0,
+      signal,
+      onDownloadProgress
+    })
+    // 浏览器会自动解压，只有未压缩时才能用 Content-Length 校验 Blob 大小。
+    const length = headers?.['content-length']
+    const encoding = headers?.['content-encoding']
+    const sizeMismatch = length != null && (!encoding || encoding === 'identity') && data?.size !== Number(length)
+    if (status === 206 || headers?.['content-range'] || !data?.size || sizeMismatch) {
+      return Promise.reject({ status: 0, code: 'ERR_BAD_RESPONSE' })
+    }
+    return data
+  }
+
+  try {
+    return await request()
+  } catch (error) {
+    const { status, code } = (error ?? {}) as { status?: number; code?: string }
+    const retryable = status && status > 0
+      ? [502, 503, 504].includes(status)
+      : ['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT', 'ERR_BAD_RESPONSE'].includes(code ?? '')
+    if (signal?.aborted || !retryable) throw error
+    signal?.throwIfAborted()
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        signal?.removeEventListener('abort', abort)
+        resolve()
+      }, 500)
+      const abort = () => {
+        clearTimeout(timeout)
+        reject(signal?.reason)
+      }
+      signal?.addEventListener('abort', abort, { once: true })
+    })
+    signal?.throwIfAborted()
+    onDownloadProgress?.({ loaded: 0, bytes: 0, lengthComputable: false, download: true })
+    return request()
+  }
 }
 
 export async function fetchImageContent(admin: boolean, taskId: string, index: number, signal?: AbortSignal, onDownloadProgress?: (event: AxiosProgressEvent) => void): Promise<Blob> {

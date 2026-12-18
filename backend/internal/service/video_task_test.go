@@ -4,10 +4,50 @@ package service
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestNormalizeVideoTaskRequestBodyPartLimits(t *testing.T) {
+	const limit = 50 << 20
+	for _, tc := range []struct {
+		name      string
+		size      int
+		wantError string
+	}{
+		{"reference", limit, ""},
+		{"reference", limit + 1, "50 MiB"},
+		{"prompt", (20 << 20) + 1, "20 MiB"},
+	} {
+		var body bytes.Buffer
+		body.Grow(tc.size + 512)
+		writer := multipart.NewWriter(&body)
+		var part io.Writer
+		var err error
+		if tc.name == "prompt" {
+			part, err = writer.CreateFormField(tc.name)
+		} else {
+			part, err = writer.CreateFormFile(tc.name, "ref.mp4")
+		}
+		require.NoError(t, err)
+		_, err = part.Write(make([]byte, tc.size))
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+
+		payload, _, err := NormalizeVideoTaskRequestBody(body.Bytes(), writer.FormDataContentType())
+		if tc.wantError != "" {
+			require.ErrorContains(t, err, tc.wantError)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, len(`{"videos":["data:video/mp4;base64,"]}`)+base64.StdEncoding.EncodedLen(limit), len(payload))
+	}
+}
 
 func TestNormalizeVideoTaskRequestBodyDerivesAspectRatioFromMultipartSize(t *testing.T) {
 	var body bytes.Buffer
