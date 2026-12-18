@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -434,6 +435,7 @@ func TestVideoTaskHandlerContentForwardsRangeStatusHeadersAndStreamBody(t *testi
 
 func TestVideoContentDoesNotExposeUpstreamHeaders(t *testing.T) {
 	rec, c, _, _ := newVideoTaskTestContext(http.MethodGet, "/task-logs/video/task_local/content", "")
+	c.Request.Header.Set("Range", "bytes=0-4")
 	writeVideoTaskContentStream(c, &service.VideoContentStream{
 		Body: io.NopCloser(strings.NewReader("video")), StatusCode: 206, ContentType: "video/mp4", ContentLength: 5,
 		Headers: map[string]string{
@@ -455,6 +457,101 @@ func TestVideoContentDoesNotExposeUpstreamHeaders(t *testing.T) {
 	require.Equal(t, "bytes 0-4/10", rec.Header().Get("Content-Range"))
 	require.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
 	require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+}
+
+func TestVideoContentRejectsInconsistentRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, returned string
+		status                    int
+	}{
+		{"unsolicited partial", "", "bytes 0-4/10", 206},
+		{"partial labeled full", "", "bytes 0-4/10", 200},
+		{"missing range", "bytes=0-4", "", 206},
+		{"wrong offset", "bytes=0-4", "bytes 5-9/10", 206},
+		{"length mismatch", "bytes=0-", "bytes 0-5/10", 206},
+		{"past end", "bytes=0-", "bytes 0-4/4", 206},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, c, _, _ := newVideoTaskTestContext(http.MethodGet, "/task-logs/video/task_local/content", "")
+			c.Request.Header.Set("Range", tc.requested)
+			writeVideoTaskContentStream(c, &service.VideoContentStream{
+				Body: io.NopCloser(strings.NewReader("video")), StatusCode: tc.status, ContentLength: 5,
+				Headers: map[string]string{"Content-Range": tc.returned},
+			})
+			require.Equal(t, http.StatusBadGateway, rec.Code)
+			require.Empty(t, rec.Header().Get("Content-Range"))
+		})
+	}
+}
+
+func TestVideoContentFailsBeforeFirstByte(t *testing.T) {
+	rec, c, _, _ := newVideoTaskTestContext(http.MethodGet, "/v1/videos/task_123/content", "")
+	writeVideoTaskContentStream(c, &service.VideoContentStream{
+		Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)), ContentLength: 500, ContentType: "video/mp4",
+	})
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.Empty(t, rec.Header().Get("Content-Length"))
+	require.Equal(t, "server_error", gjson.Get(rec.Body.String(), "error.type").String())
+}
+
+func TestVideoContentTransfer(t *testing.T) {
+	const size = 64 << 10
+	for _, tc := range []struct {
+		name                string
+		length              int64
+		readError           bool
+		requested, returned string
+		wantStatus          int
+		wantError           bool
+	}{
+		{"complete", size, false, "", "", 200, false},
+		{"complete chunked", -1, false, "", "", 200, false},
+		{"short body", size + 1, false, "", "", 200, true},
+		{"interrupted chunked", -1, true, "", "", 200, true},
+		{"short range", -1, false, "bytes=0-", "bytes 0-65536/65537", 206, true},
+		{"suffix", -1, false, "bytes=-65536", "bytes 1-65536/65537", 206, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			router.Use(middleware2.Recovery())
+			router.GET("/v1/videos/:task_id/content", func(c *gin.Context) {
+				setVideoTaskAuthContext(c, &service.APIKey{UserID: 42}, nil)
+				var body io.Reader = strings.NewReader(strings.Repeat("x", size))
+				if tc.readError {
+					body = io.MultiReader(body, iotest.ErrReader(io.ErrUnexpectedEOF))
+				}
+				stream := &service.VideoContentStream{
+					Body: io.NopCloser(body), StatusCode: tc.wantStatus, ContentLength: tc.length,
+					Headers: map[string]string{"Content-Range": tc.returned},
+				}
+				h := &VideoTaskHandler{videoTaskService: &fakeVideoTaskService{contentResult: stream}}
+				h.Content(c)
+			})
+			for _, proto := range []int{1, 2} {
+				server := httptest.NewUnstartedServer(router)
+				server.EnableHTTP2 = proto == 2
+				server.StartTLS()
+				defer server.Close()
+				req, err := http.NewRequest(http.MethodGet, server.URL+"/v1/videos/task_123/content", nil)
+				require.NoError(t, err)
+				if tc.requested != "" {
+					req.Header.Set("Range", tc.requested)
+				}
+				resp, err := server.Client().Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				require.Equal(t, proto, resp.ProtoMajor)
+				require.Equal(t, tc.wantStatus, resp.StatusCode)
+				n, err := io.Copy(io.Discard, resp.Body)
+				if tc.wantError {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, int64(size), n)
+				}
+			}
+		})
+	}
 }
 
 func TestVideoContentRejectsUpstreamRedirectsAndNonMediaBodies(t *testing.T) {

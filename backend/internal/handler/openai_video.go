@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -540,6 +541,10 @@ func writeVideoTaskContentStream(c *gin.Context, stream *service.VideoContentStr
 		videoTaskErrorResponse(c, http.StatusBadGateway, "server_error", "Video content is unavailable")
 		return
 	}
+	if !prepareVideoContentRange(c.GetHeader("Range"), status, stream) {
+		videoTaskErrorResponse(c, http.StatusBadGateway, "server_error", "Video content is incomplete. Please retry the download.")
+		return
+	}
 	copyVideoTaskContentHeaders(c, stream)
 	c.Header("Content-Type", mediaType)
 	c.Header("Cache-Control", "private, no-store")
@@ -548,8 +553,21 @@ func writeVideoTaskContentStream(c *gin.Context, stream *service.VideoContentStr
 	if c.Request.Method == http.MethodHead {
 		return
 	}
-	if _, err := io.Copy(c.Writer, stream.Body); err != nil {
-		_ = c.Error(err)
+	n, err := io.Copy(c.Writer, stream.Body)
+	if err == nil && (n == 0 || (stream.ContentLength >= 0 && n != stream.ContentLength)) {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		if !c.Writer.Written() {
+			c.Writer.Header().Del("Content-Length")
+			c.Writer.Header().Del("Content-Range")
+			c.Writer.Header().Del("Content-Encoding")
+			c.Writer.Header().Del("Content-Type")
+			videoTaskErrorResponse(c, http.StatusBadGateway, "server_error", "Video content is incomplete. Please retry the download.")
+			return
+		}
+		_ = c.Error(fmt.Errorf("%w: video transfer failed after %d of %d bytes: %w", http.ErrAbortHandler, n, stream.ContentLength, err))
+		c.Abort()
 	}
 }
 
@@ -962,9 +980,7 @@ func copyVideoTaskContentHeaders(c *gin.Context, stream *service.VideoContentStr
 				c.Header("Accept-Ranges", value)
 			}
 		case "content-range":
-			if videoContentRangePattern.MatchString(value) {
-				c.Header("Content-Range", value)
-			}
+			c.Header("Content-Range", value)
 		case "content-encoding":
 			if value == "gzip" || value == "br" || value == "identity" {
 				c.Header("Content-Encoding", value)
@@ -976,4 +992,46 @@ func copyVideoTaskContentHeaders(c *gin.Context, stream *service.VideoContentStr
 	}
 }
 
-var videoContentRangePattern = regexp.MustCompile(`^bytes (?:[0-9]+-[0-9]+|\*)/(?:[0-9]+|\*)$`)
+var videoContentRangePattern = regexp.MustCompile(`(?i)^bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)$`)
+var videoRequestRangePattern = regexp.MustCompile(`(?i)^bytes=([0-9]*)-([0-9]*)$`)
+
+func prepareVideoContentRange(requested string, status int, stream *service.VideoContentStream) bool {
+	var contentRange string
+	for key, value := range stream.Headers {
+		if strings.EqualFold(strings.TrimSpace(key), "Content-Range") {
+			contentRange = value
+		}
+	}
+	if status == http.StatusOK {
+		return contentRange == ""
+	}
+	req := videoRequestRangePattern.FindStringSubmatch(requested)
+	res := videoContentRangePattern.FindStringSubmatch(contentRange)
+	if req == nil || res == nil {
+		return false
+	}
+	start, startErr := strconv.ParseInt(res[1], 10, 64)
+	end, endErr := strconv.ParseInt(res[2], 10, 64)
+	total, totalErr := strconv.ParseInt(res[3], 10, 64)
+	if startErr != nil || endErr != nil || end < start || (res[3] != "*" && (totalErr != nil || end >= total)) {
+		return false
+	}
+	length := end - start + 1
+	if length <= 0 || (stream.ContentLength >= 0 && stream.ContentLength != length) {
+		return false
+	}
+	stream.ContentLength = length
+	if req[1] == "" {
+		suffix, err := strconv.ParseInt(req[2], 10, 64)
+		return err == nil && totalErr == nil && end == total-1 && length == min(suffix, total)
+	}
+	first, err := strconv.ParseInt(req[1], 10, 64)
+	if err != nil || first != start {
+		return false
+	}
+	if req[2] == "" {
+		return true
+	}
+	last, err := strconv.ParseInt(req[2], 10, 64)
+	return err == nil && end <= last
+}

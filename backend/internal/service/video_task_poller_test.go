@@ -98,6 +98,30 @@ func TestVideoTaskPollerPollOnceUpdatesDueTasks(t *testing.T) {
 	}
 }
 
+func TestVideoTaskPollerPersistsFetchedPercentageProgress(t *testing.T) {
+	now := time.Date(2026, 7, 3, 10, 0, 0, 0, time.UTC)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/videos/upstream_task" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"task_id":"upstream_task","status":"processing","progress":"30%"}`))
+	}))
+	defer upstream.Close()
+
+	repo := &pollerVideoTaskRepositoryFake{claimed: []*VideoTask{{
+		PublicTaskID: "task_progress", ProviderTaskID: "upstream_task", AccountID: 99, Status: VideoTaskStatusInProgress,
+	}}}
+	accountRepo := &pollerAccountRepositoryFake{accounts: map[int64]*Account{
+		99: {ID: 99, Credentials: map[string]any{"base_url": upstream.URL, "api_key": "sk-test"}},
+	}}
+	provider := NewOpenAICompatibleVideoProvider(upstream.Client())
+	poller := NewVideoTaskPoller(repo, accountRepo, provider)
+
+	require.NoError(t, poller.PollOnce(context.Background(), "worker-1", now))
+	require.Equal(t, float64(30), repo.updates["task_progress"].Metadata["progress"])
+}
+
 func TestVideoTaskPollerPollOnceSchedulesNonTerminalTask(t *testing.T) {
 	now := time.Date(2026, 7, 3, 10, 0, 0, 0, time.UTC)
 	repo := &pollerVideoTaskRepositoryFake{

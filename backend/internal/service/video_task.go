@@ -145,18 +145,23 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 			return nil, "", fmt.Errorf("read video multipart body: %w", err)
 		}
 		name := strings.TrimSpace(part.FormName())
-		data, readErr := io.ReadAll(io.LimitReader(part, 20<<20+1))
 		fileName := part.FileName()
 		partType := strings.TrimSpace(part.Header.Get("Content-Type"))
+		lowerType := strings.ToLower(partType)
+		isMedia := fileName != "" || strings.HasPrefix(lowerType, "video/") || strings.HasPrefix(lowerType, "image/")
+		limitMiB := 20
+		if isMedia {
+			limitMiB = 50
+		}
+		data, readErr := io.ReadAll(io.LimitReader(part, int64(limitMiB)<<20+1))
 		_ = part.Close()
 		if readErr != nil {
 			return nil, "", fmt.Errorf("read video multipart field %s: %w", name, readErr)
 		}
-		if len(data) > 20<<20 {
-			return nil, "", fmt.Errorf("video multipart field %s exceeds 20 MiB", name)
+		if len(data) > limitMiB<<20 {
+			return nil, "", fmt.Errorf("video multipart field %s exceeds %d MiB", name, limitMiB)
 		}
-		lowerType := strings.ToLower(partType)
-		if fileName != "" || strings.HasPrefix(lowerType, "video/") || strings.HasPrefix(lowerType, "image/") {
+		if isMedia {
 			if partType == "" || partType == "application/octet-stream" {
 				partType = mime.TypeByExtension(filepath.Ext(fileName))
 				if partType == "" {

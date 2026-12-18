@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -580,6 +582,10 @@ func openAIVideoNumber(value any) (float64, bool) {
 		return float64(v), true
 	case int64:
 		return float64(v), true
+	case string:
+		progress := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "%"))
+		f, err := strconv.ParseFloat(progress, 64)
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 	default:
 		return 0, false
 	}

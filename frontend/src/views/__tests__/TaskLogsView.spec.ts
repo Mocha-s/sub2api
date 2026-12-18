@@ -373,6 +373,118 @@ describe('task log results', () => {
     expect(showSuccess).toHaveBeenCalledWith('taskLogs.downloadStarted')
   })
 
+  it('restarts an interrupted video download and saves only the complete retry', async () => {
+    const retry = deferred<{ data: Blob }>()
+    const video = new Blob(['complete video'], { type: 'video/mp4' })
+    get.mockResolvedValueOnce(page([task()])).mockImplementationOnce(async (_, config) => {
+      config.onDownloadProgress({ loaded: 5 * 1024 * 1024 })
+      throw { code: 'ERR_NETWORK' }
+    }).mockReturnValueOnce(retry.promise)
+    render()
+    await flushPromises()
+    await button('taskLogs.download').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(wrapper!.text()).toContain('taskLogs.downloading 5.0 MB')
+    expect(saveAs).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(get).toHaveBeenLastCalledWith('/task-logs/video/task_1/content', expect.objectContaining({
+      responseType: 'blob', timeout: 0, signal: get.mock.calls[1][1].signal, onDownloadProgress: expect.any(Function)
+    }))
+    expect(wrapper!.text()).toContain('taskLogs.downloading 0.0 MB')
+    get.mock.calls[2][1].onDownloadProgress({ loaded: 2 * 1024 * 1024 })
+    await flushPromises()
+    expect(wrapper!.text()).toContain('taskLogs.downloading 2.0 MB')
+    retry.resolve({ data: video })
+    await flushPromises()
+    expect(saveAs).toHaveBeenCalledTimes(1)
+    expect(saveAs.mock.calls[0][0]).toBe(video)
+    expect(showError).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { status: 206, data: new Blob(['part']) },
+    { status: 200, data: new Blob() },
+    { status: 200, data: new Blob(['part']), headers: { 'content-length': '10' } }
+  ])('never saves an incomplete video after two attempts (case %#)', async response => {
+    get.mockResolvedValueOnce(page([task()])).mockResolvedValue(response)
+    render()
+    await flushPromises()
+    await button('taskLogs.download').trigger('click')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(saveAs).not.toHaveBeenCalled()
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(showError).toHaveBeenCalledWith('taskLogs.resultFailed')
+    expect(showSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each([502, 503, 504])('retries a temporary HTTP %i response', async status => {
+    const video = new Blob(['complete video'], { type: 'video/mp4' })
+    get.mockResolvedValueOnce(page([task()])).mockRejectedValueOnce({ status }).mockResolvedValueOnce({ data: video })
+    render()
+    await flushPromises()
+    await button('taskLogs.download').trigger('click')
+    expect(saveAs).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(saveAs).toHaveBeenCalledWith(video, 'task_1.mp4')
+  })
+
+  it.each([400, 401, 403, 404])('does not retry permanent HTTP %i responses', async status => {
+    get.mockResolvedValueOnce(page([task()])).mockRejectedValueOnce({ status })
+    render()
+    await flushPromises()
+    await button('taskLogs.download').trigger('click')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(saveAs).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('taskLogs.resultFailed')
+  })
+
+  it('does not retry a permanent response even when its code resembles a transport error', async () => {
+    get.mockResolvedValueOnce(page([task()])).mockRejectedValueOnce({ status: 400, code: 'ERR_BAD_RESPONSE' })
+    render()
+    await flushPromises()
+    await button('taskLogs.download').trigger('click')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(saveAs).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('taskLogs.resultFailed')
+  })
+
+  it('retries video previews and cancels a pending retry when the preview closes', async () => {
+    const video = new Blob(['complete video'], { type: 'video/mp4' })
+    get.mockResolvedValueOnce(page([task()])).mockRejectedValueOnce({ code: 'ERR_NETWORK' })
+      .mockResolvedValueOnce({ data: video })
+    render()
+    await flushPromises()
+    await button('taskLogs.preview').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(2)
+    await button('common.close').trigger('click')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('shows a video preview after the retry downloads it completely', async () => {
+    const video = new Blob(['complete video'], { type: 'video/mp4' })
+    get.mockResolvedValueOnce(page([task()])).mockRejectedValueOnce({ status: 0, code: 'ECONNABORTED' })
+      .mockResolvedValueOnce({ data: video })
+    render()
+    await flushPromises()
+    await button('taskLogs.preview').trigger('click')
+    await flushPromises()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(URL.createObjectURL).toHaveBeenCalledWith(video)
+    expect(wrapper!.get('video').attributes('src')).toBe('blob:preview')
+  })
+
   it('shows preview failures inside the media dialog', async () => {
     get.mockResolvedValueOnce(page([task()])).mockRejectedValueOnce(new Error('Upstream content expired'))
     render()

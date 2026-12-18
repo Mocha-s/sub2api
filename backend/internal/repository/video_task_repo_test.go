@@ -51,7 +51,7 @@ func TestVideoTaskRepositoryProjectsProviderResults(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, applied)
 			}
-			for _, progress := range []float64{25, 63} {
+			for _, progress := range []float64{25, 30, 63} {
 				apply(service.VideoTaskStatusInProgress, map[string]any{"progress": progress})
 				row, err := client.VideoTask.Get(ctx, id)
 				require.NoError(t, err)
