@@ -878,6 +878,15 @@ func (s *VideoTaskService) Estimate(ctx context.Context, params VideoTaskEstimat
 
 func (s *VideoTaskService) quoteVideoTask(ctx context.Context, body []byte, input VideoTaskPricingResolveInput) (VideoTaskPricingSelection, *VideoTaskQuote, []byte, error) {
 	var selection VideoTaskPricingSelection
+	if rates, ok := s.pricingResolver.(interface {
+		ResolveUserGroupRateMultiplier(context.Context, int64, int64, float64) float64
+	}); ok && ExclusiveMediaFromContext(ctx) == nil {
+		var err error
+		ctx, err = WithRequestUserRate(ctx, input.APIKey, rates.ResolveUserGroupRateMultiplier)
+		if err != nil {
+			return selection, nil, body, err
+		}
+	}
 	if s.pricingResolver != nil {
 		selection = s.pricingResolver.ResolveVideoTaskPricing(ctx, input)
 	}

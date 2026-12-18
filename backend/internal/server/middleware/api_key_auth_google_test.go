@@ -927,6 +927,12 @@ func TestApiKeyAuthWithSubscriptionGoogle_SubscriptionLimitExceededReturns429(t 
 	require.Contains(t, resp.Error.Message, "daily usage limit exceeded")
 }
 
+type googleTeamSettings struct{ service.SettingRepository }
+
+func (googleTeamSettings) GetValue(context.Context, string) (string, error) {
+	return "true", nil
+}
+
 type googleTeamAuthRepo struct {
 	fakeAPIKeyRepo
 	service.TeamRepository
@@ -954,7 +960,7 @@ func TestGoogleAPIKeyAuthCarriesTeamAndUserForProfitControl(t *testing.T) {
 		TeamMember: &service.TeamMember{TeamID: team.ID, UserID: user.ID, Status: service.TeamMemberStatusActive}}}
 	cfg := &config.Config{}
 	keys := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
-	keys.SetTeamAuthDependencies(repo, service.NewSettingService(fakeSettingRepo{values: map[string]string{service.SettingKeyTeamsEnabled: "true"}}, cfg))
+	keys.SetTeamAuthDependencies(repo, service.NewSettingService(googleTeamSettings{}, cfg))
 	r := gin.New()
 	r.Use(APIKeyAuthGoogle(keys, cfg))
 	r.GET("/v1beta/models", func(c *gin.Context) {

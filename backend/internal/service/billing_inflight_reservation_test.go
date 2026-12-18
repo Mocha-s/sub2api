@@ -645,7 +645,8 @@ func TestTeamDirectRateOverridesManagedFallback(t *testing.T) {
 			userGroupRate:      newUserGroupRateResolver(repo, nil, time.Minute, nil, "").Resolve,
 			managedAccountRate: func(context.Context, *APIKey, string) float64 { return .4 },
 		}
-		ctx := WithRequestUserRate(context.Background(), key, deps.userGroupRate)
+		ctx, err := WithRequestUserRate(context.Background(), key, deps.userGroupRate)
+		require.NoError(t, err)
 		_, _, video := deps.rates(ctx, key, "video")
 		require.Equal(t, tc.want, video)
 		require.Equal(t, tc.want, resolveUsageRates(ctx, deps.userGroupRate, key, key.UserID, account, 1, time.Now()).video)

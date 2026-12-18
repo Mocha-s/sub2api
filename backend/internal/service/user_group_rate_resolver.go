@@ -94,6 +94,9 @@ func (r *userGroupRateResolver) configuredRate(ctx context.Context, userID, grou
 		}
 		userGroupRateCacheLoadTotal.Add(1)
 		userRate, repoErr := r.repo.GetByUserAndGroup(ctx, userID, groupID)
+		if repoErr != nil && ctx.Err() == nil {
+			userRate, repoErr = r.repo.GetByUserAndGroup(ctx, userID, groupID)
+		}
 		if repoErr != nil {
 			return nil, repoErr
 		}
@@ -110,8 +113,8 @@ func (r *userGroupRateResolver) configuredRate(ctx context.Context, userID, grou
 	}
 	if err != nil {
 		userGroupRateCacheFallbackTotal.Add(1)
-		logger.LegacyPrintf(r.logComponent, "get user group rate failed, fallback to group default: user=%d group=%d err=%v", userID, groupID, err)
-		return nil
+		logger.LegacyPrintf(r.logComponent, "get user group rate failed: user=%d group=%d err=%v", userID, groupID, err)
+		return err
 	}
 
 	return value
@@ -147,7 +150,7 @@ func requestRateUserID(ctx context.Context) int64 {
 }
 
 // WithRequestUserRate 在预留或利润门关闭时也固定专属倍率，避免异步结算时重新取价。
-func WithRequestUserRate(ctx context.Context, key *APIKey, lookup userGroupRateLookup) context.Context {
+func WithRequestUserRate(ctx context.Context, key *APIKey, lookup userGroupRateLookup) (context.Context, error) {
 	group, groupID, _ := customerBillingGroup(ctx, key)
 	userID := requestRateUserID(ctx)
 	if key != nil {
@@ -163,11 +166,17 @@ func WithRequestUserRate(ctx context.Context, key *APIKey, lookup userGroupRateL
 		}
 	}
 	if userID <= 0 || group == nil || groupID == nil || lookup == nil {
-		return ctx
+		return ctx, nil
 	}
 	ctx = withRequestUserGroupRateState(ctx)
 	lookup(ctx, userID, *groupID, 1)
-	return ctx
+	state, _ := ctx.Value(requestUserGroupRateStateKey{}).(*requestUserGroupRateState)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if err, ok := state.rates[[2]int64{userID, *groupID}].(error); ok {
+		return ctx, ErrBillingServiceUnavailable.WithCause(err)
+	}
+	return ctx, nil
 }
 
 func withRequestUserGroupRateState(ctx context.Context) context.Context {

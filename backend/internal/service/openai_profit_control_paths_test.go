@@ -469,7 +469,8 @@ func TestTeamOwnerRateSharedByGateReservationAndUsage(t *testing.T) {
 	account := &Account{RateMultiplier: testPtrFloat64(.1), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.51}}
 	repo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}
 	svc := &OpenAIGatewayService{userGroupRateResolver: newUserGroupRateResolver(repo, nil, time.Minute, nil, "")}
-	ctx = WithRequestUserRate(ctx, key, svc.ResolveUserGroupRateMultiplier)
+	ctx, err := WithRequestUserRate(ctx, key, svc.ResolveUserGroupRateMultiplier)
+	require.NoError(t, err)
 	require.Equal(t, key.Team.OwnerUserID, repo.gotUserID)
 	require.Equal(t, source.ID, repo.gotGroupID)
 	repo.rate = testPtrFloat64(10)

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -44,6 +45,23 @@ func TestUserGroupRateResolverResolve_FallbackForNilResolverAndInvalidIDs(t *tes
 	resolver := newUserGroupRateResolver(nil, nil, time.Second, nil, "service.test")
 	require.Equal(t, 1.4, resolver.Resolve(context.Background(), 0, 202, 1.4))
 	require.Equal(t, 1.4, resolver.Resolve(context.Background(), 101, 0, 1.4))
+}
+
+func TestWithRequestUserRateFailsClosedAndRetriesNextRequest(t *testing.T) {
+	repo := &userGroupRateResolverRepoStub{err: errors.New("temporary database error")}
+	resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "service.test")
+	group := &Group{ID: 41, Platform: PlatformComposite, DynamicRateBillingEnabled: true}
+	key := &APIKey{UserID: 11, TeamID: i64p(5), Team: &Team{ID: 5, OwnerUserID: 33}, Group: group, GroupID: &group.ID}
+	ctx := WithCompositeBillingGroup(context.Background(), group)
+	_, err := WithRequestUserRate(ctx, key, resolver.Resolve)
+	require.ErrorIs(t, err, ErrBillingServiceUnavailable)
+	require.Equal(t, 2, repo.calls)
+	repo.err = nil
+	repo.rate = testPtrFloat64(10)
+	next, err := WithRequestUserRate(WithCompositeBillingGroup(context.Background(), group), key, resolver.Resolve)
+	require.NoError(t, err)
+	require.Equal(t, 10., resolver.Resolve(next, key.Team.OwnerUserID, group.ID, 1))
+	require.Equal(t, 3, repo.calls)
 }
 
 func TestUserGroupRateResolverMissingRateUsesEachCallersDefault(t *testing.T) {
