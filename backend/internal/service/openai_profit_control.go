@@ -11,11 +11,8 @@ package service
 //
 //   - D（用户售价倍率）固定在请求开始的 pricingAt：同一请求的全部 failover 与
 //     最终扣费共用同一 D（RecordUsage 的高峰因子同样取 pricingAt），一个请求
-//     不会中途变价。D 与计费完全同源：按请求真实计费分组（ctxkey.Group，即
-//     apiKey 自身分组；composite 请求为父分组）做 ResolveUserGroupRateMultiplier
-//     （用户-分组覆盖 ?? 分组默认）× Group.PeakMultiplierAt(pricingAt)，绝不在
-//     用户有覆盖时退回分组默认；开关与 margin/buffer 则始终取被调度
-//     openai/grok 分组。
+//     不会中途变价。动态聚合组按候选账号的托管报价乘专属倍率，其余分组沿用
+//     用户覆盖或分组默认倍率。开关与 margin/buffer 始终取被调度分组。
 //   - U（上游成本倍率）取 accounts.rate_multiplier。倍率可以由运营者手工维护，
 //     也可以由上游倍率探测同步写回；利润门不再耦合探测协议、新鲜度或账号类型。
 //     0 是合法的免费上游倍率；nil、负数、NaN、Inf 属于非法数据并保守拒绝。
@@ -113,8 +110,7 @@ func profitControlOverThreshold(upstream, threshold float64) bool {
 	return upstream-threshold > profitControlRateEpsilon*math.Max(1, math.Abs(threshold))
 }
 
-// openAIProfitControlGate 是一个请求的利润准入门。除 pricingAt 外全部为预计算
-// 标量：候选过滤热路径上每账号只做一次快照解码与一次浮点比较。
+// openAIProfitControlGate 保存请求定价时刻与候选账号的准入条件。
 type openAIProfitControlGate struct {
 	// groupID 是门配置来源的被调度分组；请求内按分组复用（failover 阈值稳定），
 	// composite 等跨分组调度切换分组时重新解析。
@@ -123,6 +119,8 @@ type openAIProfitControlGate struct {
 	platform string
 	// threshold = D(pricingAt) × (1 − margin − buffer)，账号倍率必须 <= 它。
 	threshold float64
+	// 动态聚合组的托管售价随候选账号而变，提前算好除账号报价外的因子。
+	managedFactor *float64
 	// pricingAt 是本请求的统一定价时刻（D 侧）。
 	pricingAt time.Time
 }
@@ -134,6 +132,7 @@ type openAIProfitControlGate struct {
 func (s *OpenAIGatewayService) WithOpenAIRequestPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
+	ctx = WithDynamicUserRate(ctx, nil, s.ResolveUserGroupRateMultiplier)
 	return s.withOpenAIProfitControlGate(ctx, groupID), pricingAt
 }
 
@@ -150,8 +149,13 @@ func WithOpenAIProfitControlSuppressed(ctx context.Context) context.Context {
 // 不同的分组（composite 成员分组），turn 级重装以连接上已装门的调度分组为准；
 // 连接从未装门时才回退入口分组。抑制标记下只刷新 pricingAt。
 func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
+	return s.WithOpenAIReservedTurnPricingContext(NewTurnUserGroupRateState(ctx), groupID)
+}
+
+// WithOpenAIReservedTurnPricingContext 复用首帧或团队本轮预留时的快照，重装利润门。
+func (s *OpenAIGatewayService) WithOpenAIReservedTurnPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
-	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
+	ctx = WithDynamicUserRate(WithOpenAIPricingAt(ctx, pricingAt), nil, s.ResolveUserGroupRateMultiplier)
 	if _, suppressed := ctx.Value(openAIProfitControlSuppressCtxKey{}).(struct{}); suppressed {
 		return ctx, pricingAt
 	}
@@ -254,29 +258,32 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 	if !ok {
 		pricingAt = timezone.Now()
 	}
-	// D 与计费完全同源（RecordUsage 组合）：计费永远按 apiKey 自身分组
-	//（composite 请求即父分组）的"用户覆盖 ?? 分组默认 × 高峰因子"计算，
-	// 因此优先取认证中间件放入 ctx 的分组；ctx 中无有效分组（内部调用）时
-	// 退回调度分组组合，直连 openai 分组场景两者等价。
 	billingGroup := group
 	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) {
 		billingGroup = ctxGroup
 	}
-	downstream := billingGroup.RateMultiplier
-	teamID, _ := ctx.Value(ctxkey.TeamID).(int64)
-	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 && teamID == 0 {
-		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
-	}
-	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
+	return newProfitControlGate(ctx, group, billingGroup, pricingAt, s.ResolveUserGroupRateMultiplier)
+}
 
-	deduction := group.ProfitMinMargin + group.ProfitSafetyBuffer
-	threshold := clampProfitControlThreshold(downstream * (1 - deduction))
-	return &openAIProfitControlGate{
-		groupID:   *groupID,
+func newProfitControlGate(ctx context.Context, group, billingGroup *Group, pricingAt time.Time, lookup userGroupRateLookup) *openAIProfitControlGate {
+	userID, _ := ctx.Value(ctxkey.UserID).(int64)
+	if teamID, _ := ctx.Value(ctxkey.TeamID).(int64); teamID != 0 {
+		userID = 0
+	} else if source, ok := CompositeBillingGroupFromContext(ctx); ok && source.DynamicRateBillingEnabled {
+		billingGroup = source
+	}
+	base, factor := lookup.billingRates(ctx, nil, userID, billingGroup, &billingGroup.ID, billingGroup.RateMultiplier)
+	factor *= billingGroup.PeakMultiplierAt(pricingAt) * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer)
+	gate := &openAIProfitControlGate{
+		groupID:   group.ID,
 		platform:  group.Platform,
-		threshold: threshold,
+		threshold: clampProfitControlThreshold(base * factor),
 		pricingAt: pricingAt,
 	}
+	if userID > 0 && billingGroup.Platform == PlatformComposite && billingGroup.DynamicRateBillingEnabled {
+		gate.managedFactor = &factor
+	}
+	return gate
 }
 
 // attachSelectionProfitGate 把调度上下文里生效的利润门记录到选号结果上。门在
@@ -322,8 +329,12 @@ func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool,
 		return true, openAIProfitFilterReasonInvalidAccountRate
 	}
 	upstream := *account.RateMultiplier
-	if profitControlOverThreshold(upstream, gate.threshold) {
-		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, openAIProfitFilterReasonThreshold)
+	threshold := gate.threshold
+	if gate.managedFactor != nil && account.UsesManagedBillingRate() {
+		threshold = clampProfitControlThreshold(upstream * account.ManagedPricingMarkupFactor() * *gate.managedFactor)
+	}
+	if profitControlOverThreshold(upstream, threshold) {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, threshold, openAIProfitFilterReasonThreshold)
 		return true, openAIProfitFilterReasonThreshold
 	}
 	return false, ""

@@ -112,6 +112,18 @@ func TestModelPlazaHandler_NilSettingServiceFailsClosed404(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, w.Code)
 }
 
+func TestPlazaDynamicUserRate(t *testing.T) {
+	g := service.PlazaGroup{ID: 41, RateMultiplier: .8, Models: []service.PlazaModel{
+		{Name: "dynamic", RateMultiplier: testPtr(.15)},
+	}}
+	dto := toModelPlazaGroupDTO(&g, map[int64]float64{41: .8})
+	require.InDelta(t, .12, *dto.Models[0].RateMultiplier, 1e-12)
+	require.Equal(t, .15, *toModelPlazaGroupDTO(&g, nil).Models[0].RateMultiplier)
+	g.Models[0].RateMultiplier = testPtr(.123456789)
+	dto = toModelPlazaGroupDTO(&g, map[int64]float64{41: .8})
+	require.Equal(t, *g.Models[0].RateMultiplier*.8, *dto.Models[0].RateMultiplier)
+}
+
 func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	g := service.PlazaGroup{
 		ID: 2, Name: "vip", Description: "d", Platform: "anthropic",
@@ -299,13 +311,66 @@ func (plazaVarySettingRepo) GetMultiple(context.Context, []string) (map[string]s
 	return map[string]string{service.SettingKeyModelPlazaEnabled: "true"}, nil
 }
 
-type plazaVaryChannelRepo struct{ service.ChannelRepository }
+type plazaVaryChannelRepo struct {
+	service.ChannelRepository
+	channels []service.Channel
+}
 
-func (plazaVaryChannelRepo) ListAll(context.Context) ([]service.Channel, error) { return nil, nil }
+func (r plazaVaryChannelRepo) ListAll(context.Context) ([]service.Channel, error) {
+	return r.channels, nil
+}
 
-type plazaVaryGroupRepo struct{ service.GroupRepository }
+type plazaVaryGroupRepo struct {
+	service.GroupRepository
+	groups []service.Group
+}
 
-func (plazaVaryGroupRepo) ListActive(context.Context) ([]service.Group, error) { return nil, nil }
+func (r plazaVaryGroupRepo) ListActive(context.Context) ([]service.Group, error) {
+	return r.groups, nil
+}
+
+type plazaRatesRepo struct {
+	service.UserGroupRateRepository
+}
+
+func (plazaRatesRepo) GetByUserID(context.Context, int64) (map[int64]float64, error) {
+	return map[int64]float64{41: .8}, nil
+}
+
+func TestModelPlazaHandler_DynamicPersonalAndTeamKey(t *testing.T) {
+	group := service.Group{ID: 41, Platform: service.PlatformComposite, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, DynamicRateBillingEnabled: true, RateMultiplier: .4}
+	channel := service.Channel{ID: 1, Status: service.StatusActive, GroupIDs: []int64{41}, ModelPricing: []service.ChannelModelPricing{{
+		Platform: service.PlatformOpenAI, Models: []string{"gpt-5.5"}, BillingMode: service.BillingModeToken, InputPrice: testPtr(3e-6),
+	}}}
+	plaza := service.NewModelPlazaService(plazaVaryChannelRepo{channels: []service.Channel{channel}}, plazaVaryGroupRepo{groups: []service.Group{group}}, nil, nil, nil, nil)
+	cfg := &config.Config{}
+	keys := service.NewAPIKeyService(nil, &canvasHandlerUserRepo{user: &service.User{ID: 1}}, nil, &canvasHandlerSubRepo{}, plazaRatesRepo{}, nil, cfg)
+	h := NewModelPlazaHandler(plaza, keys, service.NewSettingService(plazaVarySettingRepo{}, cfg))
+	key := &service.APIKey{GroupID: &group.ID}
+	request := func() modelPlazaGroup {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/model-plaza", nil)
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Set(string(middleware.ContextKeyAPIKey), key)
+		h.Get(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp struct{ Data modelPlazaResponse }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.Len(t, resp.Data.Groups, 1)
+		require.Len(t, resp.Data.Groups[0].Models, 1)
+		return resp.Data.Groups[0]
+	}
+	personal := request()
+	require.Equal(t, .8, *personal.UserRateMultiplier)
+	require.InDelta(t, .32, *personal.Models[0].RateMultiplier, 1e-12)
+	key.TeamID = new(int64(9))
+	team := request()
+	require.Nil(t, team.UserRateMultiplier)
+	require.Equal(t, .4, *team.Models[0].RateMultiplier)
+}
 
 func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 	gin.SetMode(gin.TestMode)

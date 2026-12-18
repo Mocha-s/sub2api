@@ -300,6 +300,29 @@ func TestProfitControl_CompositeUsesBillingGroupRate(t *testing.T) {
 	require.InDelta(t, 0.5, gate.threshold, 1e-12, "D 必须来自计费分组（composite 父分组）倍率 1.0")
 }
 
+func TestProfitControl_CompositeDynamicPersonalRate(t *testing.T) {
+	target := profitControlTestGroup(7, .2, 0)
+	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: .1, DynamicRateBillingEnabled: true}
+	ctx := WithCompositeBillingGroup(profitControlTestCtx(target), source)
+	ctx = context.WithValue(ctx, ctxkey.UserID, int64(42))
+	rates := newUserGroupRateResolver(profitControlUserRateRepo{rate: testPtrFloat64(.8)}, nil, time.Minute, nil, "")
+	openAI := &OpenAIGatewayService{userGroupRateResolver: rates}
+	gateway := &GatewayService{userGroupRateResolver: rates}
+	openAICtx, _ := openAI.WithOpenAIRequestPricingContext(ctx, &target.ID)
+	gatewayCtx, _ := WithGatewayTokenRequestPricing(ctx)
+	gatewayCtx = gateway.withGatewayProfitControlGate(gatewayCtx, &target.ID)
+	for _, request := range []context.Context{openAICtx, gatewayCtx} {
+		account := &Account{RateMultiplier: testPtrFloat64(.1), Credentials: map[string]any{
+			"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.5,
+		}}
+		veto, _ := OpenAIProfitControlVeto(request, account)
+		require.True(t, veto, "0.1 × 1.5 × 0.8 × 0.8 = 0.096, below account cost")
+		account.Credentials["pricing_markup_factor"] = 2.
+		veto, _ = OpenAIProfitControlVeto(request, account)
+		require.False(t, veto)
+	}
+}
+
 // legacy 引擎与 DB recheck 共用的资格判定直接覆盖利润门。
 func TestProfitControl_EligibilityFunctionVetoes(t *testing.T) {
 	now := time.Now()
@@ -374,4 +397,63 @@ func TestProfitControl_LegacyEngineDefersStickyBindingUnderGate(t *testing.T) {
 			selection.ReleaseFunc()
 		}
 	})
+}
+
+func TestGatewayProfitControl_GeminiDynamicPersonalRate(t *testing.T) {
+	group := profitControlTestGroup(7, .2, 0)
+	group.Platform = PlatformGemini
+	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: 1, DynamicRateBillingEnabled: true}
+	ctx := WithCompositeBillingGroup(profitControlTestCtx(group), source)
+	ctx = context.WithValue(ctx, ctxkey.UserID, int64(42))
+	ctx, _ = WithGatewayTokenRequestPricing(ctx)
+	gw := &GatewayService{userGroupRateResolver: newUserGroupRateResolver(profitControlUserRateRepo{rate: testPtrFloat64(.5)}, nil, time.Minute, nil, "")}
+	account := &Account{RateMultiplier: testPtrFloat64(.6), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.5}}
+	veto, _ := OpenAIProfitControlVeto(gw.withGatewayProfitControlGate(ctx, &group.ID), account)
+	require.True(t, veto)
+}
+
+func TestDynamicRequestPersonalRateSurvivesCacheExpiry(t *testing.T) {
+	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: 1.2, DynamicRateBillingEnabled: true}
+	target := profitControlTestGroup(7, .2, 0)
+	target.ModelPricing = []ChannelModelPricing{{Models: []string{"custom"}, BillingMode: BillingModePerRequest, PerRequestPrice: testPtrFloat64(1)}}
+	key := &APIKey{ID: 22, UserID: 42, User: &User{ID: 42}, Group: target, GroupID: &target.ID}
+	account := &Account{ID: 33, RateMultiplier: testPtrFloat64(.6), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.5}}
+	base := WithCompositeBillingGroup(profitControlTestCtx(target), source)
+	base = context.WithValue(base, ctxkey.UserID, key.UserID)
+	for _, tc := range []struct {
+		name            string
+		initial         *float64
+		reserve, charge float64
+	}{
+		{"missing", nil, 1.2, .9}, {"equal to group", testPtrFloat64(1.2), 1.44, 1.08},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &userGroupRateResolverRepoStub{rate: tc.initial}
+			logs := &openAIRecordUsageLogRepoStub{inserted: true}
+			billing := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+			svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, billing, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, repo)
+			svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+			ctx := withRequestUserGroupRateState(base)
+			reserved, priced := svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{Model: "custom"})
+			require.True(t, priced)
+			require.InDelta(t, tc.reserve, reserved, 1e-12)
+			repo.rate = testPtrFloat64(.5)
+			svc.userGroupRateResolver.cache.Flush()
+			ctx, at := svc.WithOpenAIRequestPricingContext(ctx, &target.ID)
+			veto, _ := OpenAIProfitControlVeto(ctx, account)
+			require.False(t, veto)
+			next, _ := svc.WithOpenAITurnPricingContext(ctx, &target.ID)
+			veto, _ = OpenAIProfitControlVeto(next, account)
+			require.True(t, veto)
+			async := CopyRequestUserGroupRateState(ctx, WithCompositeBillingGroup(context.Background(), source))
+			err := svc.RecordUsage(async, &OpenAIRecordUsageInput{Result: &OpenAIForwardResult{RequestID: "long", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 1000}}, APIKey: key, User: key.User, Account: account, PricingAt: at})
+			require.NoError(t, err)
+			require.InDelta(t, tc.charge, logs.lastLog.RateMultiplier, 1e-12)
+			require.InDelta(t, tc.charge*logs.lastLog.TotalCost, billing.lastCmd.BalanceCost, 1e-12)
+			newRequest, _ := svc.WithOpenAIRequestPricingContext(base, &target.ID)
+			for _, updated := range []context.Context{next, newRequest} {
+				require.InDelta(t, .45, resolveUsageRates(updated, svc.ResolveUserGroupRateMultiplier, key, key.UserID, account, 1, at).text, 1e-12)
+			}
+		})
+	}
 }

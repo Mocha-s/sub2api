@@ -52,11 +52,26 @@ func TestInflightRatesReserveForHighestManagedTargetAccount(t *testing.T) {
 	group := &Group{ID: groupID, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: 0.1, DynamicRateBillingEnabled: true}
 	apiKey := &APIKey{GroupID: &targetID, Group: &Group{ID: targetID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}}
 	ctx := WithCompositeBillingGroup(context.Background(), group)
-	deps := inflightEstimateDeps{managedAccountRate: func(context.Context, *APIKey) float64 { return 1.45 }}
+	deps := inflightEstimateDeps{managedAccountRate: func(context.Context, *APIKey, string) float64 { return 1.45 }}
 
-	text, image := deps.rates(ctx, apiKey)
+	text, image, video := deps.rates(ctx, apiKey, "model")
 	require.InDelta(t, 1.45, text, 1e-12)
 	require.InDelta(t, 1.45, image, 1e-12)
+	require.InDelta(t, 1.45, video, 1e-12)
+
+	apiKey.User = &User{ID: 12}
+	personal := 2.
+	deps.userGroupRate = newUserGroupRateResolver(&userGroupRateResolverRepoStub{rate: &personal}, nil, time.Minute, nil, "").Resolve
+	group.ImageRateIndependent, group.ImageRateMultiplier = true, .25
+	text, image, video = deps.rates(ctx, apiKey, "model")
+	require.InDelta(t, 2.9, text, 1e-12)
+	require.Equal(t, .5, image)
+	require.Equal(t, 2.9, video)
+	apiKey.TeamID = i64p(7)
+	text, image, video = deps.rates(ctx, apiKey, "model")
+	require.Equal(t, 1.45, text)
+	require.Equal(t, .25, image)
+	require.Equal(t, 1.45, video)
 }
 
 func TestReserveInflightBalance_NoReservationCacheFailsOpen(t *testing.T) {
@@ -510,4 +525,109 @@ func TestInflightEstimate_AccountMappingNoNegativeCaching(t *testing.T) {
 	est, priced := svc.EstimateInflightReservation(ctx, apiKey, req)
 	require.True(t, priced, "new mapping (incl. wildcard) visible on next request")
 	require.Greater(t, est, 0.0)
+}
+
+func TestInflightEstimate_DynamicDirectChannelUsesScheduledPool(t *testing.T) {
+	group := &Group{ID: 41, Platform: PlatformComposite, RateMultiplier: .2, DynamicRateBillingEnabled: true,
+		ModelPricing: []ChannelModelPricing{{Models: []string{"alias"}, BillingMode: BillingModePerRequest, PerRequestPrice: testPtrFloat64(1)}}}
+	key := &APIKey{User: &User{ID: 12}, Group: group, GroupID: &group.ID}
+	gw := newInflightEstimateGateway(t, nil)
+	snap := &inflightSnapshotCacheStub{byBucket: map[string][]Account{}}
+	attachInflightSnapshot(gw, snap)
+	gw.userGroupRateResolver = newUserGroupRateResolver(&userGroupRateResolverRepoStub{rate: testPtrFloat64(2)}, nil, time.Minute, nil, "")
+	openAI := &OpenAIGatewayService{schedulerSnapshot: gw.schedulerSnapshot, userGroupRateResolver: gw.userGroupRateResolver, cfg: gw.cfg, resolver: gw.resolver, billingService: gw.billingService}
+	for _, tc := range []struct {
+		platform string
+		estimate func(context.Context, *APIKey, InflightEstimateRequest) (float64, bool)
+	}{{PlatformGemini, gw.EstimateInflightReservation}, {PlatformGrok, openAI.EstimateInflightReservation}} {
+		snap.set(group.ID, tc.platform, []Account{{Platform: tc.platform, RateMultiplier: testPtrFloat64(.6),
+			Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.5}}})
+		ctx := WithResolvedTargetPlatform(context.Background(), tc.platform)
+		cost, priced := tc.estimate(ctx, key, InflightEstimateRequest{Model: "alias"})
+		require.True(t, priced)
+		require.InDelta(t, 1.8, cost, 1e-12, tc.platform)
+	}
+}
+
+func TestInflightEstimate_PerRequestVideoUsesTextRateWhenIndependentVideoRateIsLower(t *testing.T) {
+	const model = "per-request-video"
+	group := &Group{ID: 43, Platform: PlatformOpenAI, RateMultiplier: .5, VideoRateIndependent: true, VideoRateMultiplier: .1}
+	channel := Channel{ID: 7, Status: StatusActive, GroupIDs: []int64{group.ID}, ModelPricing: []ChannelModelPricing{{
+		Platform: group.Platform, Models: []string{model}, BillingMode: BillingModePerRequest, PerRequestPrice: testPtrFloat64(2),
+	}}}
+	channels := newTestChannelService(makeStandardRepo(channel, map[int64]string{group.ID: group.Platform}))
+	gw := newInflightEstimateGateway(t, channels)
+	key := &APIKey{User: &User{ID: 1}, GroupID: &group.ID, Group: group}
+	ctx := context.Background()
+	req := InflightEstimateRequest{Model: model, Kind: InflightEstimateVideo, VideoResolution: "480p", VideoDurationSeconds: 10}
+	cost, priced := gw.EstimateInflightReservation(ctx, key, req)
+	require.True(t, priced)
+	svc := &OpenAIGatewayService{channelService: channels}
+	selection := svc.ResolveVideoTaskPricing(ctx, VideoTaskPricingResolveInput{
+		GroupID: group.ID, UserID: key.User.ID, APIKey: key, Account: &Account{}, RequestedModel: model,
+	})
+	quote, err := ResolveVideoTaskQuote([]byte(`{"seconds":10,"resolution":"480p"}`), model, selection.Pricing, selection.RateMultiplier, selection.AccountRateMultiplier)
+	require.NoError(t, err)
+	require.InDelta(t, 1., quote.ActualCostUSD, 1e-12)
+	require.InDelta(t, quote.ActualCostUSD, cost, 1e-12)
+
+	// Grok 的渠道按次价走 RecordUsage，独立视频倍率较高时也要预留充足。
+	group.VideoRateMultiplier = .8
+	req.VideoDurationSeconds = 1
+	cost, priced = gw.EstimateInflightReservation(WithResolvedTargetPlatform(ctx, PlatformGrok), key, req)
+	require.True(t, priced)
+	require.InDelta(t, 1.6, cost, 1e-12)
+}
+
+func TestInflightEstimate_CompositeGeminiImageUsesGeminiPool(t *testing.T) {
+	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, DynamicRateBillingEnabled: true, RateMultiplier: .2}
+	target := &Group{ID: 42, Platform: PlatformGemini, ModelPricing: []ChannelModelPricing{{
+		Models: []string{"gemini-image"}, BillingMode: BillingModeImage, PerRequestPrice: testPtrFloat64(1),
+	}}}
+	key := &APIKey{User: &User{ID: 12}, GroupID: &target.ID, Group: target}
+	ctx := WithResolvedTargetPlatform(WithCompositeBillingGroup(context.Background(), source), PlatformGemini)
+	gw := newInflightEstimateGateway(t, nil)
+	attachInflightSnapshot(gw, &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(target.ID, PlatformGemini): {
+		{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey, RateMultiplier: testPtrFloat64(.6), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.5}},
+	}}})
+	svc := &OpenAIGatewayService{schedulerSnapshot: gw.schedulerSnapshot, cfg: gw.cfg, resolver: gw.resolver, billingService: gw.billingService,
+		userGroupRateResolver: newUserGroupRateResolver(&userGroupRateResolverRepoStub{rate: testPtrFloat64(2)}, nil, time.Minute, nil, "")}
+	cost, priced := svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{Model: "gemini-image", Kind: InflightEstimateImage})
+	require.True(t, priced)
+	require.InDelta(t, 1.8, cost, 1e-12)
+}
+
+func TestInflightEstimate_DynamicGrokVideoMatchesCharge(t *testing.T) {
+	const model = "grok-imagine-video"
+	for _, tc := range []struct {
+		name      string
+		pricing   []ChannelModelPricing
+		videoRate float64
+	}{
+		{"default", nil, 1},
+		{"custom", []ChannelModelPricing{{Models: []string{model}, BillingMode: BillingModeVideo, VideoPricePerSecond: testPtrFloat64(.10)}}, .5},
+		{"480p tier", []ChannelModelPricing{{Models: []string{model}, BillingMode: BillingModeVideo, VideoPricePerSecond: testPtrFloat64(.05),
+			Intervals: []PricingInterval{{TierLabel: "480p", VideoPricePerSecond: testPtrFloat64(.10)}}}}, .5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := &Group{ID: 41, Platform: PlatformComposite, RateMultiplier: .1, DynamicRateBillingEnabled: true,
+				VideoRateIndependent: true, VideoRateMultiplier: tc.videoRate, ModelPricing: tc.pricing}
+			key := &APIKey{ID: 215, User: &User{ID: 12}, Group: group, GroupID: &group.ID}
+			logs := &openAIRecordUsageLogRepoStub{inserted: true}
+			billing := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+			svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, billing, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, &openAIUserGroupRateRepoStub{rate: testPtrFloat64(2)})
+			svc.billingCacheService.cfg = svc.cfg
+			ctx := WithResolvedTargetPlatform(context.Background(), PlatformGrok)
+			svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+			cost, priced := svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{Model: model, Kind: InflightEstimateVideo, VideoResolution: "480p", VideoDurationSeconds: 10})
+			require.True(t, priced)
+			err := svc.RecordUsage(ctx, &OpenAIRecordUsageInput{APIKey: key, User: key.User, Account: &Account{ID: 33, Platform: PlatformGrok},
+				Result: &OpenAIForwardResult{RequestID: "video-rate", Model: model, BillingModel: model, VideoCount: 1, VideoResolution: "480p", VideoDurationSeconds: 10}})
+			require.NoError(t, err)
+			require.InDelta(t, 1., billing.lastCmd.BalanceCost, 1e-12)
+			require.InDelta(t, 1., cost, 1e-12)
+			require.GreaterOrEqual(t, cost, billing.lastCmd.BalanceCost)
+			require.Equal(t, 2*tc.videoRate, logs.lastLog.RateMultiplier)
+		})
+	}
 }

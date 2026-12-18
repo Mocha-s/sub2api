@@ -77,7 +77,7 @@ type modelPlazaModel struct {
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
 	Status      *modelPlazaModelStatus `json:"status,omitempty"`
-	// RateMultiplier 为目标组对此计费模式的报价倍率；省略时使用当前分组规则。
+	// RateMultiplier 为已含个人倍率的动态报价倍率；省略时使用当前分组规则。
 	RateMultiplier *float64 `json:"rate_multiplier,omitempty"`
 	Recommended    bool     `json:"recommended,omitempty"`
 	BestValue      bool     `json:"best_value,omitempty"`
@@ -314,6 +314,11 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 	}
 	if rate, ok := userRates[g.ID]; ok && !g.FixedMediaPrice {
 		dto.UserRateMultiplier = &rate
+		for i, model := range dto.Models {
+			if model.RateMultiplier != nil {
+				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * rate)
+			}
+		}
 	}
 	rankPlazaModels(&dto)
 	return dto

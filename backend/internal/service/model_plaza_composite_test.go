@@ -104,7 +104,7 @@ func TestListPlazaGroups_CompositeGeminiQuoteFollowsGroupSwitch(t *testing.T) {
 }
 
 func TestListPlazaGroups_CompositeWithoutTargetsKeepsDirectChannels(t *testing.T) {
-	groups := []Group{{ID: 10, Name: "composite", Platform: PlatformComposite, RateMultiplier: 1, Status: StatusActive}}
+	groups := []Group{{ID: 10, Name: "composite", Platform: PlatformComposite, RateMultiplier: .4, Status: StatusActive}}
 	svc := newPlazaService([]Channel{plazaPricedChannel(1, "direct", []int64{10}, PlatformOpenAI, "gpt-5.5")}, groups, nil)
 	resolver := NewCompositeRouteResolver(compositeRouteRepoStub{})
 	resolver.SetTargetRepository(compositeTargetRepoStub{})
@@ -114,6 +114,11 @@ func TestListPlazaGroups_CompositeWithoutTargetsKeepsDirectChannels(t *testing.T
 	require.NoError(t, err)
 	require.Len(t, out, 1)
 	require.Equal(t, []string{"gpt-5.5"}, []string{out[0].Models[0].Name})
+	require.Nil(t, out[0].Models[0].RateMultiplier)
+	groups[0].DynamicRateBillingEnabled = true
+	out, err = svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, testPtrFloat64(.4), out[0].Models[0].RateMultiplier)
 }
 
 func TestListPlazaGroups_CompositeKeepsUpstreamStatus(t *testing.T) {

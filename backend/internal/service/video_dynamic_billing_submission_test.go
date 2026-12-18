@@ -10,7 +10,7 @@ import (
 
 func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 	for _, mode := range []BillingMode{BillingModePerRequest, BillingModeVideo, BillingModeVideoReference} {
-		for _, route := range []string{"direct", "composite dynamic", "composite fixed"} {
+		for _, route := range []string{"direct", "composite dynamic", "composite personal", "composite fixed"} {
 			t.Run(string(mode)+"/"+route, func(t *testing.T) {
 				const model = "video-billing-regression"
 				targetID := int64(19)
@@ -30,7 +30,10 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 				ctx := context.Background()
 				if route != "direct" {
 					ctx = WithCompositeBillingGroup(ctx, &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive,
-						RateMultiplier: 1, DynamicRateBillingEnabled: route == "composite dynamic"})
+						RateMultiplier: 1, DynamicRateBillingEnabled: route != "composite fixed"})
+				}
+				if route == "composite personal" {
+					pricing.userGroupRateResolver = newUserGroupRateResolver(&userGroupRateResolverRepoStub{rate: testPtrFloat64(.8)}, nil, time.Minute, nil, "")
 				}
 				key := &APIKey{ID: 215, UserID: 1, GroupID: &targetID, Group: &Group{
 					ID: targetID, Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 0.15, AllowVideoGeneration: true}}
@@ -54,6 +57,8 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 				}
 				if route == "composite fixed" {
 					rate = 1
+				} else if route == "composite personal" {
+					rate = .12
 				}
 				require.InDelta(t, gross*rate, ledger.reserveCommand.ActualCostUSD, 1e-9)
 				require.InDelta(t, gross*rate, ledger.reserveCommand.Effects.BalanceCost, 1e-9)
@@ -66,5 +71,36 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 				require.Equal(t, 1, provider.createCalls)
 			})
 		}
+	}
+}
+
+func TestTeamVideoPricingKeepsNonDynamicMemberRate(t *testing.T) {
+	target := &Group{ID: 19, Platform: PlatformOpenAI, RateMultiplier: 1}
+	channel := Channel{ID: 6, Status: StatusActive, GroupIDs: []int64{target.ID}, ModelPricing: []ChannelModelPricing{{
+		Platform: PlatformOpenAI, Models: []string{"sora-2"}, BillingMode: BillingModeVideo, VideoPricePerSecond: testPtrFloat64(2),
+	}}}
+	svc := &OpenAIGatewayService{
+		channelService:        newTestChannelService(makeStandardRepo(channel, map[int64]string{target.ID: target.Platform})),
+		userGroupRateResolver: newUserGroupRateResolver(&userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}, nil, time.Minute, nil, ""),
+	}
+	key := &APIKey{TeamID: i64p(3), UserID: 1, GroupID: &target.ID, Group: target}
+	for _, route := range []string{"direct", "composite fixed", "composite dynamic"} {
+		t.Run(route, func(t *testing.T) {
+			ctx := context.Background()
+			if route != "direct" {
+				ctx = WithCompositeBillingGroup(ctx, &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive,
+					RateMultiplier: 1, DynamicRateBillingEnabled: route == "composite dynamic"})
+			}
+			selection := svc.ResolveVideoTaskPricing(ctx, VideoTaskPricingResolveInput{
+				GroupID: target.ID, UserID: key.UserID, APIKey: key, Account: &Account{}, RequestedModel: "sora-2",
+			})
+			require.NotNil(t, selection.Pricing)
+			want := .5
+			if route == "composite dynamic" {
+				want = 1
+			}
+			require.Equal(t, want, selection.RateMultiplier)
+			require.Equal(t, int64(3), *key.TeamID)
+		})
 	}
 }

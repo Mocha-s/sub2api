@@ -13,6 +13,10 @@ type inflightReservationEstimator interface {
 	EstimateInflightReservation(ctx context.Context, apiKey *service.APIKey, req service.InflightEstimateRequest) (float64, bool)
 }
 
+type inflightUserRateResolver interface {
+	ResolveUserGroupRateMultiplier(context.Context, int64, int64, float64) float64
+}
+
 // requestMaxOutputTokens 从请求体中提取输出 token 上限（兼容 Anthropic / OpenAI Chat / Responses / Gemini）。
 func requestMaxOutputTokens(body []byte) int {
 	for _, path := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens", "generationConfig.maxOutputTokens", "generation_config.max_output_tokens"} {
@@ -75,6 +79,9 @@ func reserveInflightBalanceCtx(
 	subscription *service.UserSubscription,
 	req service.InflightEstimateRequest,
 ) (context.Context, func(), error) {
+	if rateResolver, ok := estimator.(inflightUserRateResolver); ok && apiKey != nil {
+		ctx = service.WithDynamicUserRate(ctx, apiKey, rateResolver.ResolveUserGroupRateMultiplier)
+	}
 	if apiKey != nil && apiKey.TeamID != nil {
 		if billing == nil || subscription != nil || !service.TeamGatewayGroupAllowed(apiKey.Group) {
 			return ctx, inflightNoop, service.ErrBillingServiceUnavailable

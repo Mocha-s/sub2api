@@ -489,6 +489,30 @@ func TestOpenAIGatewayServiceRecordUsage_ManagedAccountRateAppliesMarkup(t *test
 	require.InDelta(t, expected.ActualCost, billingRepo.lastCmd.BalanceCost, 1e-12)
 }
 
+func TestOpenAIRecordUsageDynamicPersonalRate(t *testing.T) {
+	logs := &openAIRecordUsageLogRepoStub{inserted: true}
+	billing := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+	svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, billing, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{},
+		&openAIUserGroupRateRepoStub{rate: testPtrFloat64(10)})
+	group := newPeakGroup(true, "11:00", "13:00", 2)
+	group.ID, group.Platform, group.Status, group.Hydrated = 41, PlatformComposite, StatusActive, true
+	group.DynamicRateBillingEnabled, group.RateMultiplier = true, .2
+	ctx := WithCompositeBillingGroup(context.Background(), group)
+	err := svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{RequestID: "personal", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 1200, OutputTokens: 300}},
+		APIKey: &APIKey{ID: 502, GroupID: i64p(20), Group: &Group{ID: 20, Platform: PlatformOpenAI}},
+		User:   &User{ID: 602}, PricingAt: time.Date(2026, 6, 29, 12, 0, 0, 0, time.UTC),
+		Account: &Account{ID: 702, RateMultiplier: testPtrFloat64(.02), Credentials: map[string]any{
+			"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.5,
+		}},
+	})
+	require.NoError(t, err)
+	require.InDelta(t, .6, logs.lastLog.RateMultiplier, 1e-12)
+	require.Equal(t, .02, *logs.lastLog.AccountRateMultiplier)
+	require.Positive(t, logs.lastLog.TotalCost)
+	require.InDelta(t, logs.lastLog.TotalCost*.6, billing.lastCmd.BalanceCost, 1e-12)
+}
+
 func TestOpenAIGatewayServiceRecordUsage_CompositeBillingSwitchDisablesManagedOverride(t *testing.T) {
 	groupID := int64(13)
 	accountRate := 0.02
