@@ -132,7 +132,7 @@ type openAIProfitControlGate struct {
 func (s *OpenAIGatewayService) WithOpenAIRequestPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
-	ctx = WithDynamicUserRate(ctx, nil, s.ResolveUserGroupRateMultiplier)
+	ctx, _ = WithRequestUserRate(ctx, nil, s.ResolveUserGroupRateMultiplier)
 	return s.withOpenAIProfitControlGate(ctx, groupID), pricingAt
 }
 
@@ -155,7 +155,7 @@ func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context,
 // WithOpenAIReservedTurnPricingContext 复用首帧或团队本轮预留时的快照，重装利润门。
 func (s *OpenAIGatewayService) WithOpenAIReservedTurnPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
-	ctx = WithDynamicUserRate(WithOpenAIPricingAt(ctx, pricingAt), nil, s.ResolveUserGroupRateMultiplier)
+	ctx, _ = WithRequestUserRate(WithOpenAIPricingAt(ctx, pricingAt), nil, s.ResolveUserGroupRateMultiplier)
 	if _, suppressed := ctx.Value(openAIProfitControlSuppressCtxKey{}).(struct{}); suppressed {
 		return ctx, pricingAt
 	}
@@ -266,13 +266,11 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 }
 
 func newProfitControlGate(ctx context.Context, group, billingGroup *Group, pricingAt time.Time, lookup userGroupRateLookup) *openAIProfitControlGate {
-	userID, _ := ctx.Value(ctxkey.UserID).(int64)
-	if teamID, _ := ctx.Value(ctxkey.TeamID).(int64); teamID != 0 {
-		userID = 0
-	} else if source, ok := CompositeBillingGroupFromContext(ctx); ok && source.DynamicRateBillingEnabled {
+	userID := requestRateUserID(ctx)
+	if source, ok := CompositeBillingGroupFromContext(ctx); ok {
 		billingGroup = source
 	}
-	base, factor := lookup.billingRates(ctx, nil, userID, billingGroup, &billingGroup.ID, billingGroup.RateMultiplier)
+	base, factor := lookup.billingRates(ctx, userID, billingGroup, &billingGroup.ID, billingGroup.RateMultiplier)
 	factor *= billingGroup.PeakMultiplierAt(pricingAt) * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer)
 	gate := &openAIProfitControlGate{
 		groupID:   group.ID,

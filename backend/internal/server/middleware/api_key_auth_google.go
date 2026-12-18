@@ -1,10 +1,8 @@
 package middleware
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -137,11 +135,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
-		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
-		if apiKey.TeamID != nil {
-			ctx = context.WithValue(ctx, ctxkey.TeamID, *apiKey.TeamID)
-		}
-		c.Request = c.Request.WithContext(ctx)
+		c.Request = c.Request.WithContext(apiKeyUserContext(c.Request.Context(), apiKey))
 		// 简易模式：跳过余额和订阅检查
 		if apiKey.TeamID != nil && (cfg.RunMode == config.RunModeSimple || !service.TeamGatewayGroupAllowed(apiKey.Group) || !hasActiveTeamPrincipal(apiKey)) {
 			abortWithGoogleError(c, 403, "Team keys require an active wallet group in standard mode")

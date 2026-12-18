@@ -70,7 +70,8 @@ func (h *GatewayHandler) KeyBillingInfo(c *gin.Context) {
 
 func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.APIKey) (float64, bool) {
 	groupRate := apiKey.Group.RateMultiplier
-	if apiKey.TeamID != nil {
+	rateUserID := apiKey.RateUserID(apiKey.UserID)
+	if rateUserID <= 0 {
 		return groupRate, true
 	}
 	switch apiKey.Group.Platform {
@@ -78,12 +79,12 @@ func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.A
 		if h.openAIGatewayService == nil {
 			return 0, false
 		}
-		return h.openAIGatewayService.ResolveUserGroupRateMultiplier(c.Request.Context(), apiKey.UserID, *apiKey.GroupID, groupRate), true
+		return h.openAIGatewayService.ResolveUserGroupRateMultiplier(c.Request.Context(), rateUserID, *apiKey.GroupID, groupRate), true
 	default:
 		if h.gatewayService == nil {
 			return 0, false
 		}
-		return h.gatewayService.ResolveUserGroupRateMultiplier(c.Request.Context(), apiKey.UserID, *apiKey.GroupID, groupRate), true
+		return h.gatewayService.ResolveUserGroupRateMultiplier(c.Request.Context(), rateUserID, *apiKey.GroupID, groupRate), true
 	}
 }
 

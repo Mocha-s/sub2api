@@ -77,7 +77,7 @@ type modelPlazaModel struct {
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
 	Status      *modelPlazaModelStatus `json:"status,omitempty"`
-	// RateMultiplier 为已含个人倍率的动态报价倍率；省略时使用当前分组规则。
+	// RateMultiplier 为已含专属倍率的动态报价倍率；省略时使用当前分组规则。
 	RateMultiplier *float64 `json:"rate_multiplier,omitempty"`
 	Recommended    bool     `json:"recommended,omitempty"`
 	BestValue      bool     `json:"best_value,omitempty"`
@@ -174,6 +174,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	var allowedGroups map[int64]struct{}
 	var restrictPublicGroups bool
 	var userRates map[int64]float64
+	apiKey, _ := middleware.GetAPIKeyFromContext(c)
 	if authed {
 		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
 		if err != nil {
@@ -181,21 +182,22 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
-		userRates, err = h.apiKeyService.GetUserGroupRates(c.Request.Context(), subject.UserID)
-		if err != nil {
-			// 专属倍率仅是展示增强，失败降级为分组默认倍率。
-			slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", subject.UserID)
-			userRates = nil
+		if rateUserID := apiKey.RateUserID(subject.UserID); rateUserID > 0 {
+			userRates, err = h.apiKeyService.GetUserGroupRates(c.Request.Context(), rateUserID)
+			if err != nil {
+				// 专属倍率仅是展示增强，失败降级为分组默认倍率。
+				slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", rateUserID)
+				userRates = nil
+			}
 		}
 	}
 
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
-	if apiKey, ok := middleware.GetAPIKeyFromContext(c); ok {
+	if apiKey != nil {
 		switch {
 		case apiKey.TeamID != nil:
-			// 团队 Key 只展示其绑定分组，且按分组默认倍率计费（不套个人专属倍率）。
+			// 团队 Key 按所有者取价，只展示成员可见的绑定标准分组。
 			visible = filterPlazaTeamKeyGroups(visible, apiKey.GroupID)
-			userRates = nil
 		case apiKey.GroupID != nil:
 			// 个人 Key 只在绑定分组计费：只展示该分组（用户专属倍率照常），否则同一模型
 			// 出现在多个分组、价格各异，调用方无从判断按哪个计费。

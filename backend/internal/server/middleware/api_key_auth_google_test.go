@@ -927,6 +927,12 @@ func TestApiKeyAuthWithSubscriptionGoogle_SubscriptionLimitExceededReturns429(t 
 	require.Contains(t, resp.Error.Message, "daily usage limit exceeded")
 }
 
+type googleTeamSettings struct{ service.SettingRepository }
+
+func (googleTeamSettings) GetValue(context.Context, string) (string, error) {
+	return "true", nil
+}
+
 type googleTeamAuthRepo struct {
 	fakeAPIKeyRepo
 	service.TeamRepository
@@ -948,18 +954,19 @@ func (r googleTeamAuthRepo) GetMember(context.Context, int64, int64) (*service.T
 
 func TestGoogleAPIKeyAuthCarriesTeamAndUserForProfitControl(t *testing.T) {
 	group := &service.Group{ID: 99, Hydrated: true, Platform: service.PlatformGemini, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard}
-	team := &service.Team{ID: 12, Status: service.TeamStatusActive, Balance: 10, TeamPaymentEnabled: true}
+	team := &service.Team{ID: 12, OwnerUserID: 31, Status: service.TeamStatusActive, Balance: 10, TeamPaymentEnabled: true}
 	user := &service.User{ID: 7, Status: service.StatusActive}
 	repo := googleTeamAuthRepo{key: &service.APIKey{ID: 100, Status: service.StatusActive, User: user, UserID: user.ID, Group: group, GroupID: &group.ID, TeamID: &team.ID, Team: team,
 		TeamMember: &service.TeamMember{TeamID: team.ID, UserID: user.ID, Status: service.TeamMemberStatusActive}}}
 	cfg := &config.Config{}
 	keys := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
-	keys.SetTeamAuthDependencies(repo, service.NewSettingService(fakeSettingRepo{values: map[string]string{service.SettingKeyTeamsEnabled: "true"}}, cfg))
+	keys.SetTeamAuthDependencies(repo, service.NewSettingService(googleTeamSettings{}, cfg))
 	r := gin.New()
 	r.Use(APIKeyAuthGoogle(keys, cfg))
 	r.GET("/v1beta/models", func(c *gin.Context) {
 		require.Equal(t, user.ID, c.Request.Context().Value(ctxkey.UserID))
 		require.Equal(t, team.ID, c.Request.Context().Value(ctxkey.TeamID))
+		require.Equal(t, team.OwnerUserID, c.Request.Context().Value(ctxkey.TeamOwnerID))
 		c.Status(http.StatusOK)
 	})
 	w := httptest.NewRecorder()

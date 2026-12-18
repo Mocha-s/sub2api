@@ -22,7 +22,7 @@ type plazaAPIKeyReader interface {
 //   - JWT 形态的 Bearer token → 交给 OptionalJWT 严格校验（坏 token 仍 401，前端
 //     refresh-token 流程不变）；
 //   - API key 形态的凭据（Bearer / x-api-key / x-goog-api-key）→ 认到用户后只展示
-//     该 Key 绑定的分组（个人 Key 套用户专属倍率，团队 Key 用分组默认倍率；未绑定
+//     该 Key 绑定的分组（个人 Key 用本人专属倍率，团队 Key 用所有者专属倍率；未绑定
 //     分组的个人 Key 展示用户全部可见分组），无效 / 过期 / 用户停用则降级匿名，
 //     不因坏 key 阻断公开数据。
 //

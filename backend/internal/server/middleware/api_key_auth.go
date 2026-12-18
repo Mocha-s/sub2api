@@ -167,11 +167,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if abortIfAPIKeyGroupNotAllowed(c, apiKey) {
 			return
 		}
-		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
-		if apiKey.TeamID != nil {
-			ctx = context.WithValue(ctx, ctxkey.TeamID, *apiKey.TeamID)
-		}
-		c.Request = c.Request.WithContext(ctx)
+		c.Request = c.Request.WithContext(apiKeyUserContext(c.Request.Context(), apiKey))
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
@@ -501,4 +497,13 @@ func validateAPIKeyGroupAvailable(apiKey *service.APIKey) (string, string, bool)
 		return "GROUP_DISABLED", "API Key 所属分组已停用", false
 	}
 	return "", "", true
+}
+
+func apiKeyUserContext(ctx context.Context, key *service.APIKey) context.Context {
+	ctx = context.WithValue(ctx, ctxkey.UserID, key.User.ID)
+	if key.TeamID != nil {
+		ctx = context.WithValue(ctx, ctxkey.TeamID, *key.TeamID)
+		ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, key.RateUserID(key.UserID))
+	}
+	return ctx
 }

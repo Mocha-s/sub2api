@@ -3045,6 +3045,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return service.ErrTeamForbidden
 				}
 			}
+			turnCtx = context.WithValue(turnCtx, ctxkey.TeamOwnerID, key.RateUserID(key.UserID))
 			turnCtx = service.NewTurnUserGroupRateState(withOpenAIWSTurnBillingGroup(turnCtx, key))
 			if turn > 1 {
 				if err := h.billingCacheService.CheckBillingEligibility(turnCtx, key.User, key, key.Group, nil, service.QuotaPlatform(turnCtx, key)); err != nil {

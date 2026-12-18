@@ -78,6 +78,7 @@ type BatchImageReferenceInput struct {
 type BatchImageOwner struct {
 	TeamID      *int64
 	TeamKeyHash string `json:"-"`
+	RateUserID  int64  `json:"-"`
 	UserID      int64
 	APIKeyID    int64
 	GroupID     *int64
@@ -1028,23 +1029,32 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		if !group.AllowBatchImageGeneration {
 			return nil, ErrBatchImageGroupDisabled
 		}
-		groupDefaultMultiplier := group.RateMultiplier
-		if groupDefaultMultiplier < 0 {
-			groupDefaultMultiplier = 0
+		groupMultiplier = group.RateMultiplier
+		rateUserID := owner.UserID
+		if owner.TeamID != nil {
+			rateUserID = owner.RateUserID
 		}
-		effectiveGroupMultiplier := groupDefaultMultiplier
-		if owner.TeamID == nil && s.UserGroupRateRepo != nil {
-			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, owner.UserID, group.ID)
-			if rateErr != nil {
+		rateGroupID := group.ID
+		source, composite := CompositeBillingGroupFromContext(ctx)
+		if composite {
+			rateGroupID = source.ID
+		}
+		var userRate *float64
+		if rateUserID > 0 && s.UserGroupRateRepo != nil {
+			userRate, err = s.UserGroupRateRepo.GetByUserAndGroup(ctx, rateUserID, rateGroupID)
+			if err != nil {
 				return nil, ErrBatchImageSettlementPricingMissing
 			}
-			if userRate != nil {
-				effectiveGroupMultiplier = *userRate
-			}
 		}
-		groupMultiplier = effectiveGroupMultiplier
 		if group.ImageRateIndependent {
 			groupMultiplier = group.ImageRateMultiplier
+		}
+		if userRate != nil {
+			if composite && source.DynamicRateBillingEnabled {
+				groupMultiplier *= *userRate
+			} else if !group.ImageRateIndependent {
+				groupMultiplier = *userRate
+			}
 		}
 		if groupMultiplier < 0 {
 			groupMultiplier = 0

@@ -333,8 +333,23 @@ type plazaRatesRepo struct {
 	service.UserGroupRateRepository
 }
 
-func (plazaRatesRepo) GetByUserID(context.Context, int64) (map[int64]float64, error) {
+func (plazaRatesRepo) GetByUserID(_ context.Context, userID int64) (map[int64]float64, error) {
+	if userID == 2 {
+		return map[int64]float64{41: .5}, nil
+	}
 	return map[int64]float64{41: .8}, nil
+}
+
+type plazaMemberRepo struct {
+	service.UserRepository
+}
+
+func (plazaMemberRepo) GetByID(_ context.Context, userID int64) (*service.User, error) {
+	user := &service.User{ID: userID, RestrictPublicGroups: true}
+	if userID == 1 {
+		user.AllowedGroups = []int64{41}
+	}
+	return user, nil
 }
 
 func TestModelPlazaHandler_DynamicPersonalAndTeamKey(t *testing.T) {
@@ -345,9 +360,9 @@ func TestModelPlazaHandler_DynamicPersonalAndTeamKey(t *testing.T) {
 	}}}
 	plaza := service.NewModelPlazaService(plazaVaryChannelRepo{channels: []service.Channel{channel}}, plazaVaryGroupRepo{groups: []service.Group{group}}, nil, nil, nil, nil)
 	cfg := &config.Config{}
-	keys := service.NewAPIKeyService(nil, &canvasHandlerUserRepo{user: &service.User{ID: 1}}, nil, &canvasHandlerSubRepo{}, plazaRatesRepo{}, nil, cfg)
+	keys := service.NewAPIKeyService(nil, plazaMemberRepo{}, nil, &canvasHandlerSubRepo{}, plazaRatesRepo{}, nil, cfg)
 	h := NewModelPlazaHandler(plaza, keys, service.NewSettingService(plazaVarySettingRepo{}, cfg))
-	key := &service.APIKey{GroupID: &group.ID}
+	key := &service.APIKey{UserID: 1, GroupID: &group.ID}
 	request := func() modelPlazaGroup {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -367,9 +382,15 @@ func TestModelPlazaHandler_DynamicPersonalAndTeamKey(t *testing.T) {
 	require.Equal(t, .8, *personal.UserRateMultiplier)
 	require.InDelta(t, .32, *personal.Models[0].RateMultiplier, 1e-12)
 	key.TeamID = new(int64(9))
+	key.Team = &service.Team{ID: 9, OwnerUserID: 2}
 	team := request()
-	require.Nil(t, team.UserRateMultiplier)
-	require.Equal(t, .4, *team.Models[0].RateMultiplier)
+	require.NotNil(t, team.UserRateMultiplier)
+	require.Equal(t, .5, *team.UserRateMultiplier)
+	require.InDelta(t, .2, *team.Models[0].RateMultiplier, 1e-12)
+	key.Team = nil
+	missingOwner := request()
+	require.Nil(t, missingOwner.UserRateMultiplier)
+	require.Equal(t, .4, *missingOwner.Models[0].RateMultiplier)
 }
 
 func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {

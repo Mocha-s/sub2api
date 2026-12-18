@@ -631,3 +631,25 @@ func TestInflightEstimate_DynamicGrokVideoMatchesCharge(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamDirectRateOverridesManagedFallback(t *testing.T) {
+	group := &Group{ID: 28, Platform: PlatformOpenAI, RateMultiplier: .151}
+	key := &APIKey{UserID: 12, TeamID: i64p(7), Team: &Team{ID: 7, OwnerUserID: 31}, Group: group, GroupID: &group.ID}
+	account := &Account{RateMultiplier: testPtrFloat64(.4), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync"}}
+	for _, tc := range []struct {
+		rate *float64
+		want float64
+	}{{nil, .4}, {testPtrFloat64(.151), .151}, {testPtrFloat64(1.51), 1.51}} {
+		repo := &userGroupRateResolverRepoStub{rate: tc.rate}
+		deps := inflightEstimateDeps{
+			userGroupRate:      newUserGroupRateResolver(repo, nil, time.Minute, nil, "").Resolve,
+			managedAccountRate: func(context.Context, *APIKey, string) float64 { return .4 },
+		}
+		ctx, err := WithRequestUserRate(context.Background(), key, deps.userGroupRate)
+		require.NoError(t, err)
+		_, _, video := deps.rates(ctx, key, "video")
+		require.Equal(t, tc.want, video)
+		require.Equal(t, tc.want, resolveUsageRates(ctx, deps.userGroupRate, key, key.UserID, account, 1, time.Now()).video)
+		require.Equal(t, key.Team.OwnerUserID, repo.gotUserID)
+	}
+}
