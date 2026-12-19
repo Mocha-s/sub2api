@@ -270,7 +270,8 @@ func newProfitControlGate(ctx context.Context, group, billingGroup *Group, prici
 	if source, ok := CompositeBillingGroupFromContext(ctx); ok {
 		billingGroup = source
 	}
-	base, factor := lookup.billingRates(ctx, userID, billingGroup, &billingGroup.ID, billingGroup.RateMultiplier)
+	teamID, _ := ctx.Value(ctxkey.TeamID).(int64)
+	base, factor := lookup.billingRates(ctx, userID, billingGroup, &billingGroup.ID, billingGroup.RateMultiplier, teamID > 0)
 	factor *= billingGroup.PeakMultiplierAt(pricingAt) * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer)
 	gate := &openAIProfitControlGate{
 		groupID:   group.ID,

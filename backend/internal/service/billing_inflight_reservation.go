@@ -524,7 +524,7 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, model s
 	var userID int64
 	if apiKey != nil && apiKey.User != nil {
 		userID = apiKey.User.ID
-	} else if apiKey != nil && billingGroup != nil && billingGroup.DynamicRateBillingEnabled {
+	} else if apiKey != nil && (apiKey.TeamID != nil || billingGroup != nil && billingGroup.DynamicRateBillingEnabled) {
 		userID = apiKey.UserID
 	}
 	if billingGroup != nil && billingGroupID != nil {
@@ -535,7 +535,8 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, model s
 			rate = managedRate
 		}
 	}
-	rate, factor := d.userGroupRate.billingRates(ctx, apiKey.RateUserID(userID), billingGroup, billingGroupID, rate)
+	teamKey := apiKey != nil && apiKey.TeamID != nil
+	rate, factor := d.userGroupRate.billingRates(ctx, apiKey.RateUserID(userID), billingGroup, billingGroupID, rate, teamKey)
 	billingKey := apiKeyWithBillingGroup(apiKey, billingGroup, billingGroupID)
 	text, image = computePeakAwareMultipliers(billingKey, rate, timezone.Now())
 	video = resolveVideoRateMultiplier(billingKey, rate)

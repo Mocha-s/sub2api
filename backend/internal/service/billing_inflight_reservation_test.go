@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/stretchr/testify/require"
 )
 
@@ -632,14 +633,14 @@ func TestInflightEstimate_DynamicGrokVideoMatchesCharge(t *testing.T) {
 	}
 }
 
-func TestTeamDirectRateOverridesManagedFallback(t *testing.T) {
+func TestTeamOwnerRateMultipliesManagedFallback(t *testing.T) {
 	group := &Group{ID: 28, Platform: PlatformOpenAI, RateMultiplier: .151}
 	key := &APIKey{UserID: 12, TeamID: i64p(7), Team: &Team{ID: 7, OwnerUserID: 31}, Group: group, GroupID: &group.ID}
 	account := &Account{RateMultiplier: testPtrFloat64(.4), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync"}}
 	for _, tc := range []struct {
 		rate *float64
 		want float64
-	}{{nil, .4}, {testPtrFloat64(.151), .151}, {testPtrFloat64(1.51), 1.51}} {
+	}{{nil, .4}, {testPtrFloat64(.151), .4 * .151}, {testPtrFloat64(1.51), .4 * 1.51}} {
 		repo := &userGroupRateResolverRepoStub{rate: tc.rate}
 		deps := inflightEstimateDeps{
 			userGroupRate:      newUserGroupRateResolver(repo, nil, time.Minute, nil, "").Resolve,
@@ -648,8 +649,47 @@ func TestTeamDirectRateOverridesManagedFallback(t *testing.T) {
 		ctx, err := WithRequestUserRate(context.Background(), key, deps.userGroupRate)
 		require.NoError(t, err)
 		_, _, video := deps.rates(ctx, key, "video")
-		require.Equal(t, tc.want, video)
-		require.Equal(t, tc.want, resolveUsageRates(ctx, deps.userGroupRate, key, key.UserID, account, 1, time.Now()).video)
+		require.InDelta(t, tc.want, video, 1e-12)
+		require.InDelta(t, tc.want, resolveUsageRates(ctx, deps.userGroupRate, key, key.UserID, account, 1, time.Now()).video, 1e-12)
 		require.Equal(t, key.Team.OwnerUserID, repo.gotUserID)
 	}
+}
+
+func TestTeamFixedRateMultipliesCurrentBillingBase(t *testing.T) {
+	group := &Group{ID: 28, Platform: PlatformOpenAI, RateMultiplier: 2}
+	key := &APIKey{UserID: 12, TeamID: i64p(7), Team: &Team{ID: 7, OwnerUserID: 31}, Group: group, GroupID: &group.ID}
+	repo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}
+	lookup := newUserGroupRateResolver(repo, nil, time.Minute, nil, "").Resolve
+	ctx, err := WithRequestUserRate(context.Background(), key, lookup)
+	require.NoError(t, err)
+	ctx = context.WithValue(ctx, ctxkey.TeamID, *key.TeamID)
+	ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, key.Team.OwnerUserID)
+
+	deps := inflightEstimateDeps{userGroupRate: lookup}
+	text, image, video := deps.rates(ctx, key, "model")
+	require.Equal(t, 1., text)
+	require.Equal(t, 1., image)
+	require.Equal(t, 1., video)
+	require.Equal(t, int64(31), repo.gotUserID)
+	key.User = nil
+	text, image, video = deps.rates(ctx, key, "model")
+	require.Equal(t, 1., text)
+	require.Equal(t, 1., image)
+	require.Equal(t, 1., video)
+	require.Equal(t, int64(31), repo.gotUserID)
+	gate := newProfitControlGate(ctx, group, group, time.Now(), lookup)
+	require.Equal(t, clampProfitControlThreshold(1), gate.threshold)
+
+	settled := resolveUsageRates(ctx, lookup, key, key.UserID, nil, 1, time.Now())
+	require.Equal(t, 1., settled.text)
+	require.Equal(t, 1., settled.image)
+	require.Equal(t, 1., settled.video)
+
+	personal := &APIKey{UserID: 12, User: &User{ID: 12}, GroupID: &group.ID, Group: group}
+	personalRepo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}
+	personalLookup := newUserGroupRateResolver(personalRepo, nil, time.Minute, nil, "").Resolve
+	personalRates := resolveUsageRates(context.Background(), personalLookup, personal, personal.UserID, nil, 1, time.Now())
+	require.Equal(t, .5, personalRates.text)
+	require.Equal(t, .5, personalRates.image)
+	require.Equal(t, .5, personalRates.video)
 }
