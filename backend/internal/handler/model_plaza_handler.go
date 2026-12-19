@@ -175,15 +175,18 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	var restrictPublicGroups bool
 	var userRates map[int64]float64
 	apiKey, _ := middleware.GetAPIKeyFromContext(c)
-	if authed {
+	canvasKey := authed && apiKey != nil && apiKey.Source == service.APIKeySourceCanvas
+	if authed && !canvasKey {
 		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
 		if err != nil {
 			// 可见性数据拿不到时不能静默降级成匿名视图（会错漏专属分组），直接报错。
 			response.ErrorFrom(c, err)
 			return
 		}
+	}
+	if authed {
 		if rateUserID := apiKey.RateUserID(subject.UserID); rateUserID > 0 {
-			userRates, err = h.apiKeyService.GetUserGroupRates(c.Request.Context(), rateUserID)
+			userRates, err = h.apiKeyService.PlazaGroupRates(c.Request.Context(), rateUserID)
 			if err != nil {
 				// 专属倍率仅是展示增强，失败降级为分组默认倍率。
 				slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", rateUserID)
@@ -195,6 +198,11 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
 	if apiKey != nil {
 		switch {
+		case canvasKey:
+			visible = nil
+			if apiKey.GroupID != nil {
+				visible = filterPlazaBoundGroup(groups, *apiKey.GroupID)
+			}
 		case apiKey.TeamID != nil:
 			// 团队 Key 按所有者取价，只展示成员可见的绑定标准分组。
 			visible = filterPlazaTeamKeyGroups(visible, apiKey.GroupID)
@@ -226,6 +234,9 @@ func filterPlazaVisibleGroups(
 ) []service.PlazaGroup {
 	visible := make([]service.PlazaGroup, 0, len(groups))
 	for _, g := range groups {
+		if g.HiddenFromUsers {
+			continue
+		}
 		if g.IsExclusive || (restrictPublicGroups && allowedGroups != nil) {
 			if allowedGroups == nil {
 				continue

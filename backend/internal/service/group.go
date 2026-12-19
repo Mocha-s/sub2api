@@ -16,12 +16,15 @@ type GroupCodexModelsManifestConfig = domain.GroupCodexModelsManifestConfig
 type ReasoningEffortMapping = domain.ReasoningEffortMapping
 
 type Group struct {
-	ID             int64
-	Name           string
-	Description    string
-	I18n           GroupI18n // 名称与描述的界面语言译文；缺失的语言沿用 Name/Description
-	Platform       string
-	RateMultiplier float64
+	HiddenFromUsers bool
+	ManagedBy       string
+	ExternalKey     *string
+	ID              int64
+	Name            string
+	Description     string
+	I18n            GroupI18n // 名称与描述的界面语言译文；缺失的语言沿用 Name/Description
+	Platform        string
+	RateMultiplier  float64
 	// DynamicRateBillingEnabled preserves production managed-account pricing
 	// when a Composite request resolves to a target group.
 	DynamicRateBillingEnabled bool
@@ -150,6 +153,10 @@ type Group struct {
 // surfaced and bound to accounts while running in simple mode.
 func IsGroupBindableInSimpleMode(group *Group) bool {
 	return group != nil && group.Platform != PlatformComposite
+}
+
+func (g *Group) IsCanvasManaged() bool {
+	return g != nil && (g.HiddenFromUsers || g.ManagedBy == GroupManagedByCanvas)
 }
 
 func (g *Group) IsActive() bool {

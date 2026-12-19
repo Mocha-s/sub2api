@@ -38,14 +38,24 @@ func UserFromServiceShallow(u *service.User) *User {
 }
 
 func UserFromService(u *service.User) *User {
+	return userFromService(u, false)
+}
+
+func userFromService(u *service.User, admin bool) *User {
 	if u == nil {
 		return nil
 	}
 	out := UserFromServiceShallow(u)
+	if !admin && u.VisibleAllowedGroups != nil {
+		out.AllowedGroups = u.VisibleAllowedGroups
+	}
 	if len(u.APIKeys) > 0 {
 		out.APIKeys = make([]APIKey, 0, len(u.APIKeys))
 		for i := range u.APIKeys {
 			k := u.APIKeys[i]
+			if !admin && k.Source == service.APIKeySourceCanvas {
+				continue
+			}
 			out.APIKeys = append(out.APIKeys, *APIKeyFromService(&k))
 		}
 	}
@@ -65,7 +75,7 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 	if u == nil {
 		return nil
 	}
-	base := UserFromService(u)
+	base := userFromService(u, true)
 	if base == nil {
 		return nil
 	}
@@ -85,6 +95,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	out := &APIKey{
 		ID:                 k.ID,
 		UserID:             k.UserID,
+		Source:             k.Source,
 		Key:                k.Key,
 		Name:               k.Name,
 		GroupID:            k.GroupID,
@@ -150,6 +161,9 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 	out := &AdminGroup{
 		Group:                       groupFromServiceBase(g),
 		DynamicRateBillingEnabled:   g.DynamicRateBillingEnabled,
+		HiddenFromUsers:             g.HiddenFromUsers,
+		ManagedBy:                   g.ManagedBy,
+		ExternalKey:                 g.ExternalKey,
 		ForceOpenAIFast:             g.ForceOpenAIFast,
 		FreeOpenAIFast:              g.FreeOpenAIFast,
 		ProfitControlEnabled:        g.ProfitControlEnabled,
@@ -767,6 +781,22 @@ func UsageLogFromService(l *service.UsageLog) *UsageLog {
 		return nil
 	}
 	u := usageLogFromServiceUser(l)
+	if l.APIKey != nil && l.APIKey.Source == service.APIKeySourceCanvas {
+		u.APIKey = nil
+		u.APIKeyID = 0
+	}
+	if l.Group != nil && l.Group.HiddenFromUsers {
+		u.GroupID = nil
+		u.Group = &Group{Name: "Studio"}
+		if u.APIKey != nil {
+			u.APIKey.GroupID = nil
+			u.APIKey.Group = nil
+		}
+		if u.Subscription != nil {
+			u.Subscription.GroupID = 0
+			u.Subscription.Group = nil
+		}
+	}
 	if service.IsCanvasVideoStrategyID(u.Model) {
 		u.AccountID = 0
 	}

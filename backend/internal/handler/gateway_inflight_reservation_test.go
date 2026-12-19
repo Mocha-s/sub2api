@@ -234,3 +234,5 @@ func TestReserveInflightBalance_DisabledStillFreezesDynamicRate(t *testing.T) {
 		})
 	}
 }
+
+func testPtr(v float64) *float64 { return &v }

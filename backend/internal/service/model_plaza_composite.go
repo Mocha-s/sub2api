@@ -80,7 +80,8 @@ func (g *PlazaGroup) modelRate(pricing *ChannelModelPricing) *float64 {
 }
 
 func (s *ModelPlazaService) compositeResolution(ctx context.Context, g *Group, byGroup map[int64]*PlazaGroup) (*plazaCompositeResolution, error) {
-	key := strconv.FormatInt(g.ID, 10)
+	// A managed upsert also updates the group timestamp, invalidating routes on every replica.
+	key := strconv.FormatInt(g.ID, 10) + ":" + strconv.FormatInt(g.UpdatedAt.UnixNano(), 10)
 	if s.compositeCache != nil {
 		if cached, ok := s.compositeCache.Get(key); ok {
 			res, _ := cached.(*plazaCompositeResolution)

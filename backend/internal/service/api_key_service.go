@@ -490,6 +490,9 @@ func (s *APIKeyService) incrementAPIKeyErrorCount(ctx context.Context, userID in
 // 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑
 func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group *Group) bool {
 	// 订阅类型分组：需要有效订阅
+	if group.HiddenFromUsers {
+		return false
+	}
 	if group.IsSubscriptionType() {
 		_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
 		return err == nil // 有有效订阅则允许
@@ -581,6 +584,7 @@ func newAPIKey(userID int64, req CreateAPIKeyRequest) *APIKey {
 	// 创建API Key记录
 	apiKey := &APIKey{
 		UserID:      userID,
+		Source:      APIKeySourceUser,
 		Name:        html.EscapeString(req.Name),
 		GroupID:     req.GroupID,
 		Status:      StatusActive,
@@ -604,6 +608,7 @@ func newAPIKey(userID int64, req CreateAPIKeyRequest) *APIKey {
 
 // List 获取用户的API Key列表
 func (s *APIKeyService) List(ctx context.Context, userID int64, params pagination.PaginationParams, filters APIKeyListFilters) ([]APIKey, *pagination.PaginationResult, error) {
+	filters.ExcludeCanvas = true
 	if normalizedAPIKeySortBy(params.SortBy) == apiKeySortCurrentConcurrency {
 		return s.listByCurrentConcurrency(ctx, userID, params, filters)
 	}
@@ -733,7 +738,7 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 	if err != nil {
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
-	if apiKey == nil || apiKey.TeamID != nil {
+	if apiKey == nil || apiKey.Source == APIKeySourceCanvas || apiKey.TeamID != nil {
 		return nil, ErrAPIKeyNotFound
 	}
 	s.compileAPIKeyIPRules(apiKey)
@@ -815,7 +820,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
 
-	if apiKey == nil || apiKey.TeamID != nil {
+	if apiKey == nil || apiKey.Source == APIKeySourceCanvas || apiKey.TeamID != nil {
 		return nil, ErrAPIKeyNotFound
 	}
 	// 验证所有权
@@ -1010,7 +1015,7 @@ func (s *APIKeyService) ValidateKey(ctx context.Context, key string) (*APIKey, *
 	}
 
 	// 检查API Key状态
-	if !apiKey.IsActive() {
+	if !apiKey.IsActive() || apiKey.IsExpired() {
 		return nil, nil, infraerrors.Unauthorized("API_KEY_INACTIVE", "api key is not active")
 	}
 
@@ -1117,6 +1122,9 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 // canUserBindGroupInternal 内部方法，检查用户是否可以绑定分组（使用预加载的订阅数据）
 func (s *APIKeyService) canUserBindGroupInternal(user *User, group *Group, subscribedGroupIDs map[int64]bool) bool {
 	// 订阅类型分组：需要有效订阅
+	if group.HiddenFromUsers {
+		return false
+	}
 	if group.IsSubscriptionType() {
 		return subscribedGroupIDs[group.ID]
 	}
@@ -1153,12 +1161,59 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 	for _, sub := range subscriptions {
 		allowed[sub.GroupID] = struct{}{}
 	}
+	if len(allowed) > 0 {
+		hidden, err := s.hiddenGroupIDs(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, id := range hidden {
+			delete(allowed, id)
+		}
+	}
 	return allowed, user.RestrictPublicGroups, nil
 }
 
 // GetUserGroupRates 获取用户的专属分组倍率配置
 // 返回 map[groupID]rateMultiplier
 func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
+	rates, err := s.PlazaGroupRates(ctx, userID)
+	if err != nil || len(rates) == 0 {
+		return rates, err
+	}
+	hidden, err := s.hiddenGroupIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range hidden {
+		delete(rates, id)
+	}
+	return rates, nil
+}
+
+func (s *APIKeyService) hiddenGroupIDs(ctx context.Context) ([]int64, error) {
+	if s.groupRepo == nil {
+		return nil, nil
+	}
+	if repo, ok := s.groupRepo.(interface {
+		HiddenGroupIDs(context.Context) ([]int64, error)
+	}); ok {
+		return repo.HiddenGroupIDs(ctx)
+	}
+	groups, err := s.groupRepo.ListActive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var hidden []int64
+	for _, g := range groups {
+		if g.HiddenFromUsers {
+			hidden = append(hidden, g.ID)
+		}
+	}
+	return hidden, nil
+}
+
+// PlazaGroupRates includes internal targets for calculating prices. Never expose this map directly.
+func (s *APIKeyService) PlazaGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
 	if s.userGroupRateRepo == nil {
 		return nil, nil
 	}

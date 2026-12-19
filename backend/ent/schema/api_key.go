@@ -34,6 +34,7 @@ func (APIKey) Mixin() []ent.Mixin {
 func (APIKey) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int64("user_id"),
+		field.String("source").MaxLen(32).Default(domain.APIKeySourceUser),
 		field.Int64("team_id").Optional().Nillable(),
 		field.String("team_key_hash").MaxLen(64).Optional().Nillable(),
 		field.String("team_key_prefix").MaxLen(24).Optional().Nillable(),
@@ -42,7 +43,7 @@ func (APIKey) Fields() []ent.Field {
 			NotEmpty().
 			Unique(),
 		field.String("name").
-			MaxLen(100).
+			MaxRuneLen(100).
 			NotEmpty(),
 		field.Int64("group_id").
 			Optional().
@@ -147,5 +148,11 @@ func (APIKey) Indexes() []ent.Index {
 		// Index for quota queries
 		index.Fields("quota", "quota_used"),
 		index.Fields("expires_at"),
+		index.Fields("user_id", "group_id", "source").
+			StorageKey("idx_api_keys_user_group_source_active").
+			Annotations(entsql.IndexWhere("deleted_at IS NULL")),
+		index.Fields("team_id", "user_id", "group_id", "source").
+			StorageKey("idx_api_keys_team_user_group_source_active").
+			Annotations(entsql.IndexWhere("deleted_at IS NULL AND team_id IS NOT NULL")),
 	}
 }

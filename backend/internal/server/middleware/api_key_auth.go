@@ -173,15 +173,17 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
 		canvasRead := IsCanvasVideoParentRead(c)
-		if canvasRead && (apiKey.IsExpired() || apiKey.Status == service.StatusAPIKeyExpired) {
+		disabledRead := apiKey.Group != nil && !apiKey.Group.IsActive() && isInFlightTaskRead(c)
+		if (canvasRead || disabledRead) && (apiKey.IsExpired() || apiKey.Status == service.StatusAPIKeyExpired) {
 			AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
 			return
 		}
-		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || canvasRead
+		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || canvasRead || disabledRead
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
-		if apiKey.TeamID != nil && (cfg.RunMode == config.RunModeSimple || !service.TeamGatewayGroupAllowed(apiKey.Group) || !hasActiveTeamPrincipal(apiKey)) {
+		teamGroupAllowed := service.TeamGatewayGroupAllowed(apiKey.Group) || disabledRead && apiKey.Group.SubscriptionType == service.SubscriptionTypeStandard
+		if apiKey.TeamID != nil && (cfg.RunMode == config.RunModeSimple || !teamGroupAllowed || !hasActiveTeamPrincipal(apiKey)) {
 			AbortWithError(c, 403, "TEAM_GROUP_NOT_SUPPORTED", "Team keys require an active wallet group in standard mode")
 			return
 		}
@@ -449,9 +451,25 @@ func apiKeyBalanceBelowAuthThreshold(balance float64, _ *config.Config) bool {
 	return balance <= 0
 }
 
+func isInFlightTaskRead(c *gin.Context) bool {
+	if IsCanvasVideoParentRead(c) || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) {
+		return true
+	}
+	if c.Request.Method != http.MethodGet {
+		return false
+	}
+	path := strings.TrimPrefix(c.Request.URL.Path, "/v1")
+	id, ok := strings.CutPrefix(path, "/videos/")
+	if !ok {
+		id, ok = strings.CutPrefix(path, "/video/generations/")
+	}
+	id = strings.TrimSuffix(id, "/content")
+	return ok && id != "" && !strings.Contains(id, "/")
+}
+
 func abortIfAPIKeyGroupUnavailable(c *gin.Context, apiKey *service.APIKey) bool {
 	code, message, ok := validateAPIKeyGroupAvailable(apiKey)
-	if ok {
+	if ok || code == "GROUP_DISABLED" && isInFlightTaskRead(c) {
 		return false
 	}
 	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonAPIKeyGroupUnavailable)
@@ -479,6 +497,12 @@ func validateAPIKeyGroupAllowed(apiKey *service.APIKey) bool {
 		return true
 	}
 	group := apiKey.Group
+	if apiKey.Source == service.APIKeySourceCanvas && group.IsCanvasManaged() {
+		return true
+	}
+	if group.HiddenFromUsers {
+		return false
+	}
 	if group.IsSubscriptionType() {
 		return true
 	}

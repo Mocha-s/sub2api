@@ -1748,8 +1748,9 @@ type APIKeyAuthCacheConfig struct {
 
 // CanvasConfig 指向管理员已配置的分组，0 表示该用途不可用。
 type CanvasConfig struct {
-	LoginGroupID    int64 `mapstructure:"login_group_id"`
-	FallbackGroupID int64 `mapstructure:"fallback_group_id"`
+	ServiceKey      string `mapstructure:"service_key"`
+	LoginGroupID    int64  `mapstructure:"login_group_id"`
+	FallbackGroupID int64  `mapstructure:"fallback_group_id"`
 }
 
 // APIKeyCreateConfig 用户创建 API Key 的防滥用限制（0 表示不限制）
@@ -2412,6 +2413,7 @@ func setDefaults() {
 	viper.SetDefault("api_key_auth_cache.invalid_abuse.window_seconds", 60)
 	viper.SetDefault("api_key_auth_cache.invalid_abuse.block_seconds", 60)
 	viper.SetDefault("api_key_auth_cache.invalid_abuse.capacity", 16384)
+	viper.SetDefault("canvas.service_key", "")
 	viper.SetDefault("canvas.login_group_id", 0)
 	viper.SetDefault("canvas.fallback_group_id", 0)
 	viper.SetDefault("api_key_create.max_active_per_user", 200)

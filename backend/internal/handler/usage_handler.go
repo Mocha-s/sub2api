@@ -105,6 +105,9 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			return nil, false
 		}
 		groupID = id
+		if response.ErrorFrom(c, h.usageService.ValidateUserFilters(c.Request.Context(), groupID, 0)) {
+			return nil, false
+		}
 	}
 
 	var requestType *int16
@@ -315,6 +318,9 @@ func (h *UsageHandler) ListErrors(c *gin.Context) {
 			return
 		}
 		if n > 0 {
+			if response.ErrorFrom(c, h.usageService.ValidateUserFilters(c.Request.Context(), 0, n)) {
+				return
+			}
 			filter.APIKeyID = &n
 		}
 	}
@@ -596,6 +602,10 @@ func userModelStatsFromUsageStats(stats []usagestats.ModelStat) []userModelStat 
 func userGroupStatsFromUsageStats(stats []usagestats.GroupStat) []userGroupStat {
 	out := make([]userGroupStat, 0, len(stats))
 	for _, stat := range stats {
+		if stat.HiddenFromUsers {
+			stat.GroupID = 0
+			stat.GroupName = "Studio"
+		}
 		out = append(out, userGroupStat{
 			GroupID:     stat.GroupID,
 			GroupName:   stat.GroupName,

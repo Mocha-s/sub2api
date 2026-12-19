@@ -269,8 +269,6 @@ func TestToModelPlazaGroupDTO_LongContextTiersAndBasis(t *testing.T) {
 	require.Contains(t, first, "cache_write_price", "区间 DTO 字段齐全（nil 输出 null）")
 }
 
-func testPtr(v float64) *float64 { return &v }
-
 func TestToModelPlazaGroupDTO_TimePricing(t *testing.T) {
 	g := service.PlazaGroup{
 		ID: 4, Name: "cn", Platform: "deepseek", SubscriptionType: "standard", RateMultiplier: 1,
@@ -459,4 +457,54 @@ func TestToModelPlazaModelStatus(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.JSONEq(t, `{"level":"down","success_rate":0,"completion_seconds":763,"completion_statistic":"p50","history":{"kind":"health","states":["unknown","down"]},"window_minutes":1440,"updated_at":"0001-01-01T00:00:00Z"}`, string(raw))
+}
+
+func TestCanvasPlazaBoundGroupOnly(t *testing.T) {
+	groups := plazaVaryGroupRepo{groups: []service.Group{
+		{ID: 41, Platform: service.PlatformComposite, SubscriptionType: "standard", HiddenFromUsers: true, IsExclusive: true},
+		{ID: 42, Platform: service.PlatformComposite, SubscriptionType: "standard", HiddenFromUsers: true},
+		{ID: 43, Platform: service.PlatformOpenAI, SubscriptionType: "standard"},
+	}}
+	ch := service.Channel{ID: 1, Status: "active", GroupIDs: []int64{41, 42, 43}, ModelPricing: []service.ChannelModelPricing{{
+		Platform: service.PlatformOpenAI, Models: []string{"gpt-5.5"}, BillingMode: service.BillingModeToken, InputPrice: testPtr(3e-6),
+	}}}
+	plaza := service.NewModelPlazaService(plazaVaryChannelRepo{channels: []service.Channel{ch}}, groups, nil, nil, nil, nil)
+	cfg := &config.Config{}
+	keys := service.NewAPIKeyService(nil, plazaMemberRepo{}, groups, &canvasHandlerSubRepo{}, plazaRatesRepo{}, nil, cfg)
+	h := NewModelPlazaHandler(plaza, keys, service.NewSettingService(plazaVarySettingRepo{}, cfg))
+	id := int64(41)
+	for _, tc := range []struct {
+		name string
+		key  *service.APIKey
+		want int64
+	}{
+		{"anonymous", nil, 43}, {"jwt", nil, 0}, {"ordinary", &service.APIKey{GroupID: &id}, 0},
+		{"unbound", &service.APIKey{Source: "canvas"}, 0},
+		{"personal", &service.APIKey{GroupID: &id, Source: "canvas"}, 41},
+		{"team", &service.APIKey{GroupID: &id, Source: "canvas", TeamID: new(int64(2)), Team: &service.Team{OwnerUserID: 2}}, 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("GET", "/api/v1/model-plaza", nil)
+			if tc.name != "anonymous" {
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+			}
+			if tc.key != nil {
+				c.Set(string(middleware.ContextKeyAPIKey), tc.key)
+			}
+			h.Get(c)
+			require.Equal(t, 200, w.Code)
+			var resp struct{ Data modelPlazaResponse }
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			if tc.want == 0 {
+				require.Empty(t, resp.Data.Groups)
+				return
+			}
+			require.Len(t, resp.Data.Groups, 1)
+			require.Equal(t, tc.want, resp.Data.Groups[0].ID)
+			require.Len(t, resp.Data.Groups[0].Models, 1)
+			require.NotNil(t, resp.Data.Groups[0].Models[0].Pricing)
+		})
+	}
 }

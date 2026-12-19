@@ -176,21 +176,32 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	return nil
 }
 
+func userWithAllowedGroups(ctx context.Context, m *dbent.User) (*service.User, error) {
+	groups, err := m.QueryAllowedGroups().Select(dbgroup.FieldID, dbgroup.FieldHiddenFromUsers).
+		Order(dbent.Asc(dbgroup.FieldID)).All(mixins.SkipSoftDelete(ctx))
+	if err != nil {
+		return nil, err
+	}
+	out := userEntityToService(m)
+	if len(groups) > 0 {
+		out.VisibleAllowedGroups = make([]int64, 0, len(groups))
+		for _, g := range groups {
+			out.AllowedGroups = append(out.AllowedGroups, g.ID)
+			if !g.HiddenFromUsers {
+				out.VisibleAllowedGroups = append(out.VisibleAllowedGroups, g.ID)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, error) {
 	m, err := r.client.User.Query().Where(dbuser.IDEQ(id)).Only(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
 
-	out := userEntityToService(m)
-	groups, err := r.loadAllowedGroups(ctx, []int64{id})
-	if err != nil {
-		return nil, err
-	}
-	if v, ok := groups[id]; ok {
-		out.AllowedGroups = v
-	}
-	return out, nil
+	return userWithAllowedGroups(ctx, m)
 }
 
 func (r *userRepository) GetByIDIncludeDeleted(ctx context.Context, id int64) (*service.User, error) {
@@ -199,15 +210,7 @@ func (r *userRepository) GetByIDIncludeDeleted(ctx context.Context, id int64) (*
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
-	out := userEntityToService(m)
-	groups, err := r.loadAllowedGroups(ctx, []int64{id})
-	if err != nil {
-		return nil, err
-	}
-	if v, ok := groups[id]; ok {
-		out.AllowedGroups = v
-	}
-	return out, nil
+	return userWithAllowedGroups(ctx, m)
 }
 
 func (r *userRepository) GetByEmail(ctx context.Context, email string) (*service.User, error) {
@@ -226,15 +229,7 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*service
 	}
 	m := matches[0]
 
-	out := userEntityToService(m)
-	groups, err := r.loadAllowedGroups(ctx, []int64{m.ID})
-	if err != nil {
-		return nil, err
-	}
-	if v, ok := groups[m.ID]; ok {
-		out.AllowedGroups = v
-	}
-	return out, nil
+	return userWithAllowedGroups(ctx, m)
 }
 
 func (r *userRepository) Update(ctx context.Context, userIn *service.User, fields service.UserUpdateFields) error {
@@ -1452,15 +1447,7 @@ func (r *userRepository) GetFirstAdmin(ctx context.Context) (*service.User, erro
 		return nil, translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
 
-	out := userEntityToService(m)
-	groups, err := r.loadAllowedGroups(ctx, []int64{m.ID})
-	if err != nil {
-		return nil, err
-	}
-	if v, ok := groups[m.ID]; ok {
-		out.AllowedGroups = v
-	}
-	return out, nil
+	return userWithAllowedGroups(ctx, m)
 }
 
 func (r *userRepository) loadAllowedGroups(ctx context.Context, userIDs []int64) (map[int64][]int64, error) {

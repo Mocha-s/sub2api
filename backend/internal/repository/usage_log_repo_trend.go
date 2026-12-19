@@ -543,7 +543,7 @@ func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, start
 	query := `
 		SELECT
 			COALESCE(ul.group_id, 0) as group_id,
-			COALESCE(g.name, '') as group_name,
+			COALESCE(g.name, '') as group_name, COALESCE(g.hidden_from_users,false),
 			COUNT(*) as requests,
 			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) as total_tokens,
 			COALESCE(SUM(ul.total_cost), 0) as cost,
@@ -587,7 +587,7 @@ func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, start
 	if upstreamModelMismatch != nil {
 		query += " AND " + upstreamModelMismatchCondition("ul.upstream_model_mismatch", *upstreamModelMismatch)
 	}
-	query += " GROUP BY ul.group_id, g.name ORDER BY total_tokens DESC"
+	query += " GROUP BY ul.group_id, g.name, g.hidden_from_users ORDER BY total_tokens DESC"
 
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -606,6 +606,7 @@ func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, start
 		if err := rows.Scan(
 			&row.GroupID,
 			&row.GroupName,
+			&row.HiddenFromUsers,
 			&row.Requests,
 			&row.TotalTokens,
 			&row.Cost,

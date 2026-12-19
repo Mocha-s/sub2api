@@ -125,6 +125,7 @@ func registerRoutes(
 
 	// 注册各模块路由
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
+	routes.RegisterCanvasServiceRoutes(v1, h.CanvasService, cfg)
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
 	routes.RegisterTeamRoutes(v1, h, jwtAuth, optionalJWTAuth, auditLog, settingService, panelRateLimiter, cfg, redisClient)
 	routes.RegisterModelPlazaRoutes(v1, h, apiKeyService, optionalJWTAuth, settingService, panelRateLimiter)

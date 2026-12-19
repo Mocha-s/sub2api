@@ -6,6 +6,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
+const (
+	APIKeySourceUser     = domain.APIKeySourceUser
+	APIKeySourceCanvas   = domain.APIKeySourceCanvas
+	GroupManagedByCanvas = domain.GroupManagedByCanvas
+)
+
 // Status constants
 const (
 	StatusActive   = domain.StatusActive

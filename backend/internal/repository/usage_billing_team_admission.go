@@ -104,7 +104,9 @@ func checkTeamBillingAdmissionTx(ctx context.Context, tx *sql.Tx, key *service.A
 			AND EXISTS (SELECT 1 FROM settings WHERE key=$7 AND value='true')
 			AND EXISTS (SELECT 1 FROM users u JOIN groups g ON g.id=$5 WHERE u.id=k.user_id
 				AND u.status='active' AND u.deleted_at IS NULL AND g.status='active' AND g.deleted_at IS NULL AND g.subscription_type=$8
-				AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))
+				AND ((k.source='canvas' AND (g.hidden_from_users OR g.managed_by='canvas'))
+                 OR (NOT g.hidden_from_users AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups)
+                 OR EXISTS (SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id)))))
 			AND EXISTS (SELECT 1 FROM groups WHERE id=$6 AND status='active' AND deleted_at IS NULL AND subscription_type=$8)`, key.ID, key.UserID, *key.TeamID, key.TeamKeyHash, salesGroupID, targetGroupID, service.SettingKeyTeamsEnabled, service.SubscriptionTypeStandard).
 		Scan(&keyLimit, &keyUsage, &limit5h, &limit1d, &limit7d, &used5h, &used1d, &used7d)
 	if errors.Is(err, sql.ErrNoRows) {

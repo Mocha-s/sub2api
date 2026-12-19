@@ -72,6 +72,20 @@ func (_u *APIKeyUpdate) SetNillableUserID(v *int64) *APIKeyUpdate {
 	return _u
 }
 
+// SetSource sets the "source" field.
+func (_u *APIKeyUpdate) SetSource(v string) *APIKeyUpdate {
+	_u.mutation.SetSource(v)
+	return _u
+}
+
+// SetNillableSource sets the "source" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableSource(v *string) *APIKeyUpdate {
+	if v != nil {
+		_u.SetSource(*v)
+	}
+	return _u
+}
+
 // SetTeamID sets the "team_id" field.
 func (_u *APIKeyUpdate) SetTeamID(v int64) *APIKeyUpdate {
 	_u.mutation.ResetTeamID()
@@ -612,6 +626,11 @@ func (_u *APIKeyUpdate) defaults() error {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *APIKeyUpdate) check() error {
+	if v, ok := _u.mutation.Source(); ok {
+		if err := apikey.SourceValidator(v); err != nil {
+			return &ValidationError{Name: "source", err: fmt.Errorf(`ent: validator failed for field "APIKey.source": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.TeamKeyHash(); ok {
 		if err := apikey.TeamKeyHashValidator(v); err != nil {
 			return &ValidationError{Name: "team_key_hash", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_key_hash": %w`, err)}
@@ -663,6 +682,9 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.DeletedAtCleared() {
 		_spec.ClearField(apikey.FieldDeletedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.Source(); ok {
+		_spec.SetField(apikey.FieldSource, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.TeamID(); ok {
 		_spec.SetField(apikey.FieldTeamID, field.TypeInt64, value)
@@ -953,6 +975,20 @@ func (_u *APIKeyUpdateOne) SetUserID(v int64) *APIKeyUpdateOne {
 func (_u *APIKeyUpdateOne) SetNillableUserID(v *int64) *APIKeyUpdateOne {
 	if v != nil {
 		_u.SetUserID(*v)
+	}
+	return _u
+}
+
+// SetSource sets the "source" field.
+func (_u *APIKeyUpdateOne) SetSource(v string) *APIKeyUpdateOne {
+	_u.mutation.SetSource(v)
+	return _u
+}
+
+// SetNillableSource sets the "source" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableSource(v *string) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetSource(*v)
 	}
 	return _u
 }
@@ -1510,6 +1546,11 @@ func (_u *APIKeyUpdateOne) defaults() error {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *APIKeyUpdateOne) check() error {
+	if v, ok := _u.mutation.Source(); ok {
+		if err := apikey.SourceValidator(v); err != nil {
+			return &ValidationError{Name: "source", err: fmt.Errorf(`ent: validator failed for field "APIKey.source": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.TeamKeyHash(); ok {
 		if err := apikey.TeamKeyHashValidator(v); err != nil {
 			return &ValidationError{Name: "team_key_hash", err: fmt.Errorf(`ent: validator failed for field "APIKey.team_key_hash": %w`, err)}
@@ -1578,6 +1619,9 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if _u.mutation.DeletedAtCleared() {
 		_spec.ClearField(apikey.FieldDeletedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.Source(); ok {
+		_spec.SetField(apikey.FieldSource, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.TeamID(); ok {
 		_spec.SetField(apikey.FieldTeamID, field.TypeInt64, value)

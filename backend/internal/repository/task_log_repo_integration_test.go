@@ -264,6 +264,8 @@ func TestTaskLogTeamVisibilityAndResults(t *testing.T) {
 		require.NoError(t, err)
 	}
 	exec(`INSERT INTO team_members (team_id,user_id,role) VALUES ($1,$2,'member'),($1,$3,'admin')`, team.ID, member.userID, other.userID)
+	exec(`UPDATE groups SET hidden_from_users=true,status='inactive' WHERE id=$1`, member.groupID)
+	exec(`UPDATE api_keys SET source='canvas' WHERE id=$1`, member.apiKeyID)
 	exec(`UPDATE api_keys SET team_id=$1 WHERE id IN ($2,$3)`, team.ID, owner.apiKeyID, member.apiKeyID)
 	exec(`UPDATE video_tasks SET status='in_progress',progress=47 WHERE public_task_id=$1`, member.publicID)
 	batchID, imageID := "batch_"+uuid.NewString(), "img_"+uuid.NewString()

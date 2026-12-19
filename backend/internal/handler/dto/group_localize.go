@@ -17,6 +17,7 @@ func (g *Group) Localized(acceptLanguage string) *Group {
 // Localized 本地化 API Key 所属分组并返回自身。
 func (k *APIKey) Localized(acceptLanguage string) *APIKey {
 	if k != nil {
+		k.Source = "" // Management metadata is only exposed in admin responses.
 		k.Group.Localized(acceptLanguage)
 	}
 	return k

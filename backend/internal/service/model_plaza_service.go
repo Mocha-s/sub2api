@@ -47,6 +47,7 @@ type PlazaModel struct {
 // 支持模型（普通分组按分组平台隔离，Composite 分组展开关联渠道已配置的
 // 具体平台），与「可用渠道」页口径一致。
 type PlazaGroup struct {
+	HiddenFromUsers    bool
 	FixedMediaPrice    bool
 	ID                 int64
 	Name               string
@@ -148,6 +149,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		g := &groups[i]
 		byGroup[g.ID] = &PlazaGroup{
 			ID:                        g.ID,
+			HiddenFromUsers:           g.HiddenFromUsers,
 			Name:                      g.Name,
 			Description:               g.Description,
 			I18n:                      g.I18n,

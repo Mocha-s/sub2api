@@ -65,6 +65,9 @@ func (r *apiKeyRepository) create(ctx context.Context, client *dbent.Client, key
 		SetRateLimit1d(key.RateLimit1d).
 		SetRateLimit7d(key.RateLimit7d)
 
+	if key.Source != "" {
+		builder.SetSource(key.Source)
+	}
 	if key.TeamID != nil {
 		// Legacy readers compare key literally. HTTP headers cannot carry a newline and query credentials are trimmed.
 		builder.SetTeamID(*key.TeamID).SetTeamKeyHash(key.TeamKeyHash).SetTeamKeyPrefix(key.TeamKeyPrefix).SetKey("\nteam:" + key.TeamKeyHash + "\n")
@@ -79,6 +82,7 @@ func (r *apiKeyRepository) create(ctx context.Context, client *dbent.Client, key
 	created, err := builder.Save(ctx)
 	if err == nil {
 		key.ID = created.ID
+		key.Source = created.Source
 		key.LastUsedAt = created.LastUsedAt
 		key.CreatedAt = created.CreatedAt
 		key.UpdatedAt = created.UpdatedAt
@@ -108,7 +112,7 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 //   - 适用于删除等只需 key 与用户 ID 的场景
 func (r *apiKeyRepository) GetKeyAndOwnerID(ctx context.Context, id int64) (string, int64, error) {
 	m, err := r.activeQuery().
-		Where(apikey.IDEQ(id), apikey.TeamIDIsNil()).
+		Where(apikey.IDEQ(id), apikey.TeamIDIsNil(), apikey.SourceNEQ(service.APIKeySourceCanvas)).
 		Select(apikey.FieldKey, apikey.FieldUserID).
 		Only(ctx)
 	if err != nil {
@@ -160,7 +164,7 @@ func (r *apiKeyRepository) getForAuth(ctx context.Context, conditions ...predica
 	m, err := r.activeQuery().Where(conditions...).
 		Select(
 			apikey.FieldID,
-			apikey.FieldTeamID, apikey.FieldTeamKeyPrefix,
+			apikey.FieldTeamID, apikey.FieldTeamKeyPrefix, apikey.FieldSource,
 			apikey.FieldUserID,
 			apikey.FieldGroupID,
 			apikey.FieldName,
@@ -208,6 +212,7 @@ func (r *apiKeyRepository) getForAuth(ctx context.Context, conditions ...predica
 				group.FieldSubscriptionType,
 				group.FieldRateMultiplier,
 				group.FieldDynamicRateBillingEnabled,
+				group.FieldHiddenFromUsers, group.FieldManagedBy, group.FieldExternalKey,
 				group.FieldDailyLimitUsd,
 				group.FieldWeeklyLimitUsd,
 				group.FieldMonthlyLimitUsd,
@@ -478,6 +483,9 @@ func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service
 }
 
 func apiKeyListFiltered(q *dbent.APIKeyQuery, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
+	if filters.ExcludeCanvas {
+		q.Where(apikey.SourceNEQ(service.APIKeySourceCanvas))
+	}
 	if filters.Search != "" {
 		q = q.Where(apikey.Or(
 			apikey.NameContainsFold(filters.Search),
@@ -658,7 +666,7 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 	}
 
 	ids, err := r.client.APIKey.Query().
-		Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
+		Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.SourceNEQ(service.APIKeySourceCanvas), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
 		IDs(ctx)
 	if err != nil {
 		return nil, err
@@ -667,7 +675,7 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 }
 
 func (r *apiKeyRepository) CountByUserID(ctx context.Context, userID int64) (int64, error) {
-	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil()).Count(ctx)
+	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.SourceNEQ(service.APIKeySourceCanvas)).Count(ctx)
 	return int64(count), err
 }
 
@@ -943,6 +951,7 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 	out := &service.APIKey{
 		ID:            m.ID,
 		UserID:        m.UserID,
+		Source:        m.Source,
 		Key:           m.Key,
 		Name:          m.Name,
 		Status:        m.Status,
@@ -1043,6 +1052,9 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		Platform:                        g.Platform,
 		RateMultiplier:                  g.RateMultiplier,
 		DynamicRateBillingEnabled:       g.DynamicRateBillingEnabled,
+		HiddenFromUsers:                 g.HiddenFromUsers,
+		ManagedBy:                       g.ManagedBy,
+		ExternalKey:                     g.ExternalKey,
 		IsExclusive:                     g.IsExclusive,
 		Status:                          g.Status,
 		Hydrated:                        true,

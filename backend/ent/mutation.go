@@ -118,6 +118,7 @@ type APIKeyMutation struct {
 	created_at         *time.Time
 	updated_at         *time.Time
 	deleted_at         *time.Time
+	source             *string
 	team_id            *int64
 	addteam_id         *int64
 	team_key_hash      *string
@@ -416,6 +417,42 @@ func (m *APIKeyMutation) OldUserID(ctx context.Context) (v int64, err error) {
 // ResetUserID resets all changes to the "user_id" field.
 func (m *APIKeyMutation) ResetUserID() {
 	m.user = nil
+}
+
+// SetSource sets the "source" field.
+func (m *APIKeyMutation) SetSource(s string) {
+	m.source = &s
+}
+
+// Source returns the value of the "source" field in the mutation.
+func (m *APIKeyMutation) Source() (r string, exists bool) {
+	v := m.source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSource returns the old "source" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldSource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSource: %w", err)
+	}
+	return oldValue.Source, nil
+}
+
+// ResetSource resets all changes to the "source" field.
+func (m *APIKeyMutation) ResetSource() {
+	m.source = nil
 }
 
 // SetTeamID sets the "team_id" field.
@@ -1708,7 +1745,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 26)
+	fields := make([]string, 0, 27)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1720,6 +1757,9 @@ func (m *APIKeyMutation) Fields() []string {
 	}
 	if m.user != nil {
 		fields = append(fields, apikey.FieldUserID)
+	}
+	if m.source != nil {
+		fields = append(fields, apikey.FieldSource)
 	}
 	if m.team_id != nil {
 		fields = append(fields, apikey.FieldTeamID)
@@ -1803,6 +1843,8 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.DeletedAt()
 	case apikey.FieldUserID:
 		return m.UserID()
+	case apikey.FieldSource:
+		return m.Source()
 	case apikey.FieldTeamID:
 		return m.TeamID()
 	case apikey.FieldTeamKeyHash:
@@ -1864,6 +1906,8 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldDeletedAt(ctx)
 	case apikey.FieldUserID:
 		return m.OldUserID(ctx)
+	case apikey.FieldSource:
+		return m.OldSource(ctx)
 	case apikey.FieldTeamID:
 		return m.OldTeamID(ctx)
 	case apikey.FieldTeamKeyHash:
@@ -1944,6 +1988,13 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetUserID(v)
+		return nil
+	case apikey.FieldSource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSource(v)
 		return nil
 	case apikey.FieldTeamID:
 		v, ok := value.(int64)
@@ -2345,6 +2396,9 @@ func (m *APIKeyMutation) ResetField(name string) error {
 		return nil
 	case apikey.FieldUserID:
 		m.ResetUserID()
+		return nil
+	case apikey.FieldSource:
+		m.ResetSource()
 		return nil
 	case apikey.FieldTeamID:
 		m.ResetTeamID()
@@ -23273,6 +23327,9 @@ type GroupMutation struct {
 	i18n                                    *domain.GroupI18n
 	rate_multiplier                         *float64
 	addrate_multiplier                      *float64
+	hidden_from_users                       *bool
+	managed_by                              *string
+	external_key                            *string
 	dynamic_rate_billing_enabled            *bool
 	peak_rate_enabled                       *bool
 	peak_start                              *string
@@ -23782,6 +23839,127 @@ func (m *GroupMutation) AddedRateMultiplier() (r float64, exists bool) {
 func (m *GroupMutation) ResetRateMultiplier() {
 	m.rate_multiplier = nil
 	m.addrate_multiplier = nil
+}
+
+// SetHiddenFromUsers sets the "hidden_from_users" field.
+func (m *GroupMutation) SetHiddenFromUsers(b bool) {
+	m.hidden_from_users = &b
+}
+
+// HiddenFromUsers returns the value of the "hidden_from_users" field in the mutation.
+func (m *GroupMutation) HiddenFromUsers() (r bool, exists bool) {
+	v := m.hidden_from_users
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHiddenFromUsers returns the old "hidden_from_users" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldHiddenFromUsers(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHiddenFromUsers is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHiddenFromUsers requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHiddenFromUsers: %w", err)
+	}
+	return oldValue.HiddenFromUsers, nil
+}
+
+// ResetHiddenFromUsers resets all changes to the "hidden_from_users" field.
+func (m *GroupMutation) ResetHiddenFromUsers() {
+	m.hidden_from_users = nil
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (m *GroupMutation) SetManagedBy(s string) {
+	m.managed_by = &s
+}
+
+// ManagedBy returns the value of the "managed_by" field in the mutation.
+func (m *GroupMutation) ManagedBy() (r string, exists bool) {
+	v := m.managed_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldManagedBy returns the old "managed_by" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldManagedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldManagedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldManagedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManagedBy: %w", err)
+	}
+	return oldValue.ManagedBy, nil
+}
+
+// ResetManagedBy resets all changes to the "managed_by" field.
+func (m *GroupMutation) ResetManagedBy() {
+	m.managed_by = nil
+}
+
+// SetExternalKey sets the "external_key" field.
+func (m *GroupMutation) SetExternalKey(s string) {
+	m.external_key = &s
+}
+
+// ExternalKey returns the value of the "external_key" field in the mutation.
+func (m *GroupMutation) ExternalKey() (r string, exists bool) {
+	v := m.external_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExternalKey returns the old "external_key" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldExternalKey(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExternalKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExternalKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExternalKey: %w", err)
+	}
+	return oldValue.ExternalKey, nil
+}
+
+// ClearExternalKey clears the value of the "external_key" field.
+func (m *GroupMutation) ClearExternalKey() {
+	m.external_key = nil
+	m.clearedFields[group.FieldExternalKey] = struct{}{}
+}
+
+// ExternalKeyCleared returns if the "external_key" field was cleared in this mutation.
+func (m *GroupMutation) ExternalKeyCleared() bool {
+	_, ok := m.clearedFields[group.FieldExternalKey]
+	return ok
+}
+
+// ResetExternalKey resets all changes to the "external_key" field.
+func (m *GroupMutation) ResetExternalKey() {
+	m.external_key = nil
+	delete(m.clearedFields, group.FieldExternalKey)
 }
 
 // SetDynamicRateBillingEnabled sets the "dynamic_rate_billing_enabled" field.
@@ -27216,7 +27394,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 69)
+	fields := make([]string, 0, 72)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -27237,6 +27415,15 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.rate_multiplier != nil {
 		fields = append(fields, group.FieldRateMultiplier)
+	}
+	if m.hidden_from_users != nil {
+		fields = append(fields, group.FieldHiddenFromUsers)
+	}
+	if m.managed_by != nil {
+		fields = append(fields, group.FieldManagedBy)
+	}
+	if m.external_key != nil {
+		fields = append(fields, group.FieldExternalKey)
 	}
 	if m.dynamic_rate_billing_enabled != nil {
 		fields = append(fields, group.FieldDynamicRateBillingEnabled)
@@ -27446,6 +27633,12 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.I18n()
 	case group.FieldRateMultiplier:
 		return m.RateMultiplier()
+	case group.FieldHiddenFromUsers:
+		return m.HiddenFromUsers()
+	case group.FieldManagedBy:
+		return m.ManagedBy()
+	case group.FieldExternalKey:
+		return m.ExternalKey()
 	case group.FieldDynamicRateBillingEnabled:
 		return m.DynamicRateBillingEnabled()
 	case group.FieldPeakRateEnabled:
@@ -27593,6 +27786,12 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldI18n(ctx)
 	case group.FieldRateMultiplier:
 		return m.OldRateMultiplier(ctx)
+	case group.FieldHiddenFromUsers:
+		return m.OldHiddenFromUsers(ctx)
+	case group.FieldManagedBy:
+		return m.OldManagedBy(ctx)
+	case group.FieldExternalKey:
+		return m.OldExternalKey(ctx)
 	case group.FieldDynamicRateBillingEnabled:
 		return m.OldDynamicRateBillingEnabled(ctx)
 	case group.FieldPeakRateEnabled:
@@ -27774,6 +27973,27 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRateMultiplier(v)
+		return nil
+	case group.FieldHiddenFromUsers:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHiddenFromUsers(v)
+		return nil
+	case group.FieldManagedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetManagedBy(v)
+		return nil
+	case group.FieldExternalKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExternalKey(v)
 		return nil
 	case group.FieldDynamicRateBillingEnabled:
 		v, ok := value.(bool)
@@ -28572,6 +28792,9 @@ func (m *GroupMutation) ClearedFields() []string {
 	if m.FieldCleared(group.FieldDescription) {
 		fields = append(fields, group.FieldDescription)
 	}
+	if m.FieldCleared(group.FieldExternalKey) {
+		fields = append(fields, group.FieldExternalKey)
+	}
 	if m.FieldCleared(group.FieldDuplicateOperationID) {
 		fields = append(fields, group.FieldDuplicateOperationID)
 	}
@@ -28651,6 +28874,9 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldDescription:
 		m.ClearDescription()
+		return nil
+	case group.FieldExternalKey:
+		m.ClearExternalKey()
 		return nil
 	case group.FieldDuplicateOperationID:
 		m.ClearDuplicateOperationID()
@@ -28740,6 +28966,15 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldRateMultiplier:
 		m.ResetRateMultiplier()
+		return nil
+	case group.FieldHiddenFromUsers:
+		m.ResetHiddenFromUsers()
+		return nil
+	case group.FieldManagedBy:
+		m.ResetManagedBy()
+		return nil
+	case group.FieldExternalKey:
+		m.ResetExternalKey()
 		return nil
 	case group.FieldDynamicRateBillingEnabled:
 		m.ResetDynamicRateBillingEnabled()

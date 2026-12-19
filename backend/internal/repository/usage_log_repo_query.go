@@ -284,7 +284,7 @@ func (r *usageLogRepository) hydrateUsageLogAssociations(ctx context.Context, lo
 	if err != nil {
 		return err
 	}
-	apiKeys, err := r.loadAPIKeys(ctx, ids.apiKeyIDs)
+	apiKeys, err := r.loadAPIKeys(mixins.SkipSoftDelete(ctx), ids.apiKeyIDs)
 	if err != nil {
 		return err
 	}
@@ -292,7 +292,7 @@ func (r *usageLogRepository) hydrateUsageLogAssociations(ctx context.Context, lo
 	if err != nil {
 		return err
 	}
-	groups, err := r.loadGroups(ctx, ids.groupIDs)
+	groups, err := r.loadGroups(mixins.SkipSoftDelete(ctx), ids.groupIDs)
 	if err != nil {
 		return err
 	}
@@ -384,7 +384,7 @@ func (r *usageLogRepository) loadAPIKeys(ctx context.Context, ids []int64) (map[
 	if len(ids) == 0 {
 		return out, nil
 	}
-	models, err := r.client.APIKey.Query().Where(dbapikey.IDIn(ids...)).All(ctx)
+	models, err := r.client.APIKey.Query().Where(dbapikey.IDIn(ids...), dbapikey.Or(dbapikey.DeletedAtIsNil(), dbapikey.Source(service.APIKeySourceCanvas))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +414,7 @@ func (r *usageLogRepository) loadGroups(ctx context.Context, ids []int64) (map[i
 	if len(ids) == 0 {
 		return out, nil
 	}
-	models, err := r.client.Group.Query().Where(dbgroup.IDIn(ids...)).All(ctx)
+	models, err := r.client.Group.Query().Where(dbgroup.IDIn(ids...), dbgroup.Or(dbgroup.DeletedAtIsNil(), dbgroup.HiddenFromUsers(true))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
