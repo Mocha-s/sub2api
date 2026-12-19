@@ -55,7 +55,7 @@ func TestInflightRatesReserveForHighestManagedTargetAccount(t *testing.T) {
 	ctx := WithCompositeBillingGroup(context.Background(), group)
 	deps := inflightEstimateDeps{managedAccountRate: func(context.Context, *APIKey, string) float64 { return 1.45 }}
 
-	text, image, video := deps.rates(ctx, apiKey, "model")
+	text, image, video := deps.rates(ctx, apiKey, InflightEstimateRequest{Model: "model"})
 	require.InDelta(t, 1.45, text, 1e-12)
 	require.InDelta(t, 1.45, image, 1e-12)
 	require.InDelta(t, 1.45, video, 1e-12)
@@ -64,12 +64,12 @@ func TestInflightRatesReserveForHighestManagedTargetAccount(t *testing.T) {
 	personal := 2.
 	deps.userGroupRate = newUserGroupRateResolver(&userGroupRateResolverRepoStub{rate: &personal}, nil, time.Minute, nil, "").Resolve
 	group.ImageRateIndependent, group.ImageRateMultiplier = true, .25
-	text, image, video = deps.rates(ctx, apiKey, "model")
+	text, image, video = deps.rates(ctx, apiKey, InflightEstimateRequest{Model: "model"})
 	require.InDelta(t, 2.9, text, 1e-12)
 	require.Equal(t, .5, image)
 	require.Equal(t, 2.9, video)
 	apiKey.TeamID = i64p(7)
-	text, image, video = deps.rates(ctx, apiKey, "model")
+	text, image, video = deps.rates(ctx, apiKey, InflightEstimateRequest{Model: "model"})
 	require.Equal(t, 1.45, text)
 	require.Equal(t, .25, image)
 	require.Equal(t, 1.45, video)
@@ -598,6 +598,123 @@ func TestInflightEstimate_CompositeGeminiImageUsesGeminiPool(t *testing.T) {
 	require.InDelta(t, 1.8, cost, 1e-12)
 }
 
+func TestInflightEstimate_TeamRoutedGeminiImage(t *testing.T) {
+	const model = "gemini-nano-banana-3"
+	source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true, RateMultiplier: 1}
+	target := &Group{ID: 15, Platform: PlatformGemini, RateMultiplier: .151, ModelPricing: []ChannelModelPricing{{
+		Models: []string{model}, BillingMode: BillingModeImage, PerRequestPrice: new(1.5),
+		ReasoningEffortMultipliers: map[string]float64{"high": 2, "low": .5},
+		Intervals:                  []PricingInterval{{TierLabel: "8K", PerRequestPrice: new(2.8)}},
+	}}}
+	decision := CompositeRouteDecision{Matched: true, TargetGroup: target, TargetGroupID: &target.ID, TargetPlatform: target.Platform}
+	ctx := WithCompositeRouteDecision(WithCompositeBillingGroup(context.Background(), source), decision)
+	team := &Team{ID: 7, OwnerUserID: 31}
+	managed := Account{ID: 1, Platform: PlatformGemini, RateMultiplier: new(.1),
+		Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.51}}
+	cheaper := managed
+	cheaper.ID, cheaper.RateMultiplier = 2, new(.08)
+	snap := &inflightSnapshotCacheStub{byBucket: map[string][]Account{}}
+	snap.set(target.ID, target.Platform, []Account{managed, cheaper})
+	gw := newInflightEstimateGateway(t, nil)
+	attachInflightSnapshot(gw, snap)
+	repo := &userGroupRateResolverRepoStub{rates: map[int64]*float64{target.ID: new(1.51)}}
+	gw.userGroupRateResolver = newUserGroupRateResolver(repo, nil, time.Minute, nil, "")
+	openAI := &OpenAIGatewayService{schedulerSnapshot: gw.schedulerSnapshot, userGroupRateResolver: gw.userGroupRateResolver,
+		cfg: gw.cfg, resolver: gw.resolver, billingService: gw.billingService}
+	req := InflightEstimateRequest{Model: model, Kind: InflightEstimateImage, Units: 1}
+	for _, gateway := range []struct {
+		name     string
+		estimate func(context.Context, *APIKey, InflightEstimateRequest) (float64, bool)
+	}{{"gateway", gw.EstimateInflightReservation}, {"openai", openAI.EstimateInflightReservation}} {
+		for _, id := range []int64{team.OwnerUserID, 12} {
+			t.Run(fmt.Sprintf("%s/user-%d", gateway.name, id), func(t *testing.T) {
+				key, ok := EffectiveCompositeAPIKey(&APIKey{Group: source, GroupID: &source.ID, UserID: id, User: &User{ID: id}, Team: team, TeamID: &team.ID}, decision)
+				require.True(t, ok)
+				cost, priced := gateway.estimate(ctx, key, req)
+				require.True(t, priced)
+				require.Equal(t, team.OwnerUserID, repo.gotUserID)
+				require.Equal(t, target.ID, repo.gotGroupID)
+				require.InDelta(t, 4.228, cost, 1e-12)
+				require.Less(t, cost, 18.277)
+				rates := resolveUsageRates(ctx, gw.userGroupRateResolver.Resolve, key, id, &managed, 1, time.Now())
+				require.InDelta(t, 2.8*rates.image, cost, 1e-12)
+				for _, tc := range []struct {
+					body string
+					want float64
+				}{
+					{`{"generationConfig":{"candidateCount":2}}`, 8.456},
+					{`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}}`, 8.456},
+					{`{"generation_config":{"candidate_count":2,"thinking_config":{"thinking_level":"high"}}}`, 16.912},
+					{`{"generationConfig":{"thinkingConfig":{"thinkingLevel":"low"}}}`, 4.228},
+				} {
+					estimate, ok := gateway.estimate(ctx, key, GeminiImageInflightEstimate(model, []byte(tc.body)))
+					require.True(t, ok)
+					require.InDelta(t, tc.want, estimate, 1e-12, tc.body)
+				}
+				token, ok := gateway.estimate(ctx, key, InflightEstimateRequest{Model: model, Kind: InflightEstimateToken})
+				require.True(t, ok)
+				require.InDelta(t, 28, token, 1e-12, "non-image requests keep the source floor")
+			})
+		}
+	}
+}
+
+func TestInflightRates_RoutedPoolBounds(t *testing.T) {
+	source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true, RateMultiplier: 1}
+	target := &Group{ID: 15, Platform: PlatformGemini, RateMultiplier: .151}
+	key := &APIKey{GroupID: &target.ID, Group: target}
+	ctx := WithCompositeBillingGroup(context.Background(), source)
+	gw := newInflightEstimateGateway(t, nil)
+	req := InflightEstimateRequest{Model: "model", Kind: InflightEstimateImage}
+	text, _, _ := gw.inflightEstimateDeps().rates(ctx, key, req)
+	require.Equal(t, 1., text, "no snapshot service")
+
+	snap := &inflightSnapshotCacheStub{byBucket: map[string][]Account{}}
+	attachInflightSnapshot(gw, snap)
+	deps := gw.inflightEstimateDeps()
+	managed := Account{RateMultiplier: new(.1), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync"}}
+	invalid, higher := managed, managed
+	invalid.RateMultiplier, higher.RateMultiplier = new(math.NaN()), new(1.3)
+	for _, tc := range []struct {
+		name string
+		pool []Account
+		want float64
+	}{
+		{"empty", nil, 1},
+		{"mixed", []Account{managed, {RateMultiplier: new(.05)}}, 1},
+		{"invalid", []Account{managed, invalid}, 1},
+		{"higher managed in mixed pool", []Account{higher, {}, managed}, 1.3},
+	} {
+		snap.set(target.ID, target.Platform, tc.pool)
+		text, _, _ := deps.rates(ctx, key, req)
+		require.Equal(t, tc.want, text, tc.name)
+	}
+	snap.set(target.ID, target.Platform, []Account{managed})
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	text, _, _ = deps.rates(canceled, key, req)
+	require.Equal(t, 1., text, "snapshot read error")
+	text, _, _ = deps.rates(context.Background(), key, req)
+	require.Equal(t, .151, text, "direct")
+	target.ClaudeCodeOnly, target.FallbackGroupID = true, i64p(28)
+	text, _, _ = deps.rates(ctx, key, req)
+	require.Equal(t, 1., text, "client fallback can leave the target pool")
+	target.ClaudeCodeOnly, target.FallbackGroupID = false, nil
+	target.FallbackGroupIDOnInvalidRequest = i64p(29)
+	text, _, _ = deps.rates(ctx, key, req)
+	require.Equal(t, 1., text, "invalid request fallback can leave the target pool")
+	target.FallbackGroupIDOnInvalidRequest = nil
+	source.ImageRateIndependent, source.ImageRateMultiplier = true, .4
+	source.VideoRateIndependent, source.VideoRateMultiplier = true, .5
+	text, image, video := deps.rates(ctx, key, req)
+	require.Equal(t, .1, text)
+	require.Equal(t, .4, image)
+	require.Equal(t, .5, video)
+	source.DynamicRateBillingEnabled = false
+	text, _, _ = deps.rates(ctx, key, req)
+	require.Equal(t, 1., text, "fixed composite")
+}
+
 func TestInflightEstimate_DynamicGrokVideoMatchesCharge(t *testing.T) {
 	const model = "grok-imagine-video"
 	for _, tc := range []struct {
@@ -648,7 +765,7 @@ func TestTeamOwnerRateMultipliesManagedFallback(t *testing.T) {
 		}
 		ctx, err := WithRequestUserRate(context.Background(), key, deps.userGroupRate)
 		require.NoError(t, err)
-		_, _, video := deps.rates(ctx, key, "video")
+		_, _, video := deps.rates(ctx, key, InflightEstimateRequest{Model: "video", Kind: InflightEstimateVideo})
 		require.InDelta(t, tc.want, video, 1e-12)
 		require.InDelta(t, tc.want, resolveUsageRates(ctx, deps.userGroupRate, key, key.UserID, account, 1, time.Now()).video, 1e-12)
 		require.Equal(t, key.Team.OwnerUserID, repo.gotUserID)
@@ -666,13 +783,13 @@ func TestTeamFixedRateMultipliesCurrentBillingBase(t *testing.T) {
 	ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, key.Team.OwnerUserID)
 
 	deps := inflightEstimateDeps{userGroupRate: lookup}
-	text, image, video := deps.rates(ctx, key, "model")
+	text, image, video := deps.rates(ctx, key, InflightEstimateRequest{Model: "model"})
 	require.Equal(t, 1., text)
 	require.Equal(t, 1., image)
 	require.Equal(t, 1., video)
 	require.Equal(t, int64(31), repo.gotUserID)
 	key.User = nil
-	text, image, video = deps.rates(ctx, key, "model")
+	text, image, video = deps.rates(ctx, key, InflightEstimateRequest{Model: "model"})
 	require.Equal(t, 1., text)
 	require.Equal(t, 1., image)
 	require.Equal(t, 1., video)

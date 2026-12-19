@@ -451,7 +451,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	estimate := tokenInflightEstimate(modelName, body)
 	if geminiImageRequest {
-		estimate = imageInflightEstimate(modelName, body)
+		estimate = service.GeminiImageInflightEstimate(modelName, body)
 	}
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, estimate)
 	if err != nil {

@@ -523,7 +523,7 @@ func TestTeamOwnerRateSharedByGateReservationAndUsage(t *testing.T) {
 	ctx, at := svc.WithOpenAIRequestPricingContext(ctx, &target.ID)
 	veto, _ := OpenAIProfitControlVeto(ctx, account)
 	require.True(t, veto)
-	_, _, video := svc.inflightEstimateDeps(InflightEstimateVideo).rates(ctx, key, "model")
+	_, _, video := svc.inflightEstimateDeps(InflightEstimateVideo).rates(ctx, key, InflightEstimateRequest{Model: "model", Kind: InflightEstimateVideo})
 	require.Equal(t, .5, video)
 	async := CopyRequestUserGroupRateState(ctx, WithCompositeBillingGroup(context.Background(), source))
 	require.InDelta(t, .0755, resolveUsageRates(async, svc.ResolveUserGroupRateMultiplier, key, key.UserID, account, 1, at).text, 1e-12)
