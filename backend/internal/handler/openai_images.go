@@ -161,9 +161,15 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	}
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
+	imageSizeTier := ""
+	if fundingKey.TeamID != nil && parsed.ExplicitSize && service.IsGPTImageGenerationModel(routingModel) {
+		if tier, ok := service.ClassifyImageBillingTier(parsed.Size); ok {
+			imageSizeTier = tier
+		}
+	}
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, fundingKey, subscription, service.InflightEstimateRequest{
 		Model: routingModel, BodyBytes: len(body), Kind: service.InflightEstimateImage,
-		Units: parsed.InflightReservationUnits(), ReasoningEffort: parsed.ReasoningEffort,
+		Units: parsed.InflightReservationUnits(), ReasoningEffort: parsed.ReasoningEffort, ImageSizeTier: imageSizeTier,
 	})
 	if inflightErr != nil {
 		status, code, message, retryAfter := billingErrorDetails(inflightErr)
