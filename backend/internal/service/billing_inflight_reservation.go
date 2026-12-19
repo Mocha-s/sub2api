@@ -382,7 +382,7 @@ type InflightEstimateKind int
 const (
 	// InflightEstimateToken 文本/对话类：输入估算 + 输出上限（按次渠道定价时按次计）。
 	InflightEstimateToken InflightEstimateKind = iota
-	// InflightEstimateImage 图片生成：按张计（取所有尺寸档最高单价）。
+	// InflightEstimateImage 图片生成：按张计；缺少显式尺寸时取所有档位最高价。
 	InflightEstimateImage
 	// InflightEstimatePerRequest 按次类（独立搜索等）：仅按渠道/分组按次价与搜索附加费，不做 token 估算。
 	InflightEstimatePerRequest
@@ -399,6 +399,8 @@ type InflightEstimateRequest struct {
 	MaxTokens       int
 	Kind            InflightEstimateKind
 	ReasoningEffort string
+	// ImageSizeTier is set only for an explicit, recognized OpenAI image size.
+	ImageSizeTier string
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -647,14 +649,26 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	switch req.Kind {
 	case InflightEstimateImage:
 		if perRequestMode {
-			cost = maxPerRequestPrice(resolved) * float64(units) * imageRate
+			price := maxPerRequestPrice(resolved)
+			if req.ImageSizeTier != "" {
+				// Reserve the requested tier; final billing follows the reported output tier.
+				price = resolved.DefaultPerRequestPrice
+				if tierPrice := d.resolver.GetRequestTierPrice(resolved, req.ImageSizeTier); tierPrice > 0 {
+					price = tierPrice
+				}
+			}
+			cost = price * float64(units) * imageRate
 			if resolved.channelPricing != nil {
 				cost *= math.Max(1, reasoningEffortBillingMultiplier(req.ReasoningEffort, resolved.channelPricing.ReasoningEffortMultipliers))
 			}
 		}
 		if d.billing != nil {
 			cfgImg := imagePriceConfigFromAPIKey(apiKey)
-			for _, tier := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+			tiers := []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K}
+			if req.ImageSizeTier != "" {
+				tiers = []string{req.ImageSizeTier}
+			}
+			for _, tier := range tiers {
 				if b := d.billing.CalculateImageCost(model, tier, units, cfgImg, imageRate); b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}
