@@ -36,6 +36,9 @@ type PlazaModel struct {
 	Status *UpstreamModelStatus
 	// RateMultiplier 为动态聚合报价使用的目标组倍率，已包含对应计费模式的独立倍率。
 	RateMultiplier *float64
+	// 动态聚合按目标组默认倍率换算专属因子，保留独立媒体报价。
+	RateGroupID      int64
+	RateGroupDefault float64
 }
 
 // PlazaGroup 模型广场中以分组为顶层的条目。

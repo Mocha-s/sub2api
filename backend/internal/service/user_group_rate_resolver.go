@@ -149,6 +149,24 @@ func requestRateUserID(ctx context.Context) int64 {
 	return id
 }
 
+// 动态聚合只借用目标组的专属倍率，销售归属和计费策略仍属于源组。
+func dynamicRateTarget(ctx context.Context, source *Group, key *APIKey) *Group {
+	if source == nil || source.Platform != PlatformComposite || !source.DynamicRateBillingEnabled {
+		return nil
+	}
+	target, _ := ctx.Value(ctxkey.Group).(*Group)
+	if key != nil && key.Group != nil && key.Group.Platform != PlatformComposite {
+		target = key.Group
+	}
+	if target == nil || target.ID <= 0 || target.ID == source.ID || target.Platform == PlatformComposite || target.RateMultiplier <= 0 {
+		return nil
+	}
+	if id, ok := CompositeTargetGroupIDFromContext(ctx); ok && id != target.ID {
+		return nil
+	}
+	return target
+}
+
 // WithRequestUserRate 在预留或利润门关闭时也固定专属倍率，避免异步结算时重新取价。
 func WithRequestUserRate(ctx context.Context, key *APIKey, lookup userGroupRateLookup) (context.Context, error) {
 	group, groupID, _ := customerBillingGroup(ctx, key)
@@ -169,14 +187,23 @@ func WithRequestUserRate(ctx context.Context, key *APIKey, lookup userGroupRateL
 		return ctx, nil
 	}
 	ctx = withRequestUserGroupRateState(ctx)
-	lookup(ctx, userID, *groupID, 1)
 	state, _ := ctx.Value(requestUserGroupRateStateKey{}).(*requestUserGroupRateState)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if err, ok := state.rates[[2]int64{userID, *groupID}].(error); ok {
-		return ctx, ErrBillingServiceUnavailable.WithCause(err)
+	freeze := func(id int64) (float64, error) {
+		rate := lookup(ctx, userID, id, -1)
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if err, ok := state.rates[[2]int64{userID, id}].(error); ok {
+			return 0, ErrBillingServiceUnavailable.WithCause(err)
+		}
+		return rate, nil
 	}
-	return ctx, nil
+	if target := dynamicRateTarget(ctx, group, key); target != nil {
+		if rate, err := freeze(target.ID); err != nil || rate >= 0 {
+			return ctx, err
+		}
+	}
+	_, err := freeze(*groupID)
+	return ctx, err
 }
 
 func withRequestUserGroupRateState(ctx context.Context) context.Context {
@@ -193,18 +220,33 @@ func NewTurnUserGroupRateState(ctx context.Context) context.Context {
 
 // CopyRequestUserGroupRateState carries the request-local rate snapshot into async billing work.
 func CopyRequestUserGroupRateState(parent, base context.Context) context.Context {
+	if source, ok := CompositeBillingGroupFromContext(parent); ok {
+		base = WithCompositeBillingGroup(base, source)
+	}
+	if targetID, ok := CompositeTargetGroupIDFromContext(parent); ok {
+		base = context.WithValue(base, ctxkey.CompositeTargetGroupID, targetID)
+	}
 	if state, ok := parent.Value(requestUserGroupRateStateKey{}).(*requestUserGroupRateState); ok {
 		return context.WithValue(base, requestUserGroupRateStateKey{}, state)
 	}
 	return base
 }
 
-// 动态组和团队 Key 在基价上应用专属因子；个人固定倍率继续替换分组默认值。
-func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64, group *Group, groupID *int64, fallback float64, teamKey bool) (base, factor float64) {
+// 动态聚合组将目标组绝对专属倍率换算为相对因子；非动态团队 Key 保留因子语义。
+func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64, group, target *Group, groupID *int64, fallback float64, teamKey bool) (base, factor float64) {
 	if group == nil || groupID == nil || lookup == nil || userID <= 0 {
 		return fallback, 1
 	}
-	if teamKey || group.Platform == PlatformComposite && group.DynamicRateBillingEnabled {
+	if group.Platform == PlatformComposite && group.DynamicRateBillingEnabled {
+		if target != nil {
+			targetRate := lookup(ctx, userID, target.ID, -1)
+			if targetRate >= 0 {
+				return fallback, targetRate / target.RateMultiplier
+			}
+		}
+		return fallback, lookup(ctx, userID, group.ID, 1)
+	}
+	if teamKey {
 		return fallback, lookup(ctx, userID, *groupID, 1)
 	}
 	return lookup(ctx, userID, *groupID, fallback), 1
@@ -223,7 +265,8 @@ func resolveUsageRates(ctx context.Context, lookup userGroupRateLookup, key *API
 		fallback = effectiveRequestRateMultiplier(account, fallback)
 	}
 	teamKey := key != nil && key.TeamID != nil
-	base, factor := lookup.billingRates(ctx, key.RateUserID(userID), group, groupID, fallback, teamKey)
+	target := dynamicRateTarget(ctx, group, key)
+	base, factor := lookup.billingRates(ctx, key.RateUserID(userID), group, target, groupID, fallback, teamKey)
 	billingKey := apiKeyWithBillingGroup(key, group, groupID)
 	text, image := computePeakAwareMultipliers(billingKey, base, at)
 	video := resolveVideoRateMultiplier(billingKey, base)

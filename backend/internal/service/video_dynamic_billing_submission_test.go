@@ -31,6 +31,7 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 				if route != "direct" && route != "team direct" {
 					ctx = WithCompositeBillingGroup(ctx, &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard,
 						RateMultiplier: 1, DynamicRateBillingEnabled: route != "composite fixed" && route != "team fixed"})
+					ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: &targetID, TargetPlatform: PlatformOpenAI})
 				}
 				if route == "composite personal" {
 					pricing.userGroupRateResolver = newUserGroupRateResolver(&userGroupRateResolverRepoStub{rate: testPtrFloat64(.8)}, nil, time.Minute, nil, "")
@@ -44,10 +45,7 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 					if route != "team owner" {
 						key.UserID = 2
 					}
-					repo = &userGroupRateResolverRepoStub{rate: testPtrFloat64(10)}
-					if route == "team direct" || route == "team fixed" {
-						repo.rate = testPtrFloat64(1.51)
-					}
+					repo = &userGroupRateResolverRepoStub{rate: testPtrFloat64(1.51)}
 					if route == "team outage" {
 						repo.err = context.DeadlineExceeded
 					}
@@ -80,7 +78,7 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 				if route == "composite fixed" {
 					rate = 1
 				} else if route == "composite personal" {
-					rate = .1208
+					rate = .8
 				} else if route == "team direct" {
 					rate = .151 * 1.51
 					require.Equal(t, int64(1), repo.gotUserID)
@@ -90,10 +88,13 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 					require.Equal(t, key.TeamID, ledger.reserveCommand.Admission.UsageLog.TeamID)
 				} else if key.TeamID != nil {
 					rate = 1.51
-					wantGroup := int64(41)
+					wantGroup := targetID
+					if route == "team fixed" {
+						wantGroup = 41
+					}
 					require.Equal(t, int64(1), repo.gotUserID)
 					require.Equal(t, wantGroup, repo.gotGroupID)
-					require.Equal(t, wantGroup, ledger.reserveCommand.Admission.TeamSalesGroupID)
+					require.Equal(t, int64(41), ledger.reserveCommand.Admission.TeamSalesGroupID)
 					require.Equal(t, key.UserID, ledger.reserveCommand.Admission.UsageLog.UserID)
 					require.Equal(t, key.TeamID, ledger.reserveCommand.Admission.UsageLog.TeamID)
 				}
@@ -103,6 +104,19 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 				quote, ok := videoTaskQuoteFromMetadata(tasks.lastCreate.Metadata)
 				require.True(t, ok)
 				require.InDelta(t, gross*rate, quote.ActualCostUSD, 1e-9)
+				require.Equal(t, gross, quote.GrossCostUSD)
+				require.InDelta(t, rate, quote.RateMultiplier, 1e-12)
+				if route == "composite dynamic" && mode == BillingModeVideo {
+					require.InDelta(t, .604, quote.ActualCostUSD, 1e-12)
+				}
+				if route == "team owner" || route == "team member" {
+					require.InDelta(t, 1.51, quote.RateMultiplier, 1e-12)
+					if mode == BillingModePerRequest {
+						require.InDelta(t, 12.08, quote.ActualCostUSD, 1e-12)
+					} else {
+						require.InDelta(t, 6.04, quote.ActualCostUSD, 1e-12)
+					}
+				}
 				require.InDelta(t, gross*accountRate, quote.AccountCostUSD, 1e-9)
 				require.Equal(t, 1, ledger.captureCalls)
 				require.Equal(t, 1, provider.createCalls)

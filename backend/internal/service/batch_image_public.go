@@ -1034,28 +1034,37 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		if owner.TeamID != nil {
 			rateUserID = owner.RateUserID
 		}
-		rateGroupID := group.ID
 		source, composite := CompositeBillingGroupFromContext(ctx)
-		if composite {
-			rateGroupID = source.ID
-		}
-		var userRate *float64
-		if rateUserID > 0 && s.UserGroupRateRepo != nil {
-			userRate, err = s.UserGroupRateRepo.GetByUserAndGroup(ctx, rateUserID, rateGroupID)
-			if err != nil {
-				return nil, ErrBatchImageSettlementPricingMissing
-			}
-		}
 		if group.ImageRateIndependent {
 			groupMultiplier = group.ImageRateMultiplier
 		}
-		if userRate != nil {
-			if owner.TeamID != nil {
-				groupMultiplier *= *userRate
-			} else if composite && source.DynamicRateBillingEnabled {
-				groupMultiplier *= *userRate
-			} else if !group.ImageRateIndependent {
-				groupMultiplier = *userRate
+		if rateUserID > 0 && s.UserGroupRateRepo != nil {
+			rateGroupID := group.ID
+			if composite {
+				rateGroupID = source.ID
+			}
+			var rate *float64
+			if target := dynamicRateTarget(ctx, source, &APIKey{Group: group}); target != nil {
+				rate, err = s.UserGroupRateRepo.GetByUserAndGroup(ctx, rateUserID, target.ID)
+				if err != nil {
+					return nil, ErrBatchImageSettlementPricingMissing
+				}
+				if rate != nil {
+					groupMultiplier *= *rate / target.RateMultiplier
+				}
+			}
+			if rate == nil {
+				rate, err = s.UserGroupRateRepo.GetByUserAndGroup(ctx, rateUserID, rateGroupID)
+				if err != nil {
+					return nil, ErrBatchImageSettlementPricingMissing
+				}
+				if rate != nil {
+					if owner.TeamID != nil || composite && source.DynamicRateBillingEnabled {
+						groupMultiplier *= *rate
+					} else if !group.ImageRateIndependent {
+						groupMultiplier = *rate
+					}
+				}
 			}
 		}
 		if groupMultiplier < 0 {

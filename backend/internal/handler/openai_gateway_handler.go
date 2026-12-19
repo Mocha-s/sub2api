@@ -252,9 +252,6 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 		return base
 	}
 	base = service.WithInflightReservation(base, service.InflightReservationFromContext(parent))
-	if group, ok := service.CompositeBillingGroupFromContext(parent); ok {
-		base = service.WithCompositeBillingGroup(base, group)
-	}
 	if offer := service.ExclusiveMediaFromContext(parent); offer != nil {
 		base = service.WithExclusiveMediaOffer(base, offer)
 	}
@@ -2163,7 +2160,7 @@ func refreshTeamWSCredential(ctx context.Context, lookup openAIWSTurnAPIKeyLooku
 // 重取快照，只采用其中的分组，作为该 turn 利润门准入与用量计费共同的分组；用户、
 // Key 限额、订阅仍沿用建连快照。只在同一把 Key、同一分组且平台与订阅类型未变时
 // 采用：Key 换组或分组改平台/订阅类型不是调价，该连接按建连分组调度，继续按建连
-// 快照计费；重取失败同样保留建连快照，不断连。
+// 快照计费。动态聚合需重新确认原目标及价格，失败则拒绝本轮转发。
 //
 // 首轮沿用刚经认证中间件取得的建连快照；没有经过 BeforeTurn 的 turn 回退建连
 // 快照。只保留当前与上一个 turn：下一 turn 的 BeforeTurn 先于上一 turn 的
@@ -2175,13 +2172,39 @@ type openAIWSTurnBillingAPIKeys struct {
 
 // begin 在 BeforeTurn 重装利润门前调用：后续 turn 重取计费分组并按 turn 记下，
 // 返回换入该分组的上下文供本 turn 的利润门使用。
-func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, apiKeyService *service.APIKeyService, turn int, conn *service.APIKey) context.Context {
+func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, h *OpenAIGatewayHandler, turn int, conn *service.APIKey) (context.Context, error) {
 	turnKey := conn
-	if turn > 1 && apiKeyService != nil {
-		turnKey = refreshOpenAIWSTurnBillingAPIKey(ctx, apiKeyService, conn)
+	if turn > 1 {
+		source, _ := service.CompositeBillingGroupFromContext(ctx)
+		targetID, routed := service.CompositeTargetGroupIDFromContext(ctx)
+		if routed && source != nil && source.DynamicRateBillingEnabled {
+			// 认证只返回源组，按建连路由刷新本轮目标组定价。
+			model, _ := service.RequestedPublicModelFromContext(ctx)
+			upstream, _ := service.ResolvedUpstreamModelFromContext(ctx)
+			decision, err := h.compositeResolver.Resolve(ctx, source.ID, model, service.CompositeRouteEndpointResponses)
+			if err != nil {
+				return ctx, err
+			}
+			target := decision.TargetGroup
+			if !decision.Matched || target == nil || conn.Group == nil || target.ID != targetID || target.ID != conn.Group.ID ||
+				target.Platform != conn.Group.Platform || target.SubscriptionType != conn.Group.SubscriptionType || decision.UpstreamModel != upstream {
+				return ctx, service.ErrBillingServiceUnavailable
+			}
+			key := *conn
+			key.Group = target
+			turnKey = &key
+		} else if h.apiKeyService != nil {
+			turnKey = refreshOpenAIWSTurnBillingAPIKey(ctx, h.apiKeyService, conn)
+		}
+		ctx = service.NewTurnUserGroupRateState(ctx)
+	}
+	ctx = withOpenAIWSTurnBillingGroup(ctx, turnKey)
+	ctx, err := service.WithRequestUserRate(ctx, turnKey, h.gatewayService.ResolveUserGroupRateMultiplier)
+	if err != nil {
+		return ctx, err
 	}
 	k.set(turn, turnKey)
-	return withOpenAIWSTurnBillingGroup(ctx, turnKey)
+	return ctx, nil
 }
 
 func (k *openAIWSTurnBillingAPIKeys) set(turn int, key *service.APIKey) {
@@ -3160,13 +3183,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					turnBillingCtx = stored.(context.Context)
 				} else {
-					turnBillingCtx = turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
+					var err error
+					turnBillingCtx, err = turnBillingAPIKeys.begin(ctx, h, turn, apiKey)
+					if err != nil {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "billing price unavailable, please reconnect", err)
+					}
 				}
-				priceTurn := h.gatewayService.WithOpenAITurnPricingContext
-				if turn == 1 || apiKey.TeamID != nil {
-					priceTurn = h.gatewayService.WithOpenAIReservedTurnPricingContext
-				}
-				turnCtx, _ := priceTurn(turnBillingCtx, apiKey.GroupID)
+				turnCtx, _ := h.gatewayService.WithOpenAIReservedTurnPricingContext(turnBillingCtx, apiKey.GroupID)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
 					reqLog.Info("openai.websocket_turn_profit_vetoed",
 						zap.Int("turn", turn),

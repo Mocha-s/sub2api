@@ -124,6 +124,29 @@ func TestPlazaDynamicUserRate(t *testing.T) {
 	require.Equal(t, *g.Models[0].RateMultiplier*.8, *dto.Models[0].RateMultiplier)
 }
 
+func TestPlazaDynamicCompositeUsesEachModelTargetRate(t *testing.T) {
+	g := service.PlazaGroup{ID: 41, Platform: service.PlatformComposite, RateMultiplier: 1, Models: []service.PlazaModel{
+		{Name: "video-per-request", RateMultiplier: testPtr(.151), RateGroupID: 19, RateGroupDefault: .151},
+		{Name: "video-per-second", RateMultiplier: testPtr(.3), RateGroupID: 20, RateGroupDefault: .5},
+		{Name: "zero-base", RateMultiplier: testPtr(.2), RateGroupID: 21},
+	}}
+	for _, tc := range []struct {
+		rates map[int64]float64
+		want  map[string]float64
+	}{
+		{map[int64]float64{19: 1.51, 20: 5, 21: 9, 41: 2}, map[string]float64{"video-per-request": 1.51, "video-per-second": 3, "zero-base": .4}},
+		{map[int64]float64{19: 0, 41: 2}, map[string]float64{"video-per-request": 0, "video-per-second": .6, "zero-base": .4}},
+	} {
+		dto := toModelPlazaGroupDTO(&g, tc.rates)
+		require.Equal(t, 2., *dto.UserRateMultiplier)
+		got := make(map[string]float64)
+		for _, m := range dto.Models {
+			got[m.Name] = *m.RateMultiplier
+		}
+		require.InDeltaMapValues(t, tc.want, got, 1e-12)
+	}
+}
+
 func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	g := service.PlazaGroup{
 		ID: 2, Name: "vip", Description: "d", Platform: "anthropic",

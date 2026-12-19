@@ -207,8 +207,8 @@ func TestGatewayServiceRecordUsage_CompositeBillingSwitchEnabledKeepsManagedOver
 	require.NoError(t, err)
 	require.InDelta(t, accountRate*markup, usageRepo.lastLog.RateMultiplier, 1e-12)
 
-	personal := .8
-	svc.userGroupRateResolver = newUserGroupRateResolver(&userGroupRateResolverRepoStub{rate: &personal}, nil, time.Minute, nil, "")
+	overrides := &userGroupRateResolverRepoStub{rates: map[int64]*float64{groupID: new(.8)}}
+	svc.userGroupRateResolver = newUserGroupRateResolver(overrides, nil, time.Minute, nil, "")
 	err = svc.RecordUsage(ctx, &RecordUsageInput{
 		Result: &ForwardResult{RequestID: "composite_personal", Usage: ClaudeUsage{InputTokens: 1200, OutputTokens: 300}, Model: "claude-sonnet-4", Duration: time.Second},
 		APIKey: apiKey, User: &User{ID: 602}, Account: account,
@@ -217,6 +217,17 @@ func TestGatewayServiceRecordUsage_CompositeBillingSwitchEnabledKeepsManagedOver
 	require.InDelta(t, .0348, usageRepo.lastLog.RateMultiplier, 1e-12)
 	require.InDelta(t, accountRate, *usageRepo.lastLog.AccountRateMultiplier, 1e-12)
 	require.InDelta(t, usageRepo.lastLog.TotalCost*.0348, billingRepo.lastCmd.BalanceCost, 1e-12)
+
+	// A target override scales the managed price once, even when the source also has a rate.
+	overrides.rates[apiGroup.ID] = new(90.)
+	svc.userGroupRateResolver.cache.Flush()
+	err = svc.RecordUsage(ctx, &RecordUsageInput{
+		Result: &ForwardResult{RequestID: "composite_target", Usage: ClaudeUsage{InputTokens: 1200, OutputTokens: 300}, Model: "claude-sonnet-4", Duration: time.Second},
+		APIKey: apiKey, User: &User{ID: 602}, Account: account,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, .435, usageRepo.lastLog.RateMultiplier, 1e-12)
+	require.InDelta(t, usageRepo.lastLog.TotalCost*.435, billingRepo.lastCmd.BalanceCost, 1e-12)
 }
 
 func TestGatewayServiceRecordUsage_BillingFingerprintIncludesRequestPayloadHash(t *testing.T) {

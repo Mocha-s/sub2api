@@ -49,6 +49,8 @@ func (s *ModelPlazaService) compositePlazaModels(ctx context.Context, g *Group, 
 			m.Name = name
 			if g.DynamicRateBillingEnabled {
 				m.RateMultiplier = target.modelRate(m.Pricing)
+				m.RateGroupID = route.targetID
+				m.RateGroupDefault = target.RateMultiplier
 			}
 			models = append(models, m)
 			break

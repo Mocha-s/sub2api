@@ -50,9 +50,11 @@ func TestListPlazaGroups_CompositeExpandsTargetsWithTheirRates(t *testing.T) {
 	claude, gpt := composite.Models[0], composite.Models[1]
 	require.Equal(t, "claude-sonnet-4-5", claude.Name)
 	require.Equal(t, testPtrFloat64(0.8), claude.RateMultiplier)
+	require.Equal(t, int64(30), claude.RateGroupID)
 	require.Equal(t, "gpt-5.5", gpt.Name)
 	require.Equal(t, PlatformOpenAI, gpt.Platform)
 	require.Equal(t, testPtrFloat64(0.5), gpt.RateMultiplier)
+	require.Equal(t, int64(20), gpt.RateGroupID)
 	target := plazaGroupByID(t, out, 20)
 	require.Equal(t, target.Models[0].Pricing, gpt.Pricing)
 	require.Nil(t, target.Models[0].RateMultiplier)

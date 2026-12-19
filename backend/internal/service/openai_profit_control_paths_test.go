@@ -300,6 +300,49 @@ func TestProfitControl_CompositeUsesBillingGroupRate(t *testing.T) {
 	require.InDelta(t, 0.5, gate.threshold, 1e-12, "D 必须来自计费分组（composite 父分组）倍率 1.0")
 }
 
+func TestProfitControl_ClaudeCodeFallbackKeepsOriginalRateTarget(t *testing.T) {
+	fallback := profitControlTestGroup(8, .2, 0)
+	fallback.Platform = PlatformAnthropic
+	target := profitControlTestGroup(7, 0, 0)
+	target.Platform, target.ClaudeCodeOnly, target.FallbackGroupID = PlatformAnthropic, true, &fallback.ID
+	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: 1, DynamicRateBillingEnabled: true}
+	source.ClaudeCodeOnly, source.FallbackGroupID = true, &fallback.ID
+	for _, tc := range []struct {
+		name      string
+		original  *Group
+		composite bool
+		want      float64
+	}{
+		{"dynamic target", target, true, .4},
+		{"no target", source, true, .8},
+		{"direct", target, false, .4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &userGroupRateResolverRepoStub{rates: map[int64]*float64{target.ID: new(.5), fallback.ID: new(2.)}}
+			svc := &GatewayService{groupRepo: profitControlGroupRepo{group: fallback}, userGroupRateResolver: newUserGroupRateResolver(repo, nil, time.Minute, nil, "")}
+			ctx := context.WithValue(profitControlTestCtx(tc.original), ctxkey.UserID, int64(42))
+			if tc.composite {
+				ctx = WithCompositeBillingGroup(ctx, source)
+				if tc.original == target {
+					ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID})
+				}
+			}
+			ctx, _ = WithGatewayTokenRequestPricing(ctx)
+			group, id, err := svc.checkClaudeCodeRestriction(ctx, &tc.original.ID)
+			require.NoError(t, err)
+			require.Equal(t, fallback.ID, *id)
+			ctx = svc.withGatewayProfitControlGate(svc.withGroupContext(ctx, group), id)
+			gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+			require.NotNil(t, gate)
+			require.Equal(t, fallback.ID, gate.groupID)
+			require.Equal(t, tc.original.ID, repo.gotGroupID)
+			require.InDelta(t, tc.want, gate.threshold, 1e-12)
+			veto, _ := OpenAIProfitControlVeto(ctx, &Account{RateMultiplier: new(.6)})
+			require.Equal(t, tc.want < .6, veto)
+		})
+	}
+}
+
 func TestProfitControl_CompositeDynamicPersonalRate(t *testing.T) {
 	target := profitControlTestGroup(7, .2, 0)
 	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: .1, DynamicRateBillingEnabled: true}
@@ -460,20 +503,22 @@ func TestDynamicRequestPersonalRateSurvivesCacheExpiry(t *testing.T) {
 
 func TestTeamOwnerRateSharedByGateReservationAndUsage(t *testing.T) {
 	target := profitControlTestGroup(7, .151, 0)
+	target.RateMultiplier = .151
 	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: 1, DynamicRateBillingEnabled: true}
 	key := &APIKey{TeamID: i64p(5), Team: &Team{ID: 5, OwnerUserID: 220}, UserID: 42, User: &User{ID: 42}, GroupID: &target.ID, Group: target}
 	ctx := WithCompositeBillingGroup(profitControlTestCtx(target), source)
+	ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID, TargetPlatform: PlatformOpenAI})
 	ctx = context.WithValue(ctx, ctxkey.UserID, key.UserID)
 	ctx = context.WithValue(ctx, ctxkey.TeamID, *key.TeamID)
 	ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, key.Team.OwnerUserID)
 	account := &Account{RateMultiplier: testPtrFloat64(.1), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.51}}
-	repo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}
+	repo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.0755)}
 	svc := &OpenAIGatewayService{userGroupRateResolver: newUserGroupRateResolver(repo, nil, time.Minute, nil, "")}
 	ctx, err := WithRequestUserRate(ctx, key, svc.ResolveUserGroupRateMultiplier)
 	require.NoError(t, err)
 	require.Equal(t, key.Team.OwnerUserID, repo.gotUserID)
-	require.Equal(t, source.ID, repo.gotGroupID)
-	repo.rate = testPtrFloat64(10)
+	require.Equal(t, target.ID, repo.gotGroupID)
+	repo.rate = testPtrFloat64(1.51)
 	svc.userGroupRateResolver.cache.Flush()
 	ctx, at := svc.WithOpenAIRequestPricingContext(ctx, &target.ID)
 	veto, _ := OpenAIProfitControlVeto(ctx, account)

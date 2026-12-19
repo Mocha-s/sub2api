@@ -103,7 +103,7 @@ func (s *OpenAIGatewayService) resolveVideoTaskPricingAt(ctx context.Context, in
 	if s.cfg != nil {
 		groupMultiplier = s.cfg.Default.RateMultiplier
 	}
-	// 直连视频按请求的定价组查专属倍率，聚合路由仍由来源组计费。
+	// 动态聚合按视频目标组查专属倍率，销售归属仍在来源组。
 	key := input.APIKey
 	if key != nil {
 		pricingKey := *key
