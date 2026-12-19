@@ -335,6 +335,9 @@ type wsPersonalRates struct {
 }
 
 func (r *wsPersonalRates) GetByUserAndGroup(_ context.Context, userID, groupID int64) (*float64, error) {
+	if userID == 1701 && groupID == wsGroupPricingGroupID {
+		return nil, nil // 目标组无专属价，跨轮读取源组因子。
+	}
 	if userID != 1701 || groupID != 41 {
 		return nil, errors.New("unexpected billing identity")
 	}
@@ -367,5 +370,45 @@ func TestOpenAIResponsesWebSocket_DynamicPersonalRateExpiresDuringFirstTurn(t *t
 			require.Positive(t, got.logs[0].ActualCost)
 			require.InDelta(t, got.logs[0].ActualCost/4, got.logs[1].ActualCost, 1e-15)
 		})
+	}
+}
+
+func TestOpenAIResponsesWebSocket_DynamicTargetPricePerTurn(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+		for _, outage := range []bool{false, true} {
+			t.Run(mode+map[bool]string{true: "/outage", false: "/repriced"}[outage], func(t *testing.T) {
+				repo := newWSGroupPricingAPIKeyRepoStub(.151)
+				target := repo.group
+				repo.group.ID, repo.group.Platform, repo.group.DynamicRateBillingEnabled = 41, service.PlatformComposite, true
+				repo.apiKey.GroupID = &repo.group.ID
+				resolver := service.NewCompositeRouteResolver(&compositeWSRouteRepo{routes: []service.CompositeModelRoute{{
+					GroupID: 41, PublicModel: "gpt-5.6-sol", TargetPlatform: target.Platform, TargetGroupID: &target.ID, Enabled: true,
+				}}})
+				resolver.SetTargetRepository(compositeCatalogTargetRepoStub{targets: []service.CompositeGroupTarget{{
+					CompositeGroupID: 41, TargetGroupID: target.ID, TargetGroup: &target, Enabled: true,
+				}}})
+				rates := &keyBillingUserGroupRateRepo{rate: testPtr(1.51)}
+				got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+					firstPayload: wsGroupPricingFirst, secondPayload: wsGroupPricingSecond, ingressMode: mode,
+					apiKeyService: newWSGroupPricingAPIKeyService(repo), apiKeyCredential: wsGroupPricingKey,
+					userRates: rates, compositeResolver: resolver,
+					afterFirstUpstreamRequest: func(*service.ChannelService) error {
+						if outage {
+							rates.err = errors.New("rate unavailable")
+							time.Sleep(1100 * time.Millisecond)
+						} else {
+							target.RateMultiplier = .302
+						}
+						return nil
+					},
+					secondTurnCloseExpected: outage, closeStatus: coderws.StatusTryAgainLater, closeReason: "billing price unavailable",
+				})
+				if !outage {
+					require.Len(t, got.logs, 2)
+					require.InDelta(t, 1.51, got.logs[0].RateMultiplier, 1e-12)
+					require.InDelta(t, .755, got.logs[1].RateMultiplier, 1e-12)
+				}
+			})
+		}
 	}
 }

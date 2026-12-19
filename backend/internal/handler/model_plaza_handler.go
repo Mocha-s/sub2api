@@ -314,11 +314,18 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		Models:                    models,
 	}
-	if rate, ok := userRates[g.ID]; ok && !g.FixedMediaPrice {
-		dto.UserRateMultiplier = &rate
-		for i, model := range dto.Models {
-			if model.RateMultiplier != nil {
-				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * rate)
+	if !g.FixedMediaPrice {
+		if rate, ok := userRates[g.ID]; ok {
+			dto.UserRateMultiplier = &rate
+		}
+		for i, model := range g.Models {
+			if model.RateMultiplier == nil {
+				continue
+			}
+			if rate, ok := userRates[model.RateGroupID]; ok && model.RateGroupDefault > 0 {
+				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * (rate / model.RateGroupDefault))
+			} else if dto.UserRateMultiplier != nil {
+				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * *dto.UserRateMultiplier)
 			}
 		}
 	}

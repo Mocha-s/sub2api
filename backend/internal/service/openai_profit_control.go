@@ -267,11 +267,16 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 
 func newProfitControlGate(ctx context.Context, group, billingGroup *Group, pricingAt time.Time, lookup userGroupRateLookup) *openAIProfitControlGate {
 	userID := requestRateUserID(ctx)
+	var target *Group
 	if source, ok := CompositeBillingGroupFromContext(ctx); ok {
+		// Claude Code 降级只切换调度和利润限制，专属倍率仍取请求开始时的计费目标组。
+		if billingGroup.Platform != PlatformComposite {
+			target = dynamicRateTarget(ctx, source, &APIKey{Group: billingGroup})
+		}
 		billingGroup = source
 	}
 	teamID, _ := ctx.Value(ctxkey.TeamID).(int64)
-	base, factor := lookup.billingRates(ctx, userID, billingGroup, &billingGroup.ID, billingGroup.RateMultiplier, teamID > 0)
+	base, factor := lookup.billingRates(ctx, userID, billingGroup, target, &billingGroup.ID, billingGroup.RateMultiplier, teamID > 0)
 	factor *= billingGroup.PeakMultiplierAt(pricingAt) * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer)
 	gate := &openAIProfitControlGate{
 		groupID:   group.ID,

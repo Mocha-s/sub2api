@@ -148,7 +148,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.Equal(t, 1., repo.jobs[got.ID].GroupRateMultiplier)
 	})
 
-	t.Run("dynamic batch uses owner source factor once after target image rate", func(t *testing.T) {
+	t.Run("dynamic batch uses owner target factor once after target image rate", func(t *testing.T) {
 		svc, repo, _, _, _ := newTestBatchImagePublicService(true)
 		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
 			7: {ID: 7, Platform: PlatformGemini, RateMultiplier: 2, ImageRateIndependent: true, ImageRateMultiplier: .4, AllowBatchImageGeneration: true, BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1},
@@ -157,12 +157,14 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		svc.UserGroupRateRepo = rates
 		owner := BatchImageOwner{UserID: 11, RateUserID: 33, APIKeyID: 22, GroupID: i64p(7), TeamID: i64p(5)}
 		source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true}
-		got, err := svc.Submit(WithCompositeBillingGroup(ctx, source), owner, validBatchImageSubmitRequest(), "")
+		ctx := WithCompositeBillingGroup(ctx, source)
+		ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: owner.GroupID, TargetPlatform: PlatformGemini})
+		got, err := svc.Submit(ctx, owner, validBatchImageSubmitRequest(), "")
 		require.NoError(t, err)
 		require.Equal(t, int64(33), rates.gotUserID)
-		require.Equal(t, source.ID, rates.gotGroupID)
+		require.Equal(t, *owner.GroupID, rates.gotGroupID)
 		require.Equal(t, 1, rates.calls)
-		require.Equal(t, 4., repo.jobs[got.ID].GroupRateMultiplier)
+		require.Equal(t, 2., repo.jobs[got.ID].GroupRateMultiplier)
 	})
 
 	t.Run("uses configured group 1k image price for batch image base price", func(t *testing.T) {

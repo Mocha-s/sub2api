@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/require"
 )
@@ -14,6 +15,8 @@ type userGroupRateResolverRepoStub struct {
 	UserGroupRateRepository
 
 	rate                  *float64
+	rates                 map[int64]*float64
+	groupIDs              []int64
 	err                   error
 	calls                 int
 	gotUserID, gotGroupID int64
@@ -22,10 +25,42 @@ type userGroupRateResolverRepoStub struct {
 func (s *userGroupRateResolverRepoStub) GetByUserAndGroup(ctx context.Context, userID, groupID int64) (*float64, error) {
 	s.calls++
 	s.gotUserID, s.gotGroupID = userID, groupID
+	s.groupIDs = append(s.groupIDs, groupID)
 	if s.err != nil {
 		return nil, s.err
 	}
+	if s.rates != nil {
+		return s.rates[groupID], nil
+	}
 	return s.rate, nil
+}
+
+func TestDynamicCompositeTargetRateFallsBackToFrozenSourceFactor(t *testing.T) {
+	target := &Group{ID: 19, Platform: PlatformOpenAI, RateMultiplier: .151}
+	source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true, RateMultiplier: 1}
+	key := &APIKey{UserID: 11, GroupID: &target.ID, Group: target}
+	decision := CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID, TargetPlatform: PlatformOpenAI}
+	ctx := WithCompositeRouteDecision(WithCompositeBillingGroup(context.Background(), source), decision)
+	ctx = context.WithValue(ctx, ctxkey.UserID, key.UserID)
+	sourceFactor := .5
+	repo := &userGroupRateResolverRepoStub{rates: map[int64]*float64{source.ID: &sourceFactor}}
+	resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "")
+	ctx, err := WithRequestUserRate(ctx, key, resolver.Resolve)
+	require.NoError(t, err)
+	require.Equal(t, []int64{target.ID, source.ID}, repo.groupIDs)
+
+	accountRate, markup := .1, 1.51
+	account := &Account{RateMultiplier: &accountRate, Credentials: map[string]any{
+		"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": markup,
+	}}
+	repo.rates[target.ID] = new(1.51)
+	sourceFactor = 5
+	resolver.cache.Flush()
+	async := CopyRequestUserGroupRateState(ctx, context.Background())
+	rates := resolveUsageRates(async, resolver.Resolve, key, key.UserID, account, 1, time.Now())
+	require.InDelta(t, .0755, rates.video, 1e-12)
+	require.Equal(t, int64(19), async.Value(ctxkey.CompositeTargetGroupID))
+	require.Equal(t, 2, repo.calls, "snapshot target absence and the source factor before async settlement")
 }
 
 func TestNewUserGroupRateResolver_Defaults(t *testing.T) {
