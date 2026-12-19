@@ -337,7 +337,7 @@ func TestGatewayHandlerKeyBillingInfoTeamOwner(t *testing.T) {
 		require.Equal(t, team.OwnerUserID, repo.gotUserID)
 		var got keyBillingInfoResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
-		require.Equal(t, .6, got.EffectiveRateMultiplier)
+		require.InDelta(t, .9, got.EffectiveRateMultiplier, 1e-12)
 	}
 
 	repo := &keyBillingUserGroupRateRepo{rate: new(.8)}

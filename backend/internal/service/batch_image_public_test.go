@@ -145,7 +145,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int64(33), rates.gotUserID)
 		require.Equal(t, owner.UserID, repo.jobs[got.ID].UserID)
-		require.Equal(t, .5, repo.jobs[got.ID].GroupRateMultiplier)
+		require.Equal(t, 1., repo.jobs[got.ID].GroupRateMultiplier)
 	})
 
 	t.Run("dynamic batch uses owner source factor once after target image rate", func(t *testing.T) {

@@ -1050,7 +1050,9 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			groupMultiplier = group.ImageRateMultiplier
 		}
 		if userRate != nil {
-			if composite && source.DynamicRateBillingEnabled {
+			if owner.TeamID != nil {
+				groupMultiplier *= *userRate
+			} else if composite && source.DynamicRateBillingEnabled {
 				groupMultiplier *= *userRate
 			} else if !group.ImageRateIndependent {
 				groupMultiplier = *userRate

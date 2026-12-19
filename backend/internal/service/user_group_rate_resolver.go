@@ -199,13 +199,12 @@ func CopyRequestUserGroupRateState(parent, base context.Context) context.Context
 	return base
 }
 
-// 动态聚合组保留原报价，专属倍率在独立媒体价和托管加价确定后再乘。
-// 其他分组继续用专属倍率替换分组默认值。
-func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64, group *Group, groupID *int64, fallback float64) (base, factor float64) {
+// 动态组和团队 Key 在基价上应用专属因子；个人固定倍率继续替换分组默认值。
+func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64, group *Group, groupID *int64, fallback float64, teamKey bool) (base, factor float64) {
 	if group == nil || groupID == nil || lookup == nil || userID <= 0 {
 		return fallback, 1
 	}
-	if group.Platform == PlatformComposite && group.DynamicRateBillingEnabled {
+	if teamKey || group.Platform == PlatformComposite && group.DynamicRateBillingEnabled {
 		return fallback, lookup(ctx, userID, *groupID, 1)
 	}
 	return lookup(ctx, userID, *groupID, fallback), 1
@@ -223,7 +222,8 @@ func resolveUsageRates(ctx context.Context, lookup userGroupRateLookup, key *API
 	if dynamic {
 		fallback = effectiveRequestRateMultiplier(account, fallback)
 	}
-	base, factor := lookup.billingRates(ctx, key.RateUserID(userID), group, groupID, fallback)
+	teamKey := key != nil && key.TeamID != nil
+	base, factor := lookup.billingRates(ctx, key.RateUserID(userID), group, groupID, fallback, teamKey)
 	billingKey := apiKeyWithBillingGroup(key, group, groupID)
 	text, image := computePeakAwareMultipliers(billingKey, base, at)
 	video := resolveVideoRateMultiplier(billingKey, base)
