@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/google/uuid"
+	"github.com/tidwall/gjson"
 )
 
 // InflightBalanceReservationCache 余额在途预留的缓存能力（可选）。
@@ -393,10 +394,11 @@ const (
 
 // InflightEstimateRequest 单请求估算输入。
 type InflightEstimateRequest struct {
-	Model     string
-	BodyBytes int
-	MaxTokens int
-	Kind      InflightEstimateKind
+	Model           string
+	BodyBytes       int
+	MaxTokens       int
+	Kind            InflightEstimateKind
+	ReasoningEffort string
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -409,6 +411,16 @@ type InflightEstimateRequest struct {
 	AudioUnits float64
 }
 
+// GeminiImageInflightEstimate 与原生 Gemini 结算共用请求张数和推理等级解析。
+func GeminiImageInflightEstimate(model string, body []byte) InflightEstimateRequest {
+	count := int(gjson.GetBytes(body, "generation_config.candidate_count").Int())
+	return InflightEstimateRequest{
+		Model: model, BodyBytes: len(body), Kind: InflightEstimateImage,
+		Units:           geminiRequestedImageCount(body, count),
+		ReasoningEffort: optionalStringValue(extractGeminiReasoningEffortFromBody(body)),
+	}
+}
+
 // inflightEstimateDeps 两种网关 service 共用的估算依赖。
 type inflightEstimateDeps struct {
 	cfg            *config.Config
@@ -416,8 +428,7 @@ type inflightEstimateDeps struct {
 	resolver       *ModelPricingResolver
 	resolveMapping func(ctx context.Context, groupID int64, model string) ChannelMappingResult
 	userGroupRate  userGroupRateLookup
-	// managedAccountRate returns the highest configured managed-account rate in
-	// the target pool; it keeps balance reservations conservative before account selection.
+	// 目标池最高有效倍率，非托管账号按计费组默认倍率参与取高。
 	managedAccountRate func(ctx context.Context, apiKey *APIKey, model string) float64
 	// accountMappedModels 返回调度器可选账号对 model 的账号级映射结果（去重，不含 model 本身）。
 	// 准入时账号尚未选定，计费侧 billableModelWithFallback 会回退到实际转发模型（UpstreamModel，
@@ -515,7 +526,22 @@ func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDe
 	return primary, fallbacks, upstreamInput
 }
 
-func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, model string) (text, image, video float64) {
+func inflightPoolRate(accounts []Account, fallback float64) float64 {
+	highest := 0.0
+	for i := range accounts {
+		account := &accounts[i]
+		rate := effectiveRequestRateMultiplier(account, fallback)
+		if !validCost(rate) {
+			rate = fallback
+		} else if account.RateMultiplier == nil || !validCost(*account.RateMultiplier) {
+			rate = math.Max(rate, fallback)
+		}
+		highest = math.Max(highest, rate)
+	}
+	return highest
+}
+
+func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest) (text, image, video float64) {
 	rate := 1.0
 	if d.cfg != nil && d.cfg.Default.RateMultiplier > 0 {
 		rate = d.cfg.Default.RateMultiplier
@@ -530,13 +556,17 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, model s
 	if billingGroup != nil && billingGroupID != nil {
 		rate = billingGroup.RateMultiplier
 	}
+	target := dynamicRateTarget(ctx, billingGroup, apiKey)
 	if dynamicManagedRate && d.managedAccountRate != nil {
-		if managedRate := d.managedAccountRate(ctx, apiKey, model); managedRate > rate {
+		// 可能降级到其他分组时，当前目标池的最高价不足以替代源组预留下限。
+		singleImagePool := req.Kind == InflightEstimateImage && target != nil && apiKey != nil &&
+			apiKey.GroupID != nil && *apiKey.GroupID == target.ID &&
+			target.FallbackGroupID == nil && target.FallbackGroupIDOnInvalidRequest == nil
+		if managedRate := d.managedAccountRate(ctx, apiKey, req.Model); managedRate > rate || (singleImagePool && managedRate > 0) {
 			rate = managedRate
 		}
 	}
 	teamKey := apiKey != nil && apiKey.TeamID != nil
-	target := dynamicRateTarget(ctx, billingGroup, apiKey)
 	rate, factor := d.userGroupRate.billingRates(ctx, apiKey.RateUserID(userID), billingGroup, target, billingGroupID, rate, teamKey)
 	billingKey := apiKeyWithBillingGroup(apiKey, billingGroup, billingGroupID)
 	text, image = computePeakAwareMultipliers(billingKey, rate, timezone.Now())
@@ -618,6 +648,9 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	case InflightEstimateImage:
 		if perRequestMode {
 			cost = maxPerRequestPrice(resolved) * float64(units) * imageRate
+			if resolved.channelPricing != nil {
+				cost *= math.Max(1, reasoningEffortBillingMultiplier(req.ReasoningEffort, resolved.channelPricing.ReasoningEffortMultipliers))
+			}
 		}
 		if d.billing != nil {
 			cfgImg := imagePriceConfigFromAPIKey(apiKey)
@@ -704,7 +737,7 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 非计量请求（媒体状态查询、custom-voices 等）：无需预留，也不算「无法定价」。
 		return 0, true
 	}
-	textRate, imageRate, videoRate := d.rates(ctx, apiKey, req.Model)
+	textRate, imageRate, videoRate := d.rates(ctx, apiKey, req)
 	if textRate <= 0 && imageRate <= 0 && videoRate <= 0 {
 		// 免费分组：不计费，也无需预留。
 		return 0, true
@@ -793,13 +826,7 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 			if err != nil {
 				return 0
 			}
-			maxRate := 0.0
-			for i := range accounts {
-				if rate := effectiveRequestRateMultiplier(&accounts[i], billingGroup.RateMultiplier); rate > maxRate {
-					maxRate = rate
-				}
-			}
-			return maxRate
+			return inflightPoolRate(accounts, billingGroup.RateMultiplier)
 		}
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
 			func(ctx context.Context, groupID *int64, platform string, forced bool) ([]Account, error) {
@@ -852,13 +879,7 @@ func (s *OpenAIGatewayService) inflightEstimateDeps(kind InflightEstimateKind) i
 			if err != nil {
 				return 0
 			}
-			maxRate := 0.0
-			for i := range accounts {
-				if rate := effectiveRequestRateMultiplier(&accounts[i], billingGroup.RateMultiplier); rate > maxRate {
-					maxRate = rate
-				}
-			}
-			return maxRate
+			return inflightPoolRate(accounts, billingGroup.RateMultiplier)
 		}
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
 			func(ctx context.Context, groupID *int64, platform string, forced bool) ([]Account, error) {
