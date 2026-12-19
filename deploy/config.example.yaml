@@ -732,6 +732,8 @@ api_key_auth_cache:
 # =============================================================================
 # 填写本实例已有的分组 ID。0 表示该用途未配置，ensure 将返回 503。
 canvas:
+  # 最小权限服务凭证（建议通过环境变量 CANVAS_SERVICE_KEY 注入），仅用于 /api/v1/canvas/service/*
+  service_key: ""
   login_group_id: 0
   fallback_group_id: 0
 
