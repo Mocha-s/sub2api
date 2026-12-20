@@ -19,7 +19,7 @@ type plazaRankRow struct {
 
 func plazaRankRows(t *testing.T, g service.PlazaGroup, rates map[int64]float64) []plazaRankRow {
 	t.Helper()
-	data, err := json.Marshal(toModelPlazaGroupDTO(&g, rates))
+	data, err := json.Marshal(toModelPlazaGroupDTO(&g, rates, false))
 	require.NoError(t, err)
 	var payload struct{ Models []plazaRankRow }
 	require.NoError(t, json.Unmarshal(data, &payload))

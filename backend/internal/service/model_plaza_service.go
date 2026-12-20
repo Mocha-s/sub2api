@@ -69,6 +69,7 @@ type PlazaGroup struct {
 	VideoRateMultiplier  float64
 	// LongContextPricingEnabled 分组是否按上下文长度应用阶梯价；关闭时模型展示的是最低档。
 	LongContextPricingEnabled bool
+	DynamicRateBillingEnabled bool
 	Models                    []PlazaModel
 }
 
@@ -147,6 +148,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	for i := range groups {
 		g := &groups[i]
 		byGroup[g.ID] = &PlazaGroup{
+			DynamicRateBillingEnabled: g.Platform == PlatformComposite && g.DynamicRateBillingEnabled,
 			ID:                        g.ID,
 			Name:                      g.Name,
 			Description:               g.Description,
