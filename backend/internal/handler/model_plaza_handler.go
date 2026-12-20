@@ -79,7 +79,7 @@ type modelPlazaModel struct {
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
 	Status      *modelPlazaModelStatus `json:"status,omitempty"`
-	// RateMultiplier 为已含专属倍率的动态报价倍率；省略时使用当前分组规则。
+	// RateMultiplier 为已含专属倍率的模型报价倍率；省略时使用当前分组规则。
 	RateMultiplier *float64 `json:"rate_multiplier,omitempty"`
 	Recommended    bool     `json:"recommended,omitempty"`
 	BestValue      bool     `json:"best_value,omitempty"`
@@ -270,6 +270,12 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
 	c.Writer.Header().Add("Vary", "Accept-Language")
 	teamPricing := out.PricingTeamID != 0 || (apiKey != nil && apiKey.TeamID != nil)
+	if teamPricing {
+		if err := h.plazaService.ApplyTeamAccountRates(c.Request.Context(), visible); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 	out.Groups = toLocalizedModelPlazaGroups(visible, userRates, c.GetHeader("Accept-Language"), teamPricing)
 	response.Success(c, out)
 }
@@ -393,8 +399,8 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, te
 			}
 			if rate, ok := userRates[model.RateGroupID]; ok && model.RateGroupDefault > 0 {
 				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * (rate / model.RateGroupDefault))
-			} else if dto.UserRateMultiplier != nil {
-				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * *dto.UserRateMultiplier)
+			} else if factor, ok := userRates[g.ID]; ok {
+				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * factor)
 			}
 		}
 	}
