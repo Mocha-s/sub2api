@@ -75,6 +75,50 @@ func TestSanitizeUpstreamErrorMessageRedactsURLsAndQuerySecrets(t *testing.T) {
 	require.Contains(t, message, "failed")
 }
 
+func TestSanitizeUpstreamErrorMessageRedactsProviderMappedModelDetails(t *testing.T) {
+	message := SanitizeUpstreamErrorMessage(`mapped model "Seedance2.6-mm-720p" is not in HUSS unified capabilities`)
+
+	require.Equal(t, "mapped model is not available for this channel", message)
+	require.NotContains(t, message, "Seedance2.6-mm-720p")
+	require.NotContains(t, message, "HUSS")
+}
+
+func TestApplyErrorPassthroughRuleRedactsProviderMappedModelDetails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+
+	rule := newNonFailoverPassthroughRule(http.StatusBadGateway, "Seedance", http.StatusBadGateway, "")
+	rule.PassthroughBody = true
+	ruleSvc := &ErrorPassthroughService{}
+	ruleSvc.setLocalCache([]*model.ErrorPassthroughRule{rule})
+	BindErrorPassthroughService(c, ruleSvc)
+
+	_, _, message, matched := applyErrorPassthroughRule(
+		c,
+		PlatformOpenAI,
+		http.StatusBadGateway,
+		[]byte(`{"error":{"message":"mapped model \"Seedance2.6-mm-720p\" is not in HUSS unified capabilities"}}`),
+		http.StatusBadGateway,
+		"upstream_error",
+		"Upstream request failed",
+	)
+
+	require.True(t, matched)
+	require.Equal(t, "mapped model is not available for this channel", message)
+	require.NotContains(t, message, "Seedance2.6-mm-720p")
+	require.NotContains(t, message, "HUSS")
+}
+
+func TestSanitizeErrorBodyForStorageRedactsProviderMappedModelDetails(t *testing.T) {
+	body := `{"error":{"message":"mapped model \"Seedance2.6-mm-720p\" is not in HUSS unified capabilities"}}`
+	sanitized, _ := sanitizeErrorBodyForStorage(body, 4096)
+
+	require.NotContains(t, sanitized, "Seedance2.6-mm-720p")
+	require.NotContains(t, sanitized, "HUSS")
+	require.Contains(t, sanitized, "mapped model is not available for this channel")
+}
+
 func TestGatewayHandleErrorResponse_NoRuleKeepsDefault(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
