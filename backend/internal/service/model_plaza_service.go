@@ -34,7 +34,7 @@ type PlazaModel struct {
 	TimePricing *TimePricingSchedule
 	// Status 上游可用状态；无数据为 nil。
 	Status *UpstreamModelStatus
-	// RateMultiplier 为动态聚合报价使用的目标组倍率，已包含对应计费模式的独立倍率。
+	// RateMultiplier 为动态聚合目标倍率或直连团队可确定的账号售价倍率。
 	RateMultiplier *float64
 	// 动态聚合按目标组默认倍率换算专属因子，保留独立媒体报价。
 	RateGroupID      int64
@@ -69,6 +69,7 @@ type PlazaGroup struct {
 	VideoRateMultiplier  float64
 	// LongContextPricingEnabled 分组是否按上下文长度应用阶梯价；关闭时模型展示的是最低档。
 	LongContextPricingEnabled bool
+	DynamicRateBillingEnabled bool
 	Models                    []PlazaModel
 }
 
@@ -85,6 +86,7 @@ func pricingDescription(pricing *ChannelModelPricing) string {
 // 查询给出（与扣费走同一条解析链与计费函数），图片/按次模型沿用渠道/分组档位价。
 type ModelPlazaService struct {
 	channelRepo    ChannelRepository
+	accountRepo    AccountRepository
 	groupRepo      GroupRepository
 	pricingService *PricingService
 	billingService *BillingService
@@ -112,6 +114,59 @@ func NewModelPlazaService(
 		resolver:       resolver,
 		statusService:  statusService,
 	}
+}
+
+// ApplyTeamAccountRates 只查团队可见的直连分组。独立媒体价和固定价不随账号变化。
+func (s *ModelPlazaService) ApplyTeamAccountRates(ctx context.Context, groups []PlazaGroup) error {
+	if s.accountRepo == nil {
+		return nil
+	}
+	for i := range groups {
+		g := &groups[i]
+		if g.Platform == PlatformComposite || g.FixedMediaPrice {
+			continue
+		}
+		platforms := []string{g.Platform}
+		if g.Platform == PlatformGemini || g.Platform == PlatformAnthropic {
+			platforms = append(platforms, PlatformAntigravity)
+		}
+		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, &g.ID, platforms, false)
+		if err != nil {
+			return fmt.Errorf("list model plaza accounts for group %d: %w", g.ID, err)
+		}
+		for j := range g.Models {
+			m := &g.Models[j]
+			if g.independentMediaRate(m.Pricing) != nil {
+				continue
+			}
+			model := m.Name
+			if s.resolver != nil && s.resolver.channelService != nil {
+				model = s.resolver.channelService.ResolveChannelMapping(ctx, g.ID, model).MappedModel
+			}
+			m.RateMultiplier = g.teamAccountRate(accounts, model)
+		}
+	}
+	return nil
+}
+
+// 同一模型的候选售价不一致时，保留分组默认报价。
+func (g *PlazaGroup) teamAccountRate(accounts []Account, model string) *float64 {
+	var rate *float64
+	for i := range accounts {
+		a := &accounts[i]
+		if a.Platform == PlatformAntigravity && g.Platform != PlatformAntigravity && !a.IsMixedSchedulingEnabled() {
+			continue
+		}
+		if !a.IsModelSupported(model) {
+			continue
+		}
+		base := effectiveRequestRateMultiplier(a, g.RateMultiplier)
+		if base == g.RateMultiplier || (rate != nil && *rate != base) {
+			return nil
+		}
+		rate = &base
+	}
+	return rate
 }
 
 // ListGroups 返回模型广场数据：每个活跃分组附带其可用模型与定价。
@@ -147,6 +202,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	for i := range groups {
 		g := &groups[i]
 		byGroup[g.ID] = &PlazaGroup{
+			DynamicRateBillingEnabled: g.Platform == PlatformComposite && g.DynamicRateBillingEnabled,
 			ID:                        g.ID,
 			Name:                      g.Name,
 			Description:               g.Description,

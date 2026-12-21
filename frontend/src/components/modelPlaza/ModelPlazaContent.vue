@@ -22,15 +22,36 @@
       {{ t('modelPlaza.anonymousHint') }}
     </p>
 
+    <div v-if="isAuthenticated && teams?.length" class="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <label class="flex min-w-0 items-center gap-2 text-sm font-medium text-gray-800 dark:text-dark-100">
+        <span class="shrink-0">{{ t('modelPlaza.viewPrices') }}</span>
+        <select
+          class="input min-w-0 max-w-xs truncate rounded-lg py-1.5 motion-reduce:transition-none"
+          :value="selectedTeamId"
+          aria-describedby="plaza-pricing-hint"
+          @change="$emit('load', Number(($event.target as HTMLSelectElement).value))"
+        >
+          <option :value="0">{{ t('modelPlaza.personal') }}</option>
+          <option v-for="team in teams" :key="team.id" :value="team.id">
+            {{ t('modelPlaza.team', { name: team.name }) }}
+          </option>
+        </select>
+      </label>
+      <span id="plaza-pricing-hint" class="text-xs text-gray-600 dark:text-dark-300">{{ t('modelPlaza.pricingHint') }}</span>
+    </div>
+
     <!-- 加载/错误/空 -->
-    <div v-if="loading" class="flex min-h-[240px] items-center justify-center">
-      <div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-600/25 border-t-primary-600 dark:border-primary-400/25 dark:border-t-primary-400"></div>
+    <div v-if="loading" role="status" class="flex min-h-[240px] items-center justify-center">
+      <span class="sr-only motion-reduce:not-sr-only">{{ t('modelPlaza.loading') }}</span>
+      <div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-600/25 border-t-primary-600 motion-reduce:hidden dark:border-primary-400/25 dark:border-t-primary-400"></div>
     </div>
     <div
       v-else-if="error"
+      role="alert"
       class="rounded-2xl border border-red-200 bg-red-50 px-5 py-8 text-center text-sm text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
     >
       {{ t('modelPlaza.loadFailed') }}
+      <button type="button" class="btn btn-secondary btn-sm ml-2" @click="$emit('load', selectedTeamId)">{{ t('common.tryAgain') }}</button>
     </div>
     <template v-else>
       <!-- 筛选区:平台 → 分组 → 倍率 -->
@@ -75,11 +96,14 @@ import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{
   response: ModelPlazaResponse | null
+  teams?: ModelPlazaResponse['pricing_teams']
+  selectedTeamId?: number
   loading: boolean
   error?: boolean
   /** 后台内嵌形态(AppLayout 内):隐藏页头。 */
   embedded?: boolean
 }>()
+defineEmits<{ load: [teamId?: number] }>()
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -89,6 +113,14 @@ const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')
 const searchQuery = ref('')
+
+watch(() => props.loading, loading => {
+  if (!loading) return
+  selectedPlatform.value = 'all'
+  selectedGroupId.value = 'all'
+  selectedRate.value = 'all'
+  searchQuery.value = ''
+})
 
 const searchActive = computed(() => searchQuery.value.trim() !== '')
 

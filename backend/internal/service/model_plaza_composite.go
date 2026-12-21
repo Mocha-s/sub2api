@@ -66,6 +66,13 @@ func (s *ModelPlazaService) compositePlazaModels(ctx context.Context, g *Group, 
 }
 
 func (g *PlazaGroup) modelRate(pricing *ChannelModelPricing) *float64 {
+	if rate := g.independentMediaRate(pricing); rate != nil {
+		return rate
+	}
+	return &g.RateMultiplier
+}
+
+func (g *PlazaGroup) independentMediaRate(pricing *ChannelModelPricing) *float64 {
 	switch plazaRouteEndpoint(pricing) {
 	case CompositeRouteEndpointImages:
 		if g.ImageRateIndependent {
@@ -76,7 +83,7 @@ func (g *PlazaGroup) modelRate(pricing *ChannelModelPricing) *float64 {
 			return &g.VideoRateMultiplier
 		}
 	}
-	return &g.RateMultiplier
+	return nil
 }
 
 func (s *ModelPlazaService) compositeResolution(ctx context.Context, g *Group, byGroup map[int64]*PlazaGroup) (*plazaCompositeResolution, error) {

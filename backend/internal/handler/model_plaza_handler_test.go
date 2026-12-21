@@ -116,11 +116,11 @@ func TestPlazaDynamicUserRate(t *testing.T) {
 	g := service.PlazaGroup{ID: 41, RateMultiplier: .8, Models: []service.PlazaModel{
 		{Name: "dynamic", RateMultiplier: testPtr(.15)},
 	}}
-	dto := toModelPlazaGroupDTO(&g, map[int64]float64{41: .8})
+	dto := toModelPlazaGroupDTO(&g, map[int64]float64{41: .8}, false)
 	require.InDelta(t, .12, *dto.Models[0].RateMultiplier, 1e-12)
-	require.Equal(t, .15, *toModelPlazaGroupDTO(&g, nil).Models[0].RateMultiplier)
+	require.Equal(t, .15, *toModelPlazaGroupDTO(&g, nil, false).Models[0].RateMultiplier)
 	g.Models[0].RateMultiplier = testPtr(.123456789)
-	dto = toModelPlazaGroupDTO(&g, map[int64]float64{41: .8})
+	dto = toModelPlazaGroupDTO(&g, map[int64]float64{41: .8}, false)
 	require.Equal(t, *g.Models[0].RateMultiplier*.8, *dto.Models[0].RateMultiplier)
 }
 
@@ -137,7 +137,7 @@ func TestPlazaDynamicCompositeUsesEachModelTargetRate(t *testing.T) {
 		{map[int64]float64{19: 1.51, 20: 5, 21: 9, 41: 2}, map[string]float64{"video-per-request": 1.51, "video-per-second": 3, "zero-base": .4}},
 		{map[int64]float64{19: 0, 41: 2}, map[string]float64{"video-per-request": 0, "video-per-second": .6, "zero-base": .4}},
 	} {
-		dto := toModelPlazaGroupDTO(&g, tc.rates)
+		dto := toModelPlazaGroupDTO(&g, tc.rates, false)
 		require.Equal(t, 2., *dto.UserRateMultiplier)
 		got := make(map[string]float64)
 		for _, m := range dto.Models {
@@ -167,7 +167,7 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	}
 
 	// 有专属倍率:user_rate_multiplier 序列化输出
-	dto := toModelPlazaGroupDTO(&g, map[int64]float64{2: 0.5})
+	dto := toModelPlazaGroupDTO(&g, map[int64]float64{2: 0.5}, false)
 	raw, err := json.Marshal(dto)
 	require.NoError(t, err)
 	var decoded map[string]any
@@ -206,7 +206,7 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	require.False(t, hasTimePricing, "无分时时不输出 time_pricing")
 
 	// 无专属倍率:user_rate_multiplier 整个字段省略
-	dtoNoRate := toModelPlazaGroupDTO(&g, nil)
+	dtoNoRate := toModelPlazaGroupDTO(&g, nil, false)
 	rawNoRate, err := json.Marshal(dtoNoRate)
 	require.NoError(t, err)
 	var decodedNoRate map[string]any
@@ -246,7 +246,7 @@ func TestToModelPlazaGroupDTO_LongContextTiersAndBasis(t *testing.T) {
 		}},
 	}
 
-	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil))
+	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil, false))
 	require.NoError(t, err)
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
@@ -290,7 +290,7 @@ func TestToModelPlazaGroupDTO_TimePricing(t *testing.T) {
 			}},
 		}},
 	}
-	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil))
+	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil, false))
 	require.NoError(t, err)
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
