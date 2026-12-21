@@ -604,6 +604,23 @@ describe('task log results', () => {
 })
 
 describe('task list', () => {
+  it.each([false, true])('displays image and batch failure reasons without losing the partial download (admin=%s)', async admin => {
+    get.mockResolvedValueOnce(page([
+      task({ type: 'image', task_id: 'img_1', status: 'failed', raw_status: 'failed', has_result: false, error_message: '请求过于频繁' }),
+      task({ type: 'batch_image', task_id: 'batch_1', item_count: 2, success_count: 1, fail_count: 1, error_message: '参考图审核失败' }),
+      task({ type: 'batch_image', task_id: 'batch_2', status: 'failed', raw_status: 'failed', has_result: false, error_message: '分辨率不支持' })
+    ]))
+    render(admin)
+    await flushPromises()
+    const rows = wrapper!.findAll('.task-list > li')
+    expect(rows[0].get('.state').text()).toContain('请求过于频繁')
+    expect(rows[1].get('.state').text()).toContain('taskLogs.batchFailedCount')
+    expect(rows[1].get('.state').text()).toContain('参考图审核失败')
+    expect(rows[1].get('.actions').text()).toContain('taskLogs.download')
+    expect(rows[2].get('.state').text()).toContain('分辨率不支持')
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
   it('shows concise resolution and generation or batch counts beside each task type', async () => {
     get.mockResolvedValueOnce(page([
       task({ resolution: '720p', seconds: 8 }),

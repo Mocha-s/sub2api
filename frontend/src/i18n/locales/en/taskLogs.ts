@@ -24,6 +24,7 @@ export default {
     requestMode: "Submission mode",
     itemCount: "Task items",
     successCount: "Successful",
+    batchFailedCount: '{count} failed',
     failCount: "Failed",
     billingMode: "Billing method",
     modes: {

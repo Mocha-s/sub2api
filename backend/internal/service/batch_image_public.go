@@ -1238,7 +1238,7 @@ func BatchImageItemToPublic(item *BatchImageItem) BatchImagePublicItem {
 		return out
 	}
 	out.Error = &BatchImagePublicError{
-		Code:    batchImageDerefString(item.ErrorCode),
+		Code:    sanitizeVideoFailureText(batchImageDerefString(item.ErrorCode)),
 		Message: sanitizeBatchImagePublicMessage(batchImageDerefString(item.ErrorMessage)),
 		Source:  batchImageItemErrorSource(item),
 	}
@@ -1447,17 +1447,13 @@ func sanitizeBatchImageMetadata(in map[string]string) map[string]string {
 }
 
 func sanitizeBatchImagePublicMessage(message string) string {
-	message = strings.TrimSpace(message)
+	lower := strings.ToLower(message)
 	for _, marker := range []string{"gs://", "files/", "projects/"} {
-		if strings.Contains(message, marker) {
-			message = "upstream provider operation failed"
-			break
+		if strings.Contains(lower, marker) {
+			return "upstream provider operation failed"
 		}
 	}
-	if len(message) > maxBatchImagePublicErrorChars {
-		message = message[:maxBatchImagePublicErrorChars]
-	}
-	return message
+	return boundedImageLogText(ImageTaskFailureMessage(message, nil), maxBatchImagePublicErrorChars)
 }
 
 func batchImageUnixPtr(t *time.Time) *int64 {

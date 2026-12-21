@@ -193,7 +193,7 @@ func sanitizeImageTaskLogDiagnosticJSON(raw []byte, upstream bool) ([]byte, bool
 	decoder.UseNumber()
 	if decoder.Decode(&value) != nil {
 		if upstream {
-			message := sanitizeVideoFailureText(string(raw))
+			message := ImageTaskFailureMessage(string(raw), nil)
 			if message == "" {
 				return nil, false
 			}
@@ -206,6 +206,18 @@ func sanitizeImageTaskLogDiagnosticJSON(raw []byte, upstream bool) ([]byte, bool
 		return nil, false
 	}
 	if upstream {
+		// Keep a safe summary when redaction would discard data or nested JSON.
+		if response, ok := value.(map[string]any); ok {
+			data, _ := response["data"].(map[string]any)
+			if reason := imageResponseReason(response); reason != "" {
+				if failure, ok := response["error"].(map[string]any); ok {
+					failure["message"] = reason
+				} else if data["error"] != nil || data["fail_reason"] != nil || data["failure_reason"] != nil ||
+					data["error_message"] != nil || videoJSONPattern.MatchString(openAIVideoString(response, "message")) {
+					response["message"] = reason
+				}
+			}
+		}
 		sanitizeVideoResponse(value, false)
 		value = sanitizeMediaDiagnosticResponseValue(value)
 	} else {
@@ -263,6 +275,71 @@ func sanitizeMediaDiagnosticResponseValue(value any) any {
 	return value
 }
 
+const imageFailureUnavailable = "Image generation failed. No additional details are available."
+
+func imageResponseReason(response map[string]any) string {
+	if response["prompt"] != nil || response["input"] != nil {
+		return ""
+	}
+	field := openAIVideoFailureField(response)
+	if field == "" {
+		status, _ := response["status"].(map[string]any)
+		field = openAIVideoString(status, "message")
+	}
+	message := videoFailureText(field)
+	if message == "[已脱敏]" || videoTaskFailureReason(VideoTaskStatusFailed, message) == videoFailureReasonUnavailable {
+		return ""
+	}
+	return boundedImageLogText(redactContentModerationSecrets(message), 2048)
+}
+
+// ImageTaskFailureMessage preserves specific local errors and replaces gateway
+// summaries only when the same failed attempt supplied a usable reason.
+func ImageTaskFailureMessage(stored string, upstream []byte) string {
+	message := videoFailureText(stored)
+	if message != "" && (message == "[已脱敏]" || videoTaskFailureReason(VideoTaskStatusFailed, message) == videoFailureReasonUnavailable) {
+		message = imageFailureUnavailable
+	}
+	if isGenericImageFailure(message) {
+		if len(upstream) > 0 && len(upstream) <= imageTaskLogDiagnosticsJSONLimit {
+			var response map[string]any
+			if json.Unmarshal(upstream, &response) == nil {
+				message = firstNonEmpty(imageResponseReason(response), message)
+			}
+		}
+	}
+	return boundedImageLogText(redactContentModerationSecrets(message), 2048)
+}
+
+func isGenericImageFailure(message string) bool {
+	switch strings.ToLower(message) {
+	case "", strings.ToLower(imageFailureUnavailable), "upstream request failed", "upstream provider operation failed",
+		"upstream rate limit exceeded, please retry later", "upstream service temporarily unavailable",
+		"upstream service overloaded, please retry later", "image generation failed or stream ended before completion":
+		return true
+	}
+	return false
+}
+
+// BatchImageFailureMessage prefers a specific terminal job error. An item
+// with malformed JSON or a placeholder must not hide the next usable reason.
+func BatchImageFailureMessage(status, stored string, items []string) string {
+	message := sanitizeBatchImagePublicMessage(stored)
+	if status == BatchImageJobStatusFailed && !isGenericImageFailure(message) {
+		return message
+	}
+	for _, item := range items {
+		reason := sanitizeBatchImagePublicMessage(item)
+		if !isGenericImageFailure(reason) {
+			return reason
+		}
+		if message == "" {
+			message = reason
+		}
+	}
+	return message
+}
+
 func (s *ImageTaskLogService) Finish(ctx context.Context, e *ImageTaskLogEntry, status int, body []byte, streamFailed bool) {
 	s.finish(context.WithoutCancel(ctx), e, status, body, streamFailed)
 }
@@ -284,9 +361,10 @@ func (s *ImageTaskLogService) finish(ctx context.Context, e *ImageTaskLogEntry, 
 	if failed {
 		e.Status = ImageTaskStatusFailed
 		e.ErrorCode = firstNonEmpty(gjson.GetBytes(body, "error.code").String(), gjson.GetBytes(body, "error.type").String(), "image_generation_failed")
-		e.ErrorMessage = firstNonEmpty(gjson.GetBytes(body, "error.message").String(), "Image generation failed or stream ended before completion")
+		e.ErrorMessage = ImageTaskFailureMessage("", body)
+		e.ErrorMessage = firstNonEmpty(e.ErrorMessage, gjson.GetBytes(body, "error.message").String(), "Image generation failed or stream ended before completion")
 		e.ErrorCode = boundedImageLogText(e.ErrorCode, 128)
-		e.ErrorMessage = boundedImageLogText(redactContentModerationSecrets(e.ErrorMessage), 2048)
+		e.ErrorMessage = ImageTaskFailureMessage(e.ErrorMessage, e.UpstreamResponseBody)
 		s.Save(ctx, e)
 		return
 	}

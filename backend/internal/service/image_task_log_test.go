@@ -246,3 +246,67 @@ func TestImageTaskLogDownloadsUseExistingPublicHostPolicyAndCompactAvailableResu
 	require.Empty(t, req.Header.Get("Authorization"))
 	require.Empty(t, req.Header.Get("Cookie"))
 }
+
+func TestImageTaskLogFailureReason(t *testing.T) {
+	const reason = "参考图数量超过上限"
+	r := &imageLogMemoryRepo{}
+	s := NewImageTaskLogService(r, nil)
+	defer s.Stop()
+	entry := &ImageTaskLogEntry{TaskID: "img_failed", UserID: 7}
+	s.Start(t.Context(), entry)
+	entry.UpstreamStatusCode = 502
+	entry.UpstreamResponseBody = []byte(`{"error":{"message":"参考图数量超过上限"},"token":"omit-secret"}`)
+	s.Finish(t.Context(), entry, 502, []byte(`{"error":{"message":"Upstream service temporarily unavailable"}}`), false)
+	require.Equal(t, reason, r.entry.ErrorMessage)
+	require.Equal(t, ImageTaskStatusFailed, r.entry.Status)
+}
+
+func TestImageTaskLogSafeFailuresForBothRoles(t *testing.T) {
+	for _, kind := range []string{TaskLogTypeImage, TaskLogTypeBatchImage} {
+		for _, admin := range []bool{false, true} {
+			row := TaskLog{Type: kind, Status: TaskLogStatusFailed, ErrorMessage: `provider: {"message":"success","data":{"fail_reason":"输入内容未通过审核 https://channel.example/secret Bearer omit-key"},"token":"omit-token"}`}
+			if admin {
+				row.RedactForList()
+			} else {
+				row.RedactForUser()
+			}
+			require.Contains(t, row.ErrorMessage, "输入内容未通过审核")
+			require.NotContains(t, row.ErrorMessage, "channel.example")
+			require.NotContains(t, row.ErrorMessage, "omit-")
+			require.NotContains(t, row.ErrorMessage, "success")
+		}
+	}
+}
+
+func TestImageTaskLogFailureSourceAndBatchOutput(t *testing.T) {
+	const nested = `{"error":{"message":"provider: {\"message\":\"success\",\"data\":{\"fail_reason\":\"分辨率不支持\"}}"}}`
+	safe, truncated := sanitizeImageTaskLogDiagnosticJSON([]byte(nested), true)
+	require.False(t, truncated)
+	require.Equal(t, "分辨率不支持", ImageTaskFailureMessage("[REDACTED]", safe))
+	require.Equal(t, "Storage failed", ImageTaskFailureMessage("Storage failed", safe))
+	require.NotContains(t, ImageTaskFailureMessage("[REDACTED]", []byte(`{"message":"success"}`)), "success")
+	message := `provider: {"error":{"message":"不支持该尺寸 https://channel.example/secret Bearer omit-key"}}`
+	code := "https://channel.example/code"
+	item := &BatchImageItem{Status: BatchImageItemStatusFailed, ErrorMessage: &message, ErrorCode: &code}
+	require.NotContains(t, BatchImageItemToPublic(item).Error.Code, "channel.example")
+	require.NotContains(t, batchImageZipErrorsFromItems([]*BatchImageItem{item})[0].Code, "channel.example")
+	for _, msg := range []string{BatchImageItemToPublic(item).Error.Message, batchImageZipErrorsFromItems([]*BatchImageItem{item})[0].Message} {
+		require.Contains(t, msg, "不支持该尺寸")
+		require.NotContains(t, msg, "channel.example")
+		require.NotContains(t, msg, "omit-key")
+	}
+}
+
+func TestImageTaskLogDataFailureBeforeRedaction(t *testing.T) {
+	raw, truncated := sanitizeImageTaskLogDiagnosticJSON([]byte(`{"message":"success","data":{"fail_reason":"素材不符合要求","private":"omit-secret"}}`), true)
+	require.False(t, truncated)
+	require.NotContains(t, string(raw), "omit-secret")
+	require.Equal(t, "素材不符合要求", ImageTaskFailureMessage("Upstream request failed", raw))
+}
+
+func TestBatchImageFailureMessageFallback(t *testing.T) {
+	items := []string{"[REDACTED]", "upstream provider operation failed", `provider: {"error":`, "参考图审核失败"}
+	require.Equal(t, "参考图审核失败", BatchImageFailureMessage(BatchImageJobStatusCompleted, "", items))
+	require.Equal(t, "整批格式错误", BatchImageFailureMessage(BatchImageJobStatusFailed, "整批格式错误", items))
+	require.Equal(t, imageFailureUnavailable, BatchImageFailureMessage(BatchImageJobStatusCompleted, "", items[:1]))
+}

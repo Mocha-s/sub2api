@@ -792,6 +792,8 @@ func (s *OpenAIGatewayService) ForwardImages(
 	parsed *OpenAIImagesRequest,
 	channelMappedModel string,
 ) (*OpenAIForwardResult, error) {
+	// A retry may fail before receiving a response from the new account.
+	ClearImageTaskLogUpstreamResponse(c)
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
@@ -1043,7 +1045,6 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}
-	ClearImageTaskLogUpstreamResponse(c)
 	defer func() { _ = resp.Body.Close() }()
 	if asyncPoll {
 		finalResp, pollErr := s.awaitMidjourneyAsyncTask(upstreamCtx, c, account, token, proxyURL, parsed.Endpoint, useDirectMJNode, resp)

@@ -62,18 +62,19 @@ func (t *TaskLog) RedactForList() {
 	if t.Type == TaskLogTypeVideo {
 		t.ErrorMessage = SanitizeVideoFailureMessage(t.ErrorMessage)
 		t.ErrorCode = sanitizeVideoFailureCode(t.ErrorCode)
+	} else if t.Type == TaskLogTypeImage || t.Type == TaskLogTypeBatchImage {
+		if t.Type == TaskLogTypeBatchImage {
+			t.ErrorMessage = sanitizeBatchImagePublicMessage(t.ErrorMessage)
+		} else {
+			t.ErrorMessage = ImageTaskFailureMessage(t.ErrorMessage, nil)
+		}
+		t.ErrorCode = sanitizeVideoFailureText(t.ErrorCode)
 	}
 }
 
 // RedactForUser 清掉仅管理端可见的字段（上游地址、结算、用户身份）。
 func (t *TaskLog) RedactForUser() {
 	t.RedactForList()
-	// Providers can embed their response JSON in a plain error field, even
-	// when the list query itself never reads the diagnostics columns.
-	if t.Type == TaskLogTypeImage || t.Type == TaskLogTypeBatchImage {
-		t.ErrorMessage = sanitizeVideoFailureText(t.ErrorMessage)
-		t.ErrorCode = sanitizeVideoFailureText(t.ErrorCode)
-	}
 	t.SettlementState, t.UserEmail = "", ""
 	t.ActualCostUSD, t.RefundedCostUSD, t.UserID = 0, 0, 0
 }

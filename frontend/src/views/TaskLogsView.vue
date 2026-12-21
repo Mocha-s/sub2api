@@ -114,7 +114,10 @@
                 <span v-if="row.user_email && row.user_id" class="secondary">#{{ row.user_id }}</span>
               </div>
               <div class="state min-w-0" :title="row.raw_status">
-                <TaskStatus :status="row.status" />
+                <span v-if="row.type === 'batch_image' && row.status === 'succeeded' && (row.fail_count ?? 0) > 0" class="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+                  {{ t('taskLogs.batchFailedCount', { count: row.fail_count }) }}
+                </span>
+                <TaskStatus v-else :status="row.status" />
                 <div v-if="isTaskActive(row) || row.status === 'succeeded'" class="mt-1 flex max-w-28 items-center gap-2 text-xs tabular-nums text-gray-500 dark:text-dark-300">
                   <div
                     class="h-1.5 flex-1 overflow-hidden rounded bg-gray-100 dark:bg-dark-600"
