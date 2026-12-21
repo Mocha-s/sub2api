@@ -36,7 +36,7 @@ func SanitizeVideoTaskPublicResponse(body []byte) []byte {
 	if json.Unmarshal(body, &value) != nil {
 		return body
 	}
-	removeFailedVideoModelFields(value, videoResponseHasFailedStatus(value))
+	removeFailedVideoModelFields(value, false)
 	sanitizeVideoResponse(value, true)
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -108,30 +108,6 @@ func removeFailedVideoModelFields(value any, failedAncestor bool) {
 			removeFailedVideoModelFields(child, failedAncestor)
 		}
 	}
-}
-
-func videoResponseHasFailedStatus(value any) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		if status := openAIVideoString(v, "status"); status != "" {
-			normalized := NormalizeOpenAIVideoStatus(status)
-			if normalized == VideoTaskStatusFailed || normalized == VideoTaskStatusExpired {
-				return true
-			}
-		}
-		for _, child := range v {
-			if videoResponseHasFailedStatus(child) {
-				return true
-			}
-		}
-	case []any:
-		for _, child := range v {
-			if videoResponseHasFailedStatus(child) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // VideoTaskFailureMessage only reads a matching terminal response when the
@@ -209,7 +185,7 @@ func videoDiagnosticsResponse(raw []byte) (map[string]any, bool) {
 	if decoder.Decode(&body) != nil || body == nil {
 		return nil, false
 	}
-	removeFailedVideoModelFields(body, videoResponseHasFailedStatus(body))
+	removeFailedVideoModelFields(body, false)
 	sanitizeVideoResponse(body, false)
 	body = sanitizeMediaDiagnosticResponseValue(body).(map[string]any)
 	encoded, err := json.Marshal(body)

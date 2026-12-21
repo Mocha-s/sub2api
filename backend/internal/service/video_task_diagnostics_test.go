@@ -179,6 +179,19 @@ func TestSanitizeVideoTaskPublicResponseRemovesFailedProviderModelField(t *testi
 	require.Equal(t, "mapped model is not available for this channel", response["fail_reason"])
 }
 
+func TestSanitizeVideoTaskPublicResponsePreservesSuccessfulModelInMixedList(t *testing.T) {
+	raw := []byte(`{"object":"list","data":[` +
+		`{"status":"failed","model":"Seedance2.6-mm-720p"},` +
+		`{"status":"completed","model":"ag-Seedance2.6-m-720p"}]}`)
+	var response map[string]any
+	require.NoError(t, json.Unmarshal(SanitizeVideoTaskPublicResponse(raw), &response))
+	items := response["data"].([]any)
+	failed := items[0].(map[string]any)
+	succeeded := items[1].(map[string]any)
+	require.NotContains(t, failed, "model")
+	require.Equal(t, "ag-Seedance2.6-m-720p", succeeded["model"])
+}
+
 func TestVideoNestedFailureReason(t *testing.T) {
 	const reason = "输入内容未通过审核，请调整提示词或参考素材。"
 	const nested = `provider error: {"error":{"message":"输入内容未通过审核，请调整提示词或参考素材。","details":[{"field":"omit-detail"}]},"token":"omit-token"}`
