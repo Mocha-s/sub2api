@@ -36,6 +36,7 @@ func SanitizeVideoTaskPublicResponse(body []byte) []byte {
 	if json.Unmarshal(body, &value) != nil {
 		return body
 	}
+	removeFailedVideoModelFields(value, false)
 	sanitizeVideoResponse(value, true)
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -69,7 +70,8 @@ func sanitizeVideoResponse(value any, public bool) {
 							v[key] = "invalid_request_error"
 						}
 					}
-				} else if normalized == "message" {
+				} else if normalized == "message" || normalized == "error" || normalized == "errormessage" ||
+					normalized == "failreason" || normalized == "failurereason" || normalized == "reason" || normalized == "detail" {
 					v[key] = sanitizeVideoFailureText(text)
 				}
 			} else {
@@ -79,6 +81,31 @@ func sanitizeVideoResponse(value any, public bool) {
 	case []any:
 		for _, item := range v {
 			sanitizeVideoResponse(item, public)
+		}
+	}
+}
+
+// removeFailedVideoModelFields prevents provider-owned model IDs from being
+// exposed in failed raw responses when no trustworthy client mapping is
+// available at the serialization boundary.
+func removeFailedVideoModelFields(value any, failedAncestor bool) {
+	switch v := value.(type) {
+	case map[string]any:
+		failed := failedAncestor
+		if status := openAIVideoString(v, "status"); status != "" {
+			normalized := NormalizeOpenAIVideoStatus(status)
+			failed = failed || normalized == VideoTaskStatusFailed || normalized == VideoTaskStatusExpired
+		}
+		for key, child := range v {
+			if failed && auditNormalizeBodyKey(key) == "model" {
+				delete(v, key)
+				continue
+			}
+			removeFailedVideoModelFields(child, failed)
+		}
+	case []any:
+		for _, child := range v {
+			removeFailedVideoModelFields(child, failedAncestor)
 		}
 	}
 }
@@ -106,6 +133,9 @@ func NewVideoTaskDiagnostics(task *VideoTask) *VideoTaskDiagnostics {
 	}
 	detail.RequestBody, detail.RequestBodyTruncated = videoDiagnosticsRequest(task.RequestBody)
 	detail.UpstreamResponseBody, detail.UpstreamResponseBodyTruncated = videoDiagnosticsResponse(task.ResponseBody)
+	if task.Status == VideoTaskStatusFailed || task.Status == VideoTaskStatusExpired {
+		removeFailedVideoModelFields(detail.UpstreamResponseBody, true)
+	}
 	return detail
 }
 
@@ -155,6 +185,7 @@ func videoDiagnosticsResponse(raw []byte) (map[string]any, bool) {
 	if decoder.Decode(&body) != nil || body == nil {
 		return nil, false
 	}
+	removeFailedVideoModelFields(body, false)
 	sanitizeVideoResponse(body, false)
 	body = sanitizeMediaDiagnosticResponseValue(body).(map[string]any)
 	encoded, err := json.Marshal(body)
@@ -171,6 +202,7 @@ func sanitizeVideoUpstreamDiagnosticBody(raw []byte) []byte {
 	if body == nil || truncated {
 		return nil
 	}
+	removeFailedVideoModelFields(body, true)
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil

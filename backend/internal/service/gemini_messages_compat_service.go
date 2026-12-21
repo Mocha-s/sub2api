@@ -1858,9 +1858,10 @@ func sleepGeminiBackoff(attempt int) {
 }
 
 var (
-	sensitiveQueryParamRegex = regexp.MustCompile(`(?i)([?&](?:key|client_secret|access_token|refresh_token)=)[^&"\s]+`)
-	upstreamURLRegex         = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
-	retryInRegex             = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
+	sensitiveQueryParamRegex  = regexp.MustCompile(`(?i)([?&](?:key|client_secret|access_token|refresh_token)=)[^&"\s]+`)
+	upstreamURLRegex          = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
+	hussMappedModelErrorRegex = regexp.MustCompile("(?i)mapped model\\s+(?:\\\\*[\"'`])?[^\"'`\\s]+(?:\\\\*[\"'`])?\\s+is not in HUSS unified capabilities")
+	retryInRegex              = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
 )
 
 func sanitizeUpstreamErrorMessage(msg string) string {
@@ -1868,7 +1869,12 @@ func sanitizeUpstreamErrorMessage(msg string) string {
 		return msg
 	}
 	msg = upstreamURLRegex.ReplaceAllString(msg, "[upstream URL redacted]")
+	msg = sanitizeHussMappedModelError(msg)
 	return sensitiveQueryParamRegex.ReplaceAllString(msg, `$1***`)
+}
+
+func sanitizeHussMappedModelError(message string) string {
+	return hussMappedModelErrorRegex.ReplaceAllString(message, "mapped model is not available for this channel")
 }
 
 func (s *GeminiMessagesCompatService) writeGeminiMappedError(c *gin.Context, account *Account, upstreamStatus int, upstreamRequestID string, body []byte) error {
