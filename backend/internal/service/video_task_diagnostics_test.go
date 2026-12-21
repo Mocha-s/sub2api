@@ -162,7 +162,9 @@ func TestVideoNestedFailureReason(t *testing.T) {
 	require.NoError(t, err)
 	parsed, err := parseOpenAIVideoResponse(raw, "")
 	require.NoError(t, err)
-	require.Equal(t, reason, parsed.errorMessage)
+	message, retry := videoFetchFailure(parsed.failureField, "")
+	require.False(t, retry)
+	require.Equal(t, reason, message)
 	detail := NewVideoTaskDiagnostics(&VideoTask{Status: VideoTaskStatusFailed, ErrorMessage: videoRedacted, ResponseBody: raw})
 	require.Equal(t, reason, detail.ErrorMessage)
 	for _, msg := range []string{nested, `openai video upstream returned status 400: {"message":"输入内容未通过审核，请调整提示词或参考素材。"}`} {
@@ -173,5 +175,19 @@ func TestVideoNestedFailureReason(t *testing.T) {
 	require.Equal(t, "视频生成超时，请稍后重试。 [upstream URL redacted] [REDACTED]", SanitizeVideoFailureMessage(`error: {"error":{"message":"视频生成超时，请稍后重试。 https://channel.example/task Bearer omit-credential"}}`))
 	for _, msg := range []string{videoRedacted, `{"object":"video","status":"processing","id":"omit-id"}`, `error: {"message":"omit-secret"`, `input: {"prompt":"omit-prompt","message":"omit-message"}`} {
 		require.Equal(t, videoFailureReasonUnavailable, SanitizeVideoFailureMessage(msg))
+	}
+}
+
+func TestVideoNestedSuccessEnvelope(t *testing.T) {
+	for _, tc := range []struct{ message, want string }{
+		{`{"message":"success","data":{"fail_reason":"输入内容未通过审核"}}`, "输入内容未通过审核"},
+		{`{"message":"success","data":{"error":{"message":"视频生成超时"}}}`, "视频生成超时"},
+		{`{"message":"success"}`, videoFailureReasonUnavailable},
+	} {
+		raw, err := json.Marshal(map[string]any{"status": "failed", "error": map[string]string{"message": tc.message}})
+		require.NoError(t, err)
+		var response struct{ Error struct{ Message string } }
+		require.NoError(t, json.Unmarshal(SanitizeVideoTaskPublicResponse(raw), &response))
+		require.Equal(t, tc.want, response.Error.Message)
 	}
 }

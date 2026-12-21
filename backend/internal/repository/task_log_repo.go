@@ -36,11 +36,7 @@ const taskLogUnionSQL = `(
 		(CASE WHEN s.state='released' THEN 0
 			ELSE COALESCE(s.actual_cost_usd - s.refunded_cost_usd, t.billed_usd) END)::float8 AS cost_usd,
 		t.prompt AS prompt, COALESCE(t.error_code,'') AS error_code,
-		CASE WHEN t.status='failed' AND t.error_message='[REDACTED]'
-			AND t.upstream_response->>'status' IN ('failed','failure','error')
-			AND jsonb_typeof(t.upstream_response#>'{error,message}')='string'
-			THEN COALESCE(NULLIF(t.upstream_response#>>'{error,message}',''),t.error_message)
-			WHEN t.status IN ('failed','expired','cancelled') THEN COALESCE(t.error_message,'') ELSE '' END AS error_message,
+		CASE WHEN t.status IN ('failed','expired','cancelled') THEN COALESCE(t.error_message,'') ELSE '' END AS error_message,
 		(t.status='completed') AS has_result, COALESCE(NULLIF(BTRIM(t.result_url),''),t.result_metadata->>'result_url','') AS result_url,
 		COALESCE(s.state,'') AS settlement_state,
 		COALESCE(s.actual_cost_usd,0)::float8 AS actual_cost_usd, COALESCE(s.refunded_cost_usd,0)::float8 AS refunded_cost_usd,
@@ -189,12 +185,18 @@ func (r *taskLogRepository) List(ctx context.Context, params pagination.Paginati
 		return nil, nil, err
 	}
 
+	// Only the current page's masked failures need a response lookup. The
+	// private bytes never become fields of the list response.
 	query := `SELECT x.type,x.task_id,x.platform,x.model,x.raw_status,x.progress,x.submitted_at,x.finished_at,
 		x.resolution,x.seconds,x.item_count,x.success_count,x.fail_count,x.cost_usd,x.prompt,x.error_code,x.error_message,
-		x.has_result,x.result_url,x.settlement_state,x.actual_cost_usd,x.refunded_cost_usd,x.user_id,COALESCE(u.email,''),x.request_mode,x.cost_known,x.cost_estimated
+		x.has_result,x.result_url,x.settlement_state,x.actual_cost_usd,x.refunded_cost_usd,x.user_id,COALESCE(u.email,''),x.request_mode,x.cost_known,x.cost_estimated,
+		CASE WHEN x.type='video' AND x.raw_status IN ('failed','expired') AND lower(btrim(x.error_message))='[redacted]'
+			THEN (SELECT v.upstream_response_body FROM video_tasks v
+				WHERE v.public_task_id=x.task_id AND v.user_id=x.user_id AND v.retention_scrubbed_at IS NULL
+				AND v.provider_status IS DISTINCT FROM 'local_timeout' AND length(v.upstream_response_body) <= $` + fmt.Sprint(len(args)+3) + `) END
 		FROM ` + taskLogUnionSQL + ` LEFT JOIN users u ON u.id=x.user_id` + where +
 		fmt.Sprintf(" ORDER BY x.submitted_at DESC, x.task_id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
-	rows, err := r.db.QueryContext(ctx, query, append(args, params.Limit(), params.Offset())...)
+	rows, err := r.db.QueryContext(ctx, query, append(args, params.Limit(), params.Offset(), service.VideoDiagnosticsReadLimit)...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -204,10 +206,14 @@ func (r *taskLogRepository) List(ctx context.Context, params pagination.Paginati
 	for rows.Next() {
 		var item service.TaskLog
 		var finishedAt sql.NullTime
+		var failureResponse []byte
 		if err := rows.Scan(&item.Type, &item.TaskID, &item.Platform, &item.Model, &item.RawStatus, &item.Progress, &item.SubmittedAt, &finishedAt,
 			&item.Resolution, &item.Seconds, &item.ItemCount, &item.SuccessCount, &item.FailCount, &item.CostUSD, &item.Prompt, &item.ErrorCode, &item.ErrorMessage,
-			&item.HasResult, &item.ResultURL, &item.SettlementState, &item.ActualCostUSD, &item.RefundedCostUSD, &item.UserID, &item.UserEmail, &item.RequestMode, &item.CostKnown, &item.CostEstimated); err != nil {
+			&item.HasResult, &item.ResultURL, &item.SettlementState, &item.ActualCostUSD, &item.RefundedCostUSD, &item.UserID, &item.UserEmail, &item.RequestMode, &item.CostKnown, &item.CostEstimated, &failureResponse); err != nil {
 			return nil, nil, err
+		}
+		if len(failureResponse) > 0 {
+			item.ErrorMessage = service.VideoTaskFailureMessage(service.VideoTaskStatus(item.RawStatus), "", item.ErrorMessage, failureResponse)
 		}
 		if finishedAt.Valid {
 			item.FinishedAt = &finishedAt.Time

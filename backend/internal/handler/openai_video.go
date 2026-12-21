@@ -684,10 +684,14 @@ func videoTaskPublicError(task *service.VideoTask) gin.H {
 	if task == nil {
 		return nil
 	}
-	message := service.SanitizeVideoFailureMessage(task.ErrorMessage)
-	if message == "" {
-		message = service.SanitizeVideoFailureMessage(videoTaskPublicString(task.Metadata, "error_message"))
+	stored := strings.TrimSpace(task.ErrorMessage)
+	if stored == "" {
+		stored = videoTaskPublicString(task.Metadata, "error_message")
 	}
+	if task.Status == service.VideoTaskStatusFailed || task.Status == service.VideoTaskStatusExpired {
+		stored = service.VideoTaskFailureMessage(task.Status, task.ProviderStatus, stored, task.ResponseBody)
+	}
+	message := service.SanitizeVideoFailureMessage(stored)
 	code := strings.TrimSpace(videoTaskPublicString(task.Metadata, "error_code"))
 	if message == "" && code == "" && task.Status != service.VideoTaskStatusFailed && task.Status != service.VideoTaskStatusExpired {
 		return nil

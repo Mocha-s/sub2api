@@ -1128,3 +1128,21 @@ func setVideoTaskAuthContext(c *gin.Context, apiKey *service.APIKey, subscriptio
 }
 
 var _ io.ReadCloser = (*closeTrackingReader)(nil)
+
+func TestVideoTaskHandlerNestedFailureForBothProtocols(t *testing.T) {
+	body := []byte(`{"status":"failed","error":{"message":"{\"message\":\"success\",\"data\":{\"fail_reason\":\"输入内容未通过审核\",\"url\":\"https://channel.example/private\"}}"}}`)
+	for _, tc := range []struct{ path, field string }{
+		{"/v1/videos/task_123", "error.message"},
+		{"/v1/video/generations/task_123", "data.error.message"},
+	} {
+		rec, c, key, sub := newVideoTaskTestContext(http.MethodGet, tc.path, "")
+		c.Params = gin.Params{{Key: "request_id", Value: "task_123"}}
+		setVideoTaskAuthContext(c, key, sub)
+		task := &service.VideoTask{PublicTaskID: "task_123", Status: service.VideoTaskStatusFailed, ErrorMessage: "[REDACTED]", ResponseBody: body}
+		h := &VideoTaskHandler{videoTaskService: &fakeVideoTaskService{fetchResult: &service.VideoTaskFetchResult{Task: task, ResponseBody: body}}}
+		h.Fetch(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "输入内容未通过审核", gjson.GetBytes(rec.Body.Bytes(), tc.field).String(), tc.path)
+		require.NotContains(t, rec.Body.String(), "channel.example")
+	}
+}

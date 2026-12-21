@@ -691,7 +691,8 @@ type VideoProviderCreateResult struct {
 
 type VideoProviderFetchResult struct {
 	ProviderTaskID string
-	HTTPStatusCode int // Status query response, independent of the task outcome.
+	HTTPStatusCode int  // Status query response, independent of the task outcome.
+	RetryPoll      bool // Only direct provider errors can request a retry.
 	Status         VideoTaskStatus
 	ProviderStatus string
 	RawBody        []byte
