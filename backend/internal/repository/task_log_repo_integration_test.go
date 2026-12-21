@@ -417,3 +417,26 @@ func TestTaskLogRepository_ListMergesVideoAndBatchImage(t *testing.T) {
 	require.NotNil(t, rows)
 	require.Empty(t, rows)
 }
+
+func TestTaskLogRepositoryRecoverRedactedVideoFailure(t *testing.T) {
+	f := newVideoSettlementFixture(t, false, false)
+	repo := NewTaskLogRepository(integrationDB)
+	for _, tc := range []struct{ payload, want string }{
+		{`{"status":"failed","error":{"message":"provider error: {\"error\":{\"message\":\"视频生成超时，请稍后重试。\"},\"token\":\"omit-token\"}"}}`, "视频生成超时，请稍后重试。"},
+		{`{"status":"FAILED","fail_reason":"审核失败"}`, "审核失败"},
+		{`{"message":"success","data":{"status":"FAILED","fail_reason":"请调整提示词"}}`, "请调整提示词"},
+		{`{"data":{"status":"running","message":"not final"}}`, "Video provider did not return a failure reason."},
+	} {
+		_, err := integrationDB.ExecContext(t.Context(), `UPDATE video_tasks SET status='failed',provider_status='failed',
+			error_message='[REDACTED]', upstream_response=$2::jsonb, upstream_response_body=$3 WHERE public_task_id=$1`, f.publicID, tc.payload, []byte(tc.payload))
+		require.NoError(t, err)
+		rows, _, err := repo.List(t.Context(), pagination.PaginationParams{Page: 1, PageSize: 10}, service.TaskLogFilter{TaskID: f.publicID, ViewerID: f.userID})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		rows[0].RedactForUser()
+		require.Equal(t, tc.want, rows[0].ErrorMessage)
+		detail, err := repo.AdminVideoDiagnostics(t.Context(), f.publicID)
+		require.NoError(t, err)
+		require.Equal(t, rows[0].ErrorMessage, detail.ErrorMessage)
+	}
+}

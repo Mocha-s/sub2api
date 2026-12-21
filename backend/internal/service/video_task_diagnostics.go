@@ -83,18 +83,26 @@ func sanitizeVideoResponse(value any, public bool) {
 	}
 }
 
+// VideoTaskFailureMessage only reads a matching terminal response when the
+// stored reason is missing. Never replace a local timeout with a poll result.
+func VideoTaskFailureMessage(status VideoTaskStatus, providerStatus, stored string, raw []byte) string {
+	reason := videoTaskFailureReason(status, videoFailureText(stored))
+	if reason != videoFailureReasonUnavailable || providerStatus == "local_timeout" || len(raw) == 0 || len(raw) > VideoDiagnosticsReadLimit {
+		return reason
+	}
+	var response map[string]any
+	if json.Unmarshal(raw, &response) != nil || !videoResponseMatchesStatus(response, status) {
+		return reason
+	}
+	return videoTaskFailureReason(status, videoFailureText(openAIVideoFailureField(response)))
+}
+
 func NewVideoTaskDiagnostics(task *VideoTask) *VideoTaskDiagnostics {
 	detail := &VideoTaskDiagnostics{
 		TaskID:         task.PublicTaskID,
 		Status:         TaskLogStatus(TaskLogTypeVideo, string(task.Status)),
 		ProviderStatus: sanitizeVideoFailureText(task.ProviderStatus),
-		ErrorMessage:   videoTaskFailureReason(task.Status, sanitizeVideoFailureText(task.ErrorMessage)),
-	}
-	if detail.ErrorMessage == videoFailureReasonUnavailable && task.ProviderStatus != "local_timeout" {
-		var response map[string]any
-		if json.Unmarshal(task.ResponseBody, &response) == nil && videoResponseMatchesStatus(response, task.Status) {
-			detail.ErrorMessage = videoTaskFailureReason(task.Status, openAIVideoFailureMessage(response))
-		}
+		ErrorMessage:   VideoTaskFailureMessage(task.Status, task.ProviderStatus, task.ErrorMessage, task.ResponseBody),
 	}
 	detail.RequestBody, detail.RequestBodyTruncated = videoDiagnosticsRequest(task.RequestBody)
 	detail.UpstreamResponseBody, detail.UpstreamResponseBodyTruncated = videoDiagnosticsResponse(task.ResponseBody)
@@ -186,6 +194,27 @@ var (
 	videoJSONPattern        = regexp.MustCompile(`\{\s*"|\[\s*["{]`)
 )
 
+// Some providers put an entire HTTP error after a prefix in error.message.
+// Read only the failure text, never the surrounding request or metadata.
+func videoFailureText(message string) string {
+	for depth := 0; depth < 2 && videoJSONPattern.MatchString(message); depth++ {
+		start := strings.IndexByte(message, '{')
+		var body map[string]any
+		if start < 0 || len(message) > videoDiagnosticsRequestLimit || json.Unmarshal([]byte(message[start:]), &body) != nil {
+			return videoFailureReasonUnavailable
+		}
+		if body["prompt"] != nil || body["input"] != nil {
+			return videoFailureReasonUnavailable
+		}
+		message = videoTaskFailureReason(VideoTaskStatusFailed, openAIVideoFailureField(body))
+	}
+	text := sanitizeVideoFailureText(message)
+	if strings.EqualFold(text, videoRedacted) || text == "[upstream URL redacted]" {
+		return videoFailureReasonUnavailable
+	}
+	return text
+}
+
 func sanitizeVideoFailureText(message string) string {
 	message = strings.TrimSpace(message)
 	if message == "" {
@@ -240,7 +269,7 @@ func SanitizeVideoFailureMessage(message string) string {
 	if strings.Contains(lower, "error: code=") || strings.Contains(lower, "metadata=map[") {
 		return "Video request failed. Check the request and try again."
 	}
-	message = sanitizeVideoFailureText(message)
+	message = videoFailureText(message)
 	message = videoChannelPrefix.ReplaceAllString(message, "")
 	if message == "" {
 		return "Video request failed. Check the request and try again."

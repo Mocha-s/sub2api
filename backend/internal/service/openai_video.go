@@ -300,12 +300,14 @@ func (p *openAICompatibleVideoProvider) Fetch(ctx context.Context, account *Acco
 		parsed.providerTaskID = providerTaskID
 	}
 
+	message, retry := videoFetchFailure(parsed.failureField, token)
 	return &VideoProviderFetchResult{
 		ProviderTaskID: parsed.providerTaskID,
 		HTTPStatusCode: resp.StatusCode,
 		Status:         parsed.status,
 		ProviderStatus: parsed.providerStatus,
-		ErrorMessage:   redactOpenAIVideoToken(parsed.errorMessage, token),
+		ErrorMessage:   message,
+		RetryPoll:      retry,
 		RawBody:        rawBody,
 		Metadata:       parsed.metadata,
 	}, nil
@@ -356,7 +358,7 @@ type parsedOpenAIVideoResponse struct {
 	providerTaskID string
 	status         VideoTaskStatus
 	providerStatus string
-	errorMessage   string
+	failureField   string
 	metadata       map[string]any
 }
 
@@ -383,18 +385,18 @@ func parseOpenAIVideoResponse(rawBody []byte, requestID string) (*parsedOpenAIVi
 	status := NormalizeOpenAIVideoStatus(providerStatus)
 	var message string
 	if status == VideoTaskStatusFailed || status == VideoTaskStatusExpired {
-		message = openAIVideoFailureMessage(response)
+		message = openAIVideoFailureField(response)
 	}
 	return &parsedOpenAIVideoResponse{
 		providerTaskID: openAIVideoFirstString(response, "id", "task_id"),
 		status:         status,
 		providerStatus: providerStatus,
-		errorMessage:   message,
+		failureField:   message,
 		metadata:       metadata,
 	}, nil
 }
 
-func openAIVideoFailureMessage(response map[string]any) string {
+func openAIVideoFailureField(response map[string]any) string {
 	// A successful status query can carry a generic message alongside a failed task.
 	data, _ := response["data"].(map[string]any)
 	for _, fields := range []map[string]any{response, data} {
@@ -404,13 +406,13 @@ func openAIVideoFailureMessage(response map[string]any) string {
 			msg = openAIVideoFirstString(fields, "fail_reason", "failure_reason", "error_message", "error")
 		}
 		if msg != "" {
-			return sanitizeVideoFailureText(msg)
+			return msg
 		}
 	}
 	if msg := openAIVideoFirstString(data, "message", "detail"); msg != "" {
-		return sanitizeVideoFailureText(msg)
+		return msg
 	}
-	return sanitizeVideoFailureText(openAIVideoFirstString(response, "detail", "message"))
+	return openAIVideoFirstString(response, "detail", "message")
 }
 
 func (p *openAICompatibleVideoProvider) openAIVideoEndpoint(account *Account, path string) (string, error) {

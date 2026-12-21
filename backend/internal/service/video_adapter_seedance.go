@@ -119,14 +119,16 @@ func (a *seedanceAPIV1VideoAdapter) Fetch(ctx context.Context, account *Account,
 		parsed.ProviderTaskID = providerTaskID
 	}
 	var message string
+	var retry bool
 	if parsed.Status == VideoTaskStatusFailed || parsed.Status == VideoTaskStatusExpired {
 		data, _ := parsed.Metadata["response"].(map[string]any)
-		message = redactOpenAIVideoToken(openAIVideoFailureMessage(data), token)
+		message, retry = videoFetchFailure(openAIVideoFailureField(data), token)
 	}
 	return &VideoProviderFetchResult{
 		ProviderTaskID: parsed.ProviderTaskID,
 		HTTPStatusCode: resp.StatusCode,
 		ErrorMessage:   message,
+		RetryPoll:      retry,
 		Status:         parsed.Status,
 		ProviderStatus: parsed.ProviderStatus,
 		RawBody:        parsed.RawBody,
