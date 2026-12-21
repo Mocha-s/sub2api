@@ -404,13 +404,13 @@ func openAIVideoFailureMessage(response map[string]any) string {
 			msg = openAIVideoFirstString(fields, "fail_reason", "failure_reason", "error_message", "error")
 		}
 		if msg != "" {
-			return sanitizeVideoFailureText(msg)
+			return videoFailureText(msg)
 		}
 	}
 	if msg := openAIVideoFirstString(data, "message", "detail"); msg != "" {
-		return sanitizeVideoFailureText(msg)
+		return videoFailureText(msg)
 	}
-	return sanitizeVideoFailureText(openAIVideoFirstString(response, "detail", "message"))
+	return videoFailureText(openAIVideoFirstString(response, "detail", "message"))
 }
 
 func (p *openAICompatibleVideoProvider) openAIVideoEndpoint(account *Account, path string) (string, error) {

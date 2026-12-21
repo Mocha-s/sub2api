@@ -88,7 +88,7 @@ func NewVideoTaskDiagnostics(task *VideoTask) *VideoTaskDiagnostics {
 		TaskID:         task.PublicTaskID,
 		Status:         TaskLogStatus(TaskLogTypeVideo, string(task.Status)),
 		ProviderStatus: sanitizeVideoFailureText(task.ProviderStatus),
-		ErrorMessage:   videoTaskFailureReason(task.Status, sanitizeVideoFailureText(task.ErrorMessage)),
+		ErrorMessage:   videoTaskFailureReason(task.Status, videoFailureText(task.ErrorMessage)),
 	}
 	if detail.ErrorMessage == videoFailureReasonUnavailable && task.ProviderStatus != "local_timeout" {
 		var response map[string]any
@@ -186,6 +186,34 @@ var (
 	videoJSONPattern        = regexp.MustCompile(`\{\s*"|\[\s*["{]`)
 )
 
+// Some providers put an entire HTTP error after a prefix in error.message.
+// Read only the failure text, never the surrounding request or metadata.
+func videoFailureText(message string) string {
+	for depth := 0; depth < 2 && videoJSONPattern.MatchString(message); depth++ {
+		start := strings.IndexByte(message, '{')
+		var body map[string]any
+		if start < 0 || len(message) > videoDiagnosticsRequestLimit || json.Unmarshal([]byte(message[start:]), &body) != nil {
+			return videoFailureReasonUnavailable
+		}
+		detail, _ := body["error"].(map[string]any)
+		message = openAIVideoFirstString(detail, "message", "detail", "reason")
+		if message == "" {
+			message = openAIVideoFirstString(body, "fail_reason", "failure_reason", "error_message", "error")
+		}
+		if message == "" && body["prompt"] == nil && body["input"] == nil {
+			message = openAIVideoString(body, "message")
+		}
+		if message == "" {
+			return videoFailureReasonUnavailable
+		}
+	}
+	text := sanitizeVideoFailureText(message)
+	if strings.EqualFold(text, videoRedacted) || text == "[upstream URL redacted]" {
+		return videoFailureReasonUnavailable
+	}
+	return text
+}
+
 func sanitizeVideoFailureText(message string) string {
 	message = strings.TrimSpace(message)
 	if message == "" {
@@ -240,7 +268,7 @@ func SanitizeVideoFailureMessage(message string) string {
 	if strings.Contains(lower, "error: code=") || strings.Contains(lower, "metadata=map[") {
 		return "Video request failed. Check the request and try again."
 	}
-	message = sanitizeVideoFailureText(message)
+	message = videoFailureText(message)
 	message = videoChannelPrefix.ReplaceAllString(message, "")
 	if message == "" {
 		return "Video request failed. Check the request and try again."

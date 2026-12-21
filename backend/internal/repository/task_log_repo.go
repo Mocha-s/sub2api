@@ -36,7 +36,11 @@ const taskLogUnionSQL = `(
 		(CASE WHEN s.state='released' THEN 0
 			ELSE COALESCE(s.actual_cost_usd - s.refunded_cost_usd, t.billed_usd) END)::float8 AS cost_usd,
 		t.prompt AS prompt, COALESCE(t.error_code,'') AS error_code,
-		CASE WHEN t.status IN ('failed','expired','cancelled') THEN COALESCE(t.error_message,'') ELSE '' END AS error_message,
+		CASE WHEN t.status='failed' AND t.error_message='[REDACTED]'
+			AND t.upstream_response->>'status' IN ('failed','failure','error')
+			AND jsonb_typeof(t.upstream_response#>'{error,message}')='string'
+			THEN COALESCE(NULLIF(t.upstream_response#>>'{error,message}',''),t.error_message)
+			WHEN t.status IN ('failed','expired','cancelled') THEN COALESCE(t.error_message,'') ELSE '' END AS error_message,
 		(t.status='completed') AS has_result, COALESCE(NULLIF(BTRIM(t.result_url),''),t.result_metadata->>'result_url','') AS result_url,
 		COALESCE(s.state,'') AS settlement_state,
 		COALESCE(s.actual_cost_usd,0)::float8 AS actual_cost_usd, COALESCE(s.refunded_cost_usd,0)::float8 AS refunded_cost_usd,

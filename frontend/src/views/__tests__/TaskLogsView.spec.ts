@@ -125,6 +125,15 @@ describe('task log user filter', () => {
 })
 
 describe('task details and diagnostics', () => {
+  it.each([false, true])('shows the failure reason in the status column without querying diagnostics (admin=%s)', async admin => {
+    const reason = '输入内容未通过审核，请调整提示词或参考素材。'
+    get.mockResolvedValueOnce(page([task({ status: 'failed', raw_status: 'failed', has_result: false, error_message: reason })]))
+    render(admin)
+    await flushPromises()
+    expect(wrapper!.get('.task-list .state').text()).toContain(reason)
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
   it('loads only the encoded detail path and preserves the row, zero values and final bill', async () => {
     get.mockResolvedValueOnce(page([task({
       task_id: 't/a #', status: 'failed', raw_status: 'failed', has_result: false, error_message: 'Timeout'

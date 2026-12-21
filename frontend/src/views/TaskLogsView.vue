@@ -125,7 +125,7 @@
                   </div>
                   {{ row.progress }}%
                 </div>
-                <p v-if="row.error_message || row.error_code" class="mt-1 truncate text-xs text-red-700 dark:text-red-300" :title="row.error_message">{{ row.error_message || row.error_code }}</p>
+                <p v-if="row.error_message || row.error_code" class="mt-1 line-clamp-3 text-xs text-red-700 [overflow-wrap:anywhere] dark:text-red-300" :title="row.error_message">{{ row.error_message || row.error_code }}</p>
               </div>
               <div class="cost min-w-0 [overflow-wrap:anywhere]">
                 <span class="font-medium tabular-nums">{{ row.cost_known !== true ? '—' : formatTaskUSD(row.cost_usd) }}</span>
