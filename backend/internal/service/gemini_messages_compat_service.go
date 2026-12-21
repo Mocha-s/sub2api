@@ -1860,7 +1860,7 @@ func sleepGeminiBackoff(attempt int) {
 var (
 	sensitiveQueryParamRegex  = regexp.MustCompile(`(?i)([?&](?:key|client_secret|access_token|refresh_token)=)[^&"\s]+`)
 	upstreamURLRegex          = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
-	hussMappedModelErrorRegex = regexp.MustCompile("(?i)mapped model\\s+([\"'`]?)[^\"'`\\s]+[\"'`]?\\s+is not in HUSS unified capabilities")
+	hussMappedModelErrorRegex = regexp.MustCompile("(?i)mapped model\\s+(?:\\\\*[\"'`])?[^\"'`\\s]+(?:\\\\*[\"'`])?\\s+is not in HUSS unified capabilities")
 	retryInRegex              = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
 )
 

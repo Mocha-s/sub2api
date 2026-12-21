@@ -40,7 +40,7 @@ func TestVideoFailureResponse95706(t *testing.T) {
 	raw := []byte(`{"id":"task_1","model":"seedance-2.5","prompt":"MegaAi demo","status":"failed",
 		"error":{"code":"MegaAi_400","detail":"MegaAi: invalid seconds"},"data":{"error_message":"Cangyuan: check duration",
 		"failure_reason":"MEGAAI: retry","fail_reason":"Seedance: bad request","error":"Jimeng: invalid input"}}`)
-	require.JSONEq(t, `{"id":"task_1","model":"seedance-2.5","prompt":"MegaAi demo","status":"failed",
+	require.JSONEq(t, `{"id":"task_1","prompt":"MegaAi demo","status":"failed",
 		"error":{"code":"VIDEO_GENERATION_FAILED","detail":"invalid seconds"},"data":{"error_message":"check duration",
 		"failure_reason":"retry","fail_reason":"bad request","error":"invalid input"}}`, string(SanitizeVideoTaskPublicResponse(raw)))
 	diagnostics := NewVideoTaskDiagnostics(&VideoTask{Status: VideoTaskStatusFailed, ResponseBody: raw})
@@ -112,6 +112,21 @@ func TestVideoTaskDiagnosticsSanitizesUpstreamResponseBody(t *testing.T) {
 	require.NotContains(t, string(encoded), "provider.example")
 }
 
+func TestVideoTaskDiagnosticsRedactsMappedModelInFailureReasonAndModelField(t *testing.T) {
+	task := &VideoTask{
+		Model:  "ag-Seedance2.6-m-720p",
+		Status: VideoTaskStatusFailed,
+		ResponseBody: []byte(`{"model":"Seedance2.6-mm-720p",` +
+			`"fail_reason":"mapped model \"Seedance2.6-mm-720p\" is not in HUSS unified capabilities"}`),
+	}
+	detail := NewVideoTaskDiagnostics(task)
+	require.Equal(t, "mapped model is not available for this channel", detail.ErrorMessage)
+	require.NotContains(t, detail.UpstreamResponseBody, "model")
+	require.Equal(t, "mapped model is not available for this channel", detail.UpstreamResponseBody["fail_reason"])
+	require.NotContains(t, detail.UpstreamResponseBody, "Seedance2.6-mm-720p")
+	require.NotContains(t, detail.UpstreamResponseBody, "HUSS")
+}
+
 func TestVideoTaskDiagnosticsLimits(t *testing.T) {
 	for _, raw := range []string{"", "null", "[]", `{"model":"ok"}{}`, "not json"} {
 		detail := NewVideoTaskDiagnostics(&VideoTask{RequestBody: []byte(raw)})
@@ -153,6 +168,15 @@ func TestSanitizeVideoTaskPublicResponseRemovesProviderLinksKeepsFailureReason(t
 	require.NotContains(t, got, `"url"`)
 	require.Contains(t, got, "视频生成超时，请稍后重试。")
 	require.Contains(t, got, "输入内容未通过审核，请调整提示词或参考素材。")
+}
+
+func TestSanitizeVideoTaskPublicResponseRemovesFailedProviderModelField(t *testing.T) {
+	raw := []byte(`{"status":"failed","model":"Seedance2.6-mm-720p",` +
+		`"fail_reason":"mapped model \"Seedance2.6-mm-720p\" is not in HUSS unified capabilities"}`)
+	var response map[string]any
+	require.NoError(t, json.Unmarshal(SanitizeVideoTaskPublicResponse(raw), &response))
+	require.NotContains(t, response, "model")
+	require.Equal(t, "mapped model is not available for this channel", response["fail_reason"])
 }
 
 func TestVideoNestedFailureReason(t *testing.T) {
