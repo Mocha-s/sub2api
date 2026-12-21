@@ -48,33 +48,23 @@ const data = computed(() => {
 })
 const loading = ref(true)
 const loadFailed = ref(false)
-const teams = ref<ModelPlazaResponse['pricing_teams']>()
-const selectedTeamId = ref<number>()
 const content = computed(() => ({
   response: data.value,
   loading: loading.value,
-  error: loadFailed.value,
-  teams: teams.value,
-  selectedTeamId: selectedTeamId.value
+  error: loadFailed.value
 }))
 
 let request: AbortController | undefined
-async function load(teamId?: number) {
+async function load() {
   request?.abort()
   request = new AbortController()
   const { signal } = request
   response.value = null
-  selectedTeamId.value = teamId
   loading.value = true
   loadFailed.value = false
   try {
-    const result = await getModelPlaza({ signal, teamId })
-    if (signal.aborted) return
-    teams.value = result.pricing_teams
-    selectedTeamId.value = result.pricing_team_id ?? 0
-    response.value = result.pricing_team_id
-      ? { ...result, groups: result.groups.filter(group => group.subscription_type === 'standard') }
-      : result
+    const result = await getModelPlaza({ signal })
+    if (!signal.aborted) response.value = result
   } catch {
     if (!signal.aborted) loadFailed.value = true
   } finally {
@@ -82,10 +72,7 @@ async function load(teamId?: number) {
   }
 }
 
-watch(() => authStore.isAuthenticated ? authStore.user?.id : null, () => {
-  teams.value = undefined
-  void load()
-}, { immediate: true })
+watch(() => authStore.isAuthenticated ? authStore.user?.id : null, load, { immediate: true })
 onMounted(() => { void appStore.fetchPublicSettings() })
 onBeforeUnmount(() => request?.abort())
 </script>

@@ -21,13 +21,13 @@ func TestToLocalizedModelPlazaGroups(t *testing.T) {
 		{ID: 2, Name: "无译文", Description: "原描述", Platform: "openai"},
 	}
 
-	english := toLocalizedModelPlazaGroups(visible, nil, "en", false)
+	english := toLocalizedModelPlazaGroups(visible, nil, nil, "en", false)
 	require.Equal(t, "Standard", english[0].Name)
 	require.Equal(t, "Pro + Max pool", english[0].Description)
 	require.Equal(t, "无译文", english[1].Name)
 	require.Equal(t, "原描述", english[1].Description)
 
-	chinese := toLocalizedModelPlazaGroups(visible, nil, "zh", false)
+	chinese := toLocalizedModelPlazaGroups(visible, nil, nil, "zh", false)
 	require.Equal(t, "标准", chinese[0].Name)
 	require.Equal(t, "号池", chinese[0].Description)
 
@@ -89,4 +89,14 @@ func TestUserFacingGroupDTOsAreLocalized(t *testing.T) {
 		}
 	}
 	require.NotZero(t, checked, "expected to find user-facing group DTO call sites")
+}
+
+func TestModelPlazaTeamPricingKeepsPersonalSubscriptionRates(t *testing.T) {
+	visible := []service.PlazaGroup{
+		{ID: 1, Name: "Standard", Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 2},
+		{ID: 2, Name: "Subscription", Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeSubscription, RateMultiplier: 2},
+	}
+	groups := toLocalizedModelPlazaGroups(visible, map[int64]float64{1: 10, 2: 10}, map[int64]float64{1: .5, 2: .5}, "en", true)
+	require.Equal(t, 10., *groups[0].UserRateMultiplier)
+	require.Equal(t, .5, *groups[1].UserRateMultiplier)
 }

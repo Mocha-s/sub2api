@@ -524,7 +524,7 @@ func TestTeamOwnerRateSharedByGateReservationAndUsage(t *testing.T) {
 	veto, _ := OpenAIProfitControlVeto(ctx, account)
 	require.True(t, veto)
 	_, _, video := svc.inflightEstimateDeps(InflightEstimateVideo).rates(ctx, key, InflightEstimateRequest{Model: "model", Kind: InflightEstimateVideo})
-	require.Equal(t, .5, video)
+	require.Equal(t, .0755, video)
 	async := CopyRequestUserGroupRateState(ctx, WithCompositeBillingGroup(context.Background(), source))
 	require.InDelta(t, .0755, resolveUsageRates(async, svc.ResolveUserGroupRateMultiplier, key, key.UserID, account, 1, at).text, 1e-12)
 	require.Equal(t, 1, repo.calls)
@@ -567,4 +567,48 @@ func TestTeamFixedGroupRateSnapshot(t *testing.T) {
 		require.False(t, veto)
 		require.Equal(t, 1., resolveUsageRates(next, svc.ResolveUserGroupRateMultiplier, key, key.UserID, account, 1, at).text)
 	}
+}
+
+func TestTeamDynamicProfitGateWithoutOverrideKeepsManagedCandidateFactor(t *testing.T) {
+	target := profitControlTestGroup(7, .151, 0)
+	target.RateMultiplier = .151
+	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: 1, DynamicRateBillingEnabled: true}
+	team := &Team{ID: 5, OwnerUserID: 31}
+	ctx := WithCompositeBillingGroup(profitControlTestCtx(target), source)
+	ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID, TargetPlatform: target.Platform})
+	ctx = context.WithValue(ctx, ctxkey.TeamID, team.ID)
+	ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, team.OwnerUserID)
+	lookup := newUserGroupRateResolver(&userGroupRateResolverRepoStub{}, nil, time.Minute, nil, "").Resolve
+
+	gate := newProfitControlGate(ctx, target, source, time.Now(), lookup)
+	wantFactor := 1 - target.ProfitMinMargin - target.ProfitSafetyBuffer
+	require.InDelta(t, source.RateMultiplier*wantFactor, gate.threshold, 1e-12)
+	require.NotNil(t, gate.managedFactor)
+	require.InDelta(t, wantFactor, *gate.managedFactor, 1e-12)
+}
+
+func TestTeamDynamicProfitGateWithOverrideUsesSettlementThreshold(t *testing.T) {
+	target := profitControlTestGroup(7, .1, 0)
+	target.RateMultiplier = 3
+	source := &Group{ID: 41, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RateMultiplier: 1, DynamicRateBillingEnabled: true}
+	team := &Team{ID: 5, OwnerUserID: 31}
+	ctx := WithCompositeBillingGroup(profitControlTestCtx(target), source)
+	ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID, TargetPlatform: target.Platform})
+	ctx = context.WithValue(ctx, ctxkey.TeamID, team.ID)
+	ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, team.OwnerUserID)
+	repo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(1)}
+	lookup := newUserGroupRateResolver(repo, nil, time.Minute, nil, "").Resolve
+
+	gate := newProfitControlGate(ctx, target, source, time.Now(), lookup)
+	require.InDelta(t, .9, gate.threshold, 1e-12)
+	require.Nil(t, gate.managedFactor, "an explicit team rate must use the same threshold as settlement")
+	account := &Account{
+		RateMultiplier: testPtrFloat64(2),
+		Credentials: map[string]any{
+			"pricing_managed_by":    "api-pricing-sync",
+			"pricing_markup_factor": 1.5,
+		},
+	}
+	veto, _ := openAIProfitControlVetoReason(context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate), account)
+	require.True(t, veto, "upstream cost 2 exceeds the explicit-rate threshold 0.9")
 }

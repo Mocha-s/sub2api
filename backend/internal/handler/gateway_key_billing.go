@@ -75,27 +75,18 @@ func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.A
 		return groupRate, true
 	}
 	fallback := groupRate
-	if apiKey.TeamID != nil {
-		fallback = 1
-	}
 	switch apiKey.Group.Platform {
 	case service.PlatformOpenAI, service.PlatformGrok:
 		if h.openAIGatewayService == nil {
 			return 0, false
 		}
 		rate := h.openAIGatewayService.ResolveUserGroupRateMultiplier(c.Request.Context(), rateUserID, *apiKey.GroupID, fallback)
-		if apiKey.TeamID != nil {
-			rate *= groupRate
-		}
 		return rate, true
 	default:
 		if h.gatewayService == nil {
 			return 0, false
 		}
 		rate := h.gatewayService.ResolveUserGroupRateMultiplier(c.Request.Context(), rateUserID, *apiKey.GroupID, fallback)
-		if apiKey.TeamID != nil {
-			rate *= groupRate
-		}
 		return rate, true
 	}
 }

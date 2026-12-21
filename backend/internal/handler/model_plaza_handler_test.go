@@ -365,12 +365,13 @@ func (plazaRatesRepo) GetByUserID(_ context.Context, userID int64) (map[int64]fl
 
 type plazaMemberRepo struct {
 	service.UserRepository
+	extraAllowedGroups []int64
 }
 
-func (plazaMemberRepo) GetByID(_ context.Context, userID int64) (*service.User, error) {
+func (r plazaMemberRepo) GetByID(_ context.Context, userID int64) (*service.User, error) {
 	user := &service.User{ID: userID, RestrictPublicGroups: true}
 	if userID == 1 {
-		user.AllowedGroups = []int64{41}
+		user.AllowedGroups = append([]int64{41}, r.extraAllowedGroups...)
 	}
 	return user, nil
 }
@@ -409,7 +410,7 @@ func TestModelPlazaHandler_DynamicPersonalAndTeamKey(t *testing.T) {
 	team := request()
 	require.NotNil(t, team.UserRateMultiplier)
 	require.Equal(t, .5, *team.UserRateMultiplier)
-	require.InDelta(t, .2, *team.Models[0].RateMultiplier, 1e-12)
+	require.InDelta(t, .5, *team.Models[0].RateMultiplier, 1e-12)
 	key.Team = nil
 	missingOwner := request()
 	require.Nil(t, missingOwner.UserRateMultiplier)
@@ -459,4 +460,43 @@ func TestToModelPlazaModelStatus(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.JSONEq(t, `{"level":"down","success_rate":0,"completion_seconds":763,"completion_statistic":"p50","history":{"kind":"health","states":["unknown","down"]},"window_minutes":1440,"updated_at":"0001-01-01T00:00:00Z"}`, string(raw))
+}
+
+func TestModelPlazaHandler_PersonalKeyDoesNotInheritTeamQuote(t *testing.T) {
+	group := service.Group{ID: 41, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 2}
+	unboundVisibleGroup := service.Group{ID: 42, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 3}
+	channel := service.Channel{ID: 1, Status: service.StatusActive, GroupIDs: []int64{group.ID}, ModelPricing: []service.ChannelModelPricing{{
+		Platform: group.Platform, Models: []string{"model"}, BillingMode: service.BillingModeToken, InputPrice: testPtr(3e-6),
+	}}}
+	unboundChannel := service.Channel{ID: 2, Status: service.StatusActive, GroupIDs: []int64{unboundVisibleGroup.ID}, ModelPricing: []service.ChannelModelPricing{{
+		Platform: unboundVisibleGroup.Platform, Models: []string{"unbound-model"}, BillingMode: service.BillingModeToken, InputPrice: testPtr(2e-6),
+	}}}
+	plaza := service.NewModelPlazaService(plazaVaryChannelRepo{channels: []service.Channel{channel, unboundChannel}},
+		plazaVaryGroupRepo{groups: []service.Group{group, unboundVisibleGroup}}, nil, nil, nil, nil)
+	cfg := &config.Config{}
+	keys := service.NewAPIKeyService(nil, plazaMemberRepo{extraAllowedGroups: []int64{unboundVisibleGroup.ID}}, nil, &canvasHandlerSubRepo{}, plazaRatesRepo{}, nil, cfg)
+	keys.SetTeamAuthDependencies(&plazaTeamRepo{teams: []service.TeamSummary{{
+		ID: 9, Name: "Studio", OwnerUserID: 2, Status: service.TeamStatusActive,
+		MyStatus: service.TeamMemberStatusActive, TeamPaymentEnabled: true,
+	}}}, service.NewSettingService(teamHandlerSettingRepo{}, cfg))
+	h := NewModelPlazaHandler(plaza, keys, service.NewSettingService(plazaVarySettingRepo{}, cfg))
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/model-plaza", nil)
+	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+	c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{UserID: 1, GroupID: &group.ID})
+	h.Get(c)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp struct{ Data modelPlazaResponse }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Zero(t, resp.Data.PricingTeamID)
+	require.Empty(t, resp.Data.PricingTeams)
+	require.Len(t, resp.Data.Groups, 1)
+	require.Equal(t, group.ID, resp.Data.Groups[0].ID)
+	require.NotNil(t, resp.Data.Groups[0].UserRateMultiplier)
+	require.Equal(t, .8, *resp.Data.Groups[0].UserRateMultiplier)
 }
