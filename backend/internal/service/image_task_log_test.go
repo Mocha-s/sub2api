@@ -303,3 +303,10 @@ func TestImageTaskLogDataFailureBeforeRedaction(t *testing.T) {
 	require.NotContains(t, string(raw), "omit-secret")
 	require.Equal(t, "素材不符合要求", ImageTaskFailureMessage("Upstream request failed", raw))
 }
+
+func TestBatchImageFailureMessageFallback(t *testing.T) {
+	items := []string{"[REDACTED]", "upstream provider operation failed", `provider: {"error":`, "参考图审核失败"}
+	require.Equal(t, "参考图审核失败", BatchImageFailureMessage(BatchImageJobStatusCompleted, "", items))
+	require.Equal(t, "整批格式错误", BatchImageFailureMessage(BatchImageJobStatusFailed, "整批格式错误", items))
+	require.Equal(t, imageFailureUnavailable, BatchImageFailureMessage(BatchImageJobStatusCompleted, "", items[:1]))
+}

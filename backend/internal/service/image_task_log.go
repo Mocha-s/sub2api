@@ -300,10 +300,7 @@ func ImageTaskFailureMessage(stored string, upstream []byte) string {
 	if message != "" && (message == "[已脱敏]" || videoTaskFailureReason(VideoTaskStatusFailed, message) == videoFailureReasonUnavailable) {
 		message = imageFailureUnavailable
 	}
-	switch strings.ToLower(message) {
-	case "", strings.ToLower(imageFailureUnavailable), "upstream request failed", "upstream provider operation failed",
-		"upstream rate limit exceeded, please retry later", "upstream service temporarily unavailable",
-		"upstream service overloaded, please retry later", "image generation failed or stream ended before completion":
+	if isGenericImageFailure(message) {
 		if len(upstream) > 0 && len(upstream) <= imageTaskLogDiagnosticsJSONLimit {
 			var response map[string]any
 			if json.Unmarshal(upstream, &response) == nil {
@@ -312,6 +309,35 @@ func ImageTaskFailureMessage(stored string, upstream []byte) string {
 		}
 	}
 	return boundedImageLogText(redactContentModerationSecrets(message), 2048)
+}
+
+func isGenericImageFailure(message string) bool {
+	switch strings.ToLower(message) {
+	case "", strings.ToLower(imageFailureUnavailable), "upstream request failed", "upstream provider operation failed",
+		"upstream rate limit exceeded, please retry later", "upstream service temporarily unavailable",
+		"upstream service overloaded, please retry later", "image generation failed or stream ended before completion":
+		return true
+	}
+	return false
+}
+
+// BatchImageFailureMessage prefers a specific terminal job error. An item
+// with malformed JSON or a placeholder must not hide the next usable reason.
+func BatchImageFailureMessage(status, stored string, items []string) string {
+	message := sanitizeBatchImagePublicMessage(stored)
+	if status == BatchImageJobStatusFailed && !isGenericImageFailure(message) {
+		return message
+	}
+	for _, item := range items {
+		reason := sanitizeBatchImagePublicMessage(item)
+		if !isGenericImageFailure(reason) {
+			return reason
+		}
+		if message == "" {
+			message = reason
+		}
+	}
+	return message
 }
 
 func (s *ImageTaskLogService) Finish(ctx context.Context, e *ImageTaskLogEntry, status int, body []byte, streamFailed bool) {

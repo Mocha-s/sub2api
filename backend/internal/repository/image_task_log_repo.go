@@ -66,9 +66,9 @@ func (r *imageTaskLogRepository) Save(ctx context.Context, e *service.ImageTaskL
  status=EXCLUDED.status,item_count=EXCLUDED.item_count,success_count=EXCLUDED.success_count,
  error_code=EXCLUDED.error_code,error_message=EXCLUDED.error_message,results=EXCLUDED.results,finished_at=EXCLUDED.finished_at,
  request_body=COALESCE(EXCLUDED.request_body,image_task_logs.request_body),request_body_truncated=EXCLUDED.request_body_truncated,
- upstream_response_body=COALESCE(EXCLUDED.upstream_response_body,image_task_logs.upstream_response_body),
+ upstream_response_body=EXCLUDED.upstream_response_body,
 	upstream_response_body_truncated=EXCLUDED.upstream_response_body_truncated,
-	upstream_status_code=CASE WHEN EXCLUDED.upstream_status_code>0 THEN EXCLUDED.upstream_status_code ELSE image_task_logs.upstream_status_code END
+	upstream_status_code=EXCLUDED.upstream_status_code
  WHERE image_task_logs.status='processing' AND image_task_logs.deadline_at>NOW()-INTERVAL '72 hours'
  RETURNING task_id`,
 		e.TaskID, e.UserID, e.APIKeyID, e.RequestID, e.RequestMode, e.Platform, e.Model, e.Prompt, e.Status, e.ItemCount, e.SuccessCount,

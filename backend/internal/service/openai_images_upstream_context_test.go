@@ -152,3 +152,36 @@ func TestDetachUpstreamContextSemantics(t *testing.T) {
 		require.NoError(t, detached.Err())
 	})
 }
+
+func TestImageTaskLogFinalAttemptAfterAccountSwitch(t *testing.T) {
+	body := []byte(`{"model":"gpt-image-2","prompt":"hello"}`)
+	c, _ := newOpenAIImagesTestContext(t, body)
+	capture := NewImageTaskLogCapture()
+	SetImageTaskLogCapture(c, capture)
+	upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: 429, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"first account limited"}}`))}}
+	svc := newOpenAIImagesTestService(upstream)
+	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	a := newOpenAIImagesAPIKeyAccount()
+	_, err = svc.ForwardImages(t.Context(), c, a, body, parsed, "")
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	entry := &ImageTaskLogEntry{TaskID: "img_retry"}
+	capture.ApplyDiagnostics(entry)
+	require.Equal(t, 429, entry.UpstreamStatusCode)
+	require.Contains(t, string(entry.UpstreamResponseBody), "first account limited")
+	b := newOpenAIImagesAPIKeyAccount()
+	b.ID = a.ID + 1
+	upstream.err = io.ErrUnexpectedEOF
+	_, err = svc.ForwardImages(t.Context(), c, b, body, parsed, "")
+	require.ErrorContains(t, err, "unexpected EOF")
+	capture.ApplyDiagnostics(entry)
+	repo := &imageLogMemoryRepo{}
+	logs := NewImageTaskLogService(repo, nil)
+	defer logs.Stop()
+	logs.Finish(t.Context(), entry, 502, []byte(`{"error":{"message":"Upstream request failed"}}`), false)
+	require.Equal(t, "Upstream request failed", repo.entry.ErrorMessage)
+	require.Zero(t, repo.entry.UpstreamStatusCode)
+	require.Empty(t, repo.entry.UpstreamResponseBody)
+	require.False(t, repo.entry.UpstreamResponseBodyTruncated)
+}

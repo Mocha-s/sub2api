@@ -56,11 +56,7 @@ const taskLogUnionSQL = `(
 		j.item_count, j.success_count, j.fail_count,
 		COALESCE(j.actual_cost, j.estimated_cost)::float8,
 		j.task_name, COALESCE(j.last_error_code,''),
-		CASE WHEN j.status='failed' OR (j.status IN ('completed','output_deleted') AND j.fail_count>0)
-			THEN COALESCE(CASE WHEN j.status='failed' AND lower(btrim(j.last_error_message)) NOT IN ('','[redacted]','upstream provider operation failed') THEN j.last_error_message END,
-				(SELECT i.error_message FROM batch_image_items i WHERE i.job_id=j.batch_id AND i.status='failed'
-				 AND lower(btrim(i.error_message)) NOT IN ('','[redacted]') ORDER BY i.id LIMIT 1), j.last_error_message,'')
-			ELSE COALESCE(j.last_error_message,'') END,
+		COALESCE(j.last_error_message,''),
 		(j.status='completed' AND j.api_key_id IS NOT NULL), '',
 		'',
 		0::float8, 0::float8,
@@ -201,7 +197,18 @@ func (r *taskLogRepository) List(ctx context.Context, params pagination.Paginati
 				AND v.provider_status IS DISTINCT FROM 'local_timeout' AND length(v.upstream_response_body) <= $` + fmt.Sprint(len(args)+3) + `)
 		WHEN x.type='image' AND x.raw_status='failed' THEN
 			(SELECT i.upstream_response_body FROM image_task_logs i WHERE i.task_id=x.task_id AND i.user_id=x.user_id
-			 AND NOT i.upstream_response_body_truncated AND length(i.upstream_response_body) <= 65536) END
+			 AND NOT i.upstream_response_body_truncated AND length(i.upstream_response_body) <= 65536
+			 -- Older rows may hold a previous account's response. Only recover
+			 -- errors whose final gateway summary matches the HTTP failure.
+			 AND CASE lower(btrim(i.error_message))
+				WHEN 'upstream rate limit exceeded, please retry later' THEN i.upstream_status_code=429
+				WHEN 'upstream service temporarily unavailable' THEN i.upstream_status_code IN (500,502,503,504)
+				WHEN 'upstream service overloaded, please retry later' THEN i.upstream_status_code=529
+				ELSE false END) END,
+		CASE WHEN x.type='batch_image' AND (x.raw_status='failed' OR (x.raw_status IN ('completed','output_deleted') AND x.fail_count>0))
+			THEN ARRAY(SELECT i.error_message FROM batch_image_items i
+				WHERE i.job_id=x.task_id AND i.status='failed' AND NULLIF(btrim(i.error_message),'') IS NOT NULL
+				ORDER BY i.id) END
 		FROM ` + taskLogUnionSQL + ` LEFT JOIN users u ON u.id=x.user_id` + where +
 		fmt.Sprintf(" ORDER BY x.submitted_at DESC, x.task_id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	rows, err := r.db.QueryContext(ctx, query, append(args, params.Limit(), params.Offset(), service.VideoDiagnosticsReadLimit)...)
@@ -215,12 +222,15 @@ func (r *taskLogRepository) List(ctx context.Context, params pagination.Paginati
 		var item service.TaskLog
 		var finishedAt sql.NullTime
 		var failureResponse []byte
+		var failedItems pq.StringArray
 		if err := rows.Scan(&item.Type, &item.TaskID, &item.Platform, &item.Model, &item.RawStatus, &item.Progress, &item.SubmittedAt, &finishedAt,
 			&item.Resolution, &item.Seconds, &item.ItemCount, &item.SuccessCount, &item.FailCount, &item.CostUSD, &item.Prompt, &item.ErrorCode, &item.ErrorMessage,
-			&item.HasResult, &item.ResultURL, &item.SettlementState, &item.ActualCostUSD, &item.RefundedCostUSD, &item.UserID, &item.UserEmail, &item.RequestMode, &item.CostKnown, &item.CostEstimated, &failureResponse); err != nil {
+			&item.HasResult, &item.ResultURL, &item.SettlementState, &item.ActualCostUSD, &item.RefundedCostUSD, &item.UserID, &item.UserEmail, &item.RequestMode, &item.CostKnown, &item.CostEstimated, &failureResponse, &failedItems); err != nil {
 			return nil, nil, err
 		}
-		if item.Type == service.TaskLogTypeImage && len(failureResponse) > 0 {
+		if item.Type == service.TaskLogTypeBatchImage && len(failedItems) > 0 {
+			item.ErrorMessage = service.BatchImageFailureMessage(item.RawStatus, item.ErrorMessage, failedItems)
+		} else if item.Type == service.TaskLogTypeImage && len(failureResponse) > 0 {
 			item.ErrorMessage = service.ImageTaskFailureMessage(item.ErrorMessage, failureResponse)
 		} else if len(failureResponse) > 0 {
 			item.ErrorMessage = service.VideoTaskFailureMessage(service.VideoTaskStatus(item.RawStatus), "", item.ErrorMessage, failureResponse)

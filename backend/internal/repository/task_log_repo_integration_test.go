@@ -451,10 +451,11 @@ func TestTaskLogImageFailureReasons(t *testing.T) {
 	require.NoError(t, err)
 	_, err = integrationDB.ExecContext(t.Context(), `INSERT INTO batch_image_jobs
 	(batch_id,user_id,api_key_id,provider,model,status,item_count,success_count,fail_count,finished_at)
-	VALUES($1,$2,$3,'vertex','imagen','completed',2,1,1,now())`, batch, f.userID, f.apiKeyID)
+	VALUES($1,$2,$3,'vertex','imagen','completed',4,1,3,now())`, batch, f.userID, f.apiKeyID)
 	require.NoError(t, err)
 	_, err = integrationDB.ExecContext(t.Context(), `INSERT INTO batch_image_items(job_id,custom_id,status,error_message) VALUES
-	($1,'a','success','ignore'),($1,'b','failed','provider: {"error":{"message":"参考图审核失败"},"token":"omit-key"}')`, batch)
+	($1,'a','success','ignore'),($1,'generic','failed','upstream provider operation failed'),
+	($1,'invalid','failed','provider: {"message":"success"}'),($1,'b','failed','provider: {"error":{"message":"参考图审核失败"},"token":"omit-key"}')`, batch)
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		id, want string
@@ -476,4 +477,32 @@ func TestTaskLogImageFailureReasons(t *testing.T) {
 	rows[0].RedactForList()
 	require.Equal(t, "整批素材格式不支持", rows[0].ErrorMessage)
 	require.False(t, rows[0].HasResult)
+}
+
+func TestTaskLogImageHistoricalMismatchedAttempt(t *testing.T) {
+	f := newVideoSettlementFixture(t, false, false)
+	id := "img_" + uuid.NewString()
+	_, err := integrationDB.ExecContext(t.Context(), `INSERT INTO image_task_logs
+	(task_id,user_id,api_key_id,request_mode,status,created_at,finished_at,deadline_at,error_message,upstream_response_body,upstream_status_code)
+	VALUES($1,$2,$3,'sync','failed',now(),now(),now(),'Upstream request failed',$4,429)`, id, f.userID, f.apiKeyID, []byte(`{"error":{"message":"first account limited"}}`))
+	require.NoError(t, err)
+	rows, _, err := NewTaskLogRepository(integrationDB).List(t.Context(), pagination.PaginationParams{Page: 1, PageSize: 5}, service.TaskLogFilter{TaskID: id, ViewerID: f.userID})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "Upstream request failed", rows[0].ErrorMessage)
+}
+
+func TestTaskLogImageFinalSaveClearsEarlierAttempt(t *testing.T) {
+	f := newVideoSettlementFixture(t, false, false)
+	repo := NewImageTaskLogRepository(integrationDB)
+	now := time.Now()
+	entry := &service.ImageTaskLogEntry{TaskID: "img_" + uuid.NewString(), UserID: f.userID, APIKeyID: f.apiKeyID, RequestMode: "sync", Status: "processing", ItemCount: 1, CreatedAt: now, DeadlineAt: now.Add(time.Minute), UpstreamStatusCode: 429, UpstreamResponseBody: []byte(`{"error":{"message":"limited"}}`)}
+	require.NoError(t, repo.Save(t.Context(), entry))
+	entry.UpstreamStatusCode, entry.UpstreamResponseBody = 0, nil
+	entry.Status, entry.FinishedAt, entry.ErrorMessage = "failed", &now, "Upstream request failed"
+	require.NoError(t, repo.Save(t.Context(), entry))
+	detail, err := repo.AdminDiagnostics(t.Context(), entry.TaskID)
+	require.NoError(t, err)
+	require.Zero(t, detail.UpstreamStatusCode)
+	require.Empty(t, detail.UpstreamResponseBody)
 }
