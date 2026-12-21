@@ -133,19 +133,31 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.InDelta(t, 0.25, *job.HoldAmount, 1e-12)
 	})
 
-	t.Run("team keeps submitting member and prices by owner", func(t *testing.T) {
+	t.Run("team override controls charge while retaining account cost rate", func(t *testing.T) {
 		svc, repo, _, _, _ := newTestBatchImagePublicService(true)
+		imagePrice := 0.10
 		svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
-			7: {ID: 7, Platform: PlatformGemini, RateMultiplier: 2, AllowBatchImageGeneration: true, BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1},
+			7: {ID: 7, Platform: PlatformGemini, RateMultiplier: 2, ImagePrice1K: &imagePrice, AllowBatchImageGeneration: true, BatchImageDiscountMultiplier: 0.5, BatchImageHoldMultiplier: 0.6},
 		}}
-		rates := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}
+		rates := &userGroupRateResolverRepoStub{rate: testPtrFloat64(10)}
 		svc.UserGroupRateRepo = rates
+		accountRepo := svc.AccountRepo.(*publicBatchImageAccountRepo)
+		accountMultiplier := 0.5
+		accountRepo.accounts[0].RateMultiplier = &accountMultiplier
 		owner := BatchImageOwner{UserID: 11, RateUserID: 33, APIKeyID: 22, GroupID: i64p(7), TeamID: i64p(5)}
 		got, err := svc.Submit(ctx, owner, validBatchImageSubmitRequest(), "")
 		require.NoError(t, err)
 		require.Equal(t, int64(33), rates.gotUserID)
 		require.Equal(t, owner.UserID, repo.jobs[got.ID].UserID)
-		require.Equal(t, 1., repo.jobs[got.ID].GroupRateMultiplier)
+		require.Equal(t, 10., repo.jobs[got.ID].GroupRateMultiplier)
+		require.InDelta(t, 0.5, repo.jobs[got.ID].AccountRateMultiplier, 1e-12)
+		require.InDelta(t, 0.5, repo.jobs[got.ID].BillableUnitPrice, 1e-12)
+		require.InDelta(t, 0.6, repo.jobs[got.ID].HoldUnitPrice, 1e-12)
+		require.InDelta(t, 1.0, got.EstimatedCost, 1e-12)
+		require.InDelta(t, 1.2, got.HoldAmount, 1e-12)
+		billing := svc.BillingRepo.(*fakeBatchImageBillingRepo)
+		require.Len(t, billing.reserves, 1)
+		require.InDelta(t, 1.2, billing.reserves[0].HoldAmount, 1e-12)
 	})
 
 	t.Run("dynamic batch uses owner target factor once after target image rate", func(t *testing.T) {
@@ -164,7 +176,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.Equal(t, int64(33), rates.gotUserID)
 		require.Equal(t, *owner.GroupID, rates.gotGroupID)
 		require.Equal(t, 1, rates.calls)
-		require.Equal(t, 2., repo.jobs[got.ID].GroupRateMultiplier)
+		require.Equal(t, .4, repo.jobs[got.ID].GroupRateMultiplier)
 	})
 
 	t.Run("uses configured group 1k image price for batch image base price", func(t *testing.T) {
@@ -1030,3 +1042,63 @@ func (r *publicBatchImageUserGroupRateRepo) GetByUserAndGroup(_ context.Context,
 
 var _ BatchImageGroupPricingRepository = (*publicBatchImageGroupRepo)(nil)
 var _ BatchImageUserGroupRateRepository = (*publicBatchImageUserGroupRateRepo)(nil)
+
+func TestBatchImagePersonalDynamicKeepsIndependentTargetAndSourceRateFactors(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rates map[int64]*float64
+		want  float64
+	}{
+		{name: "target", rates: map[int64]*float64{7: testPtrFloat64(10)}, want: 2},
+		{name: "source", rates: map[int64]*float64{41: testPtrFloat64(10)}, want: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, repo, _, _, _ := newTestBatchImagePublicService(true)
+			svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+				7: {ID: 7, Platform: PlatformGemini, RateMultiplier: 2, ImageRateIndependent: true, ImageRateMultiplier: .4,
+					AllowBatchImageGeneration: true, BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1},
+			}}
+			svc.UserGroupRateRepo = &userGroupRateResolverRepoStub{rates: tc.rates}
+			owner := BatchImageOwner{UserID: 11, RateUserID: 11, APIKeyID: 22, GroupID: i64p(7)}
+			source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true}
+			ctx := WithCompositeBillingGroup(context.Background(), source)
+			ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: owner.GroupID, TargetPlatform: PlatformGemini})
+			created, err := svc.Submit(ctx, owner, validBatchImageSubmitRequest(), "")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, repo.jobs[created.ID].GroupRateMultiplier)
+		})
+	}
+}
+
+func TestBatchImagePersonalDynamicRetainsDefaultResultsOneAndTwo(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		imageRateIndependent bool
+		imageRate            float64
+		targetRate           float64
+		want                 float64
+	}{
+		{name: "non-independent personal dynamic target", targetRate: 1, want: 1},
+		{name: "independent personal dynamic target", imageRateIndependent: true, imageRate: .4, targetRate: 10, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, repo, _, _, _ := newTestBatchImagePublicService(true)
+			svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{
+				7: {ID: 7, Platform: PlatformGemini, RateMultiplier: 2, ImageRateIndependent: tc.imageRateIndependent, ImageRateMultiplier: tc.imageRate,
+					AllowBatchImageGeneration: true, BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1},
+			}}
+			svc.UserGroupRateRepo = &userGroupRateResolverRepoStub{
+				rates: map[int64]*float64{7: testPtrFloat64(tc.targetRate)},
+			}
+			owner := BatchImageOwner{UserID: 11, RateUserID: 11, APIKeyID: 22, GroupID: i64p(7)}
+			source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true}
+			ctx := WithCompositeBillingGroup(context.Background(), source)
+			ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: owner.GroupID, TargetPlatform: PlatformGemini})
+
+			created, err := svc.Submit(ctx, owner, validBatchImageSubmitRequest(), "")
+			require.NoError(t, err)
+			require.Nil(t, owner.TeamID)
+			require.Equal(t, tc.want, repo.jobs[created.ID].GroupRateMultiplier)
+		})
+	}
+}

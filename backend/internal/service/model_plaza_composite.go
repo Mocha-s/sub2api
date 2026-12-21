@@ -48,7 +48,25 @@ func (s *ModelPlazaService) compositePlazaModels(ctx context.Context, g *Group, 
 			}
 			m.Name = name
 			if g.DynamicRateBillingEnabled {
-				m.RateMultiplier = target.modelRate(m.Pricing)
+				// The composite source owns independent media pricing at runtime.
+				// Preserve that rate in the plaza even when the routed target has a
+				// different standard multiplier.
+				var sourceRate *float64
+				switch plazaRouteEndpoint(m.Pricing) {
+				case CompositeRouteEndpointImages:
+					if g.ImageRateIndependent {
+						sourceRate = &g.ImageRateMultiplier
+					}
+				case CompositeRouteEndpointVideo:
+					if g.VideoRateIndependent {
+						sourceRate = &g.VideoRateMultiplier
+					}
+				}
+				if sourceRate != nil {
+					m.RateMultiplier = sourceRate
+				} else {
+					m.RateMultiplier = target.modelRate(m.Pricing)
+				}
 				m.RateGroupID = route.targetID
 				m.RateGroupDefault = target.RateMultiplier
 			}

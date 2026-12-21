@@ -123,7 +123,7 @@ func (s *ModelPlazaService) ApplyTeamAccountRates(ctx context.Context, groups []
 	}
 	for i := range groups {
 		g := &groups[i]
-		if g.Platform == PlatformComposite || g.FixedMediaPrice {
+		if g.SubscriptionType != SubscriptionTypeStandard || g.Platform == PlatformComposite || g.FixedMediaPrice {
 			continue
 		}
 		platforms := []string{g.Platform}

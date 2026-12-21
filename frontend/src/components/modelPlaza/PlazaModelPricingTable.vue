@@ -492,7 +492,7 @@ function displayRate(rate: number): number {
   return Number(rate.toPrecision(12))
 }
 
-/** 逐模型报价由接口叠加专属倍率，页面只追加时段倍率。 */
+/** 接口返回的逐模型倍率是标准时段的最终倍率，页面只追加时段倍率。 */
 function rateFor(m: PlazaModel): number {
   return m.rate_multiplier ?? effectiveRate.value
 }

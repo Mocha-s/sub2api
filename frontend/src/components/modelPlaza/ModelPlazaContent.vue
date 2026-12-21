@@ -21,24 +21,9 @@
       <Icon name="infoCircle" size="xs" class="h-3.5 w-3.5" />
       {{ t('modelPlaza.anonymousHint') }}
     </p>
-
-    <div v-if="isAuthenticated && teams?.length" class="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <label class="flex min-w-0 items-center gap-2 text-sm font-medium text-gray-800 dark:text-dark-100">
-        <span class="shrink-0">{{ t('modelPlaza.viewPrices') }}</span>
-        <select
-          class="input min-w-0 max-w-xs truncate rounded-lg py-1.5 motion-reduce:transition-none"
-          :value="selectedTeamId"
-          aria-describedby="plaza-pricing-hint"
-          @change="$emit('load', Number(($event.target as HTMLSelectElement).value))"
-        >
-          <option :value="0">{{ t('modelPlaza.personal') }}</option>
-          <option v-for="team in teams" :key="team.id" :value="team.id">
-            {{ t('modelPlaza.team', { name: team.name }) }}
-          </option>
-        </select>
-      </label>
-      <span id="plaza-pricing-hint" class="text-xs text-gray-600 dark:text-dark-300">{{ t('modelPlaza.pricingHint') }}</span>
-    </div>
+    <p v-else-if="pricingTeamName" class="text-sm text-gray-600 [overflow-wrap:anywhere] dark:text-dark-300">
+      {{ t('modelPlaza.teamRateHint', { name: pricingTeamName }) }}
+    </p>
 
     <!-- 加载/错误/空 -->
     <div v-if="loading" role="status" class="flex min-h-[240px] items-center justify-center">
@@ -51,7 +36,7 @@
       class="rounded-2xl border border-red-200 bg-red-50 px-5 py-8 text-center text-sm text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
     >
       {{ t('modelPlaza.loadFailed') }}
-      <button type="button" class="btn btn-secondary btn-sm ml-2" @click="$emit('load', selectedTeamId)">{{ t('common.tryAgain') }}</button>
+      <button type="button" class="btn btn-secondary btn-sm ml-2" @click="$emit('load')">{{ t('common.tryAgain') }}</button>
     </div>
     <template v-else>
       <!-- 筛选区:平台 → 分组 → 倍率 -->
@@ -96,18 +81,21 @@ import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{
   response: ModelPlazaResponse | null
-  teams?: ModelPlazaResponse['pricing_teams']
-  selectedTeamId?: number
   loading: boolean
   error?: boolean
   /** 后台内嵌形态(AppLayout 内):隐藏页头。 */
   embedded?: boolean
 }>()
-defineEmits<{ load: [teamId?: number] }>()
+defineEmits<{ load: [] }>()
 
 const { t } = useI18n()
 const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
+const pricingTeamName = computed(() => {
+  const teams = props.response?.pricing_teams
+  if (!teams || teams.length < 2) return
+  return teams.find(team => team.id === props.response?.pricing_team_id)?.name
+})
 
 const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')

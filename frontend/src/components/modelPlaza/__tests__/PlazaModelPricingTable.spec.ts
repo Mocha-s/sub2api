@@ -578,11 +578,11 @@ describe('PlazaModelPricingTable', () => {
     expect(wrapper.text()).toContain('OpenAI')
   })
 
-  it('团队直连报价只应用一次账号售价与所有者倍率，倍率列隐藏浮点误差', () => {
+  it('逐模型视频报价优先于分组专属倍率，倍率列隐藏浮点误差', () => {
     const model = tokenModel({ name: 'video', rate_multiplier: 0.4 * 1.51, official_pricing: null })
     model.pricing!.billing_mode = 'video'
     model.pricing!.video_price_per_second = 4
-    const wrapper = mountTable([model], 0.151, 0.151 * 1.51)
+    const wrapper = mountTable([model], 0.151, 10)
     expect(wrapper.text()).toContain('$2.416')
     expect(wrapper.findAll('tbody tr td').at(-1)!.text()).toBe('0.604x')
   })

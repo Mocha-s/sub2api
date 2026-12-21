@@ -115,10 +115,9 @@ export interface ModelPlazaResponse {
   pricing_team_id?: number
 }
 
-/** 省略 teamId 由服务端选择，0 明确查看个人价格。 */
-export async function getModelPlaza(options?: { signal?: AbortSignal; teamId?: number }): Promise<ModelPlazaResponse> {
+/** 服务端按当前登录身份返回标准分组和个人订阅分组的报价。 */
+export async function getModelPlaza(options?: { signal?: AbortSignal }): Promise<ModelPlazaResponse> {
   const { data } = await apiClient.get<ModelPlazaResponse>('/model-plaza', {
-    params: options?.teamId === undefined ? undefined : { team_id: options.teamId },
     signal: options?.signal
   })
   return data

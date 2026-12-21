@@ -1018,6 +1018,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	groupMultiplier := 1.0
 	discountMultiplier := defaultBatchImageDiscountMultiplier
 	holdMultiplier := defaultBatchImageHoldMultiplier
+	teamRateOverrideApplied := false
 	if owner.GroupID != nil && *owner.GroupID > 0 {
 		if s.GroupRepo == nil {
 			return nil, ErrBatchImageSettlementPricingMissing
@@ -1050,7 +1051,14 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 					return nil, ErrBatchImageSettlementPricingMissing
 				}
 				if rate != nil {
-					groupMultiplier *= *rate / target.RateMultiplier
+					if owner.TeamID != nil {
+						if !group.ImageRateIndependent {
+							groupMultiplier = *rate
+							teamRateOverrideApplied = true
+						}
+					} else {
+						groupMultiplier *= *rate / target.RateMultiplier
+					}
 				}
 			}
 			if rate == nil {
@@ -1059,7 +1067,12 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 					return nil, ErrBatchImageSettlementPricingMissing
 				}
 				if rate != nil {
-					if owner.TeamID != nil || composite && source.DynamicRateBillingEnabled {
+					if owner.TeamID != nil {
+						if !group.ImageRateIndependent {
+							groupMultiplier = *rate
+							teamRateOverrideApplied = true
+						}
+					} else if composite && source.DynamicRateBillingEnabled {
 						groupMultiplier *= *rate
 					} else if !group.ImageRateIndependent {
 						groupMultiplier = *rate
@@ -1108,7 +1121,11 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	if accountMultiplier < 0 {
 		accountMultiplier = 0
 	}
-	standardUnitPrice := unit * groupMultiplier * accountMultiplier
+	pricingAccountMultiplier := accountMultiplier
+	if teamRateOverrideApplied {
+		pricingAccountMultiplier = 1
+	}
+	standardUnitPrice := unit * groupMultiplier * pricingAccountMultiplier
 	billableUnitPrice := standardUnitPrice * discountMultiplier
 	holdUnitPrice := standardUnitPrice * holdMultiplier
 	return &BatchImagePricingSnapshot{
