@@ -47,6 +47,7 @@ var headerOverrideBlockedNames = map[string]struct{}{
 	"authorization":            {},
 	"x-api-key":                {},
 	"x-goog-api-key":           {},
+	"x-studio-charge-ref":      {},
 	"cookie":                   {},
 	"accept-encoding":          {},
 	"sec-websocket-key":        {},

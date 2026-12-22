@@ -182,6 +182,7 @@ func (s *VideoTaskSettlementService) Prepare(ctx context.Context, input VideoTas
 	cmd := &VideoTaskSettlementReserveCommand{PublicTaskID: input.PublicTaskID, BillingType: billingType, GrossCostUSD: input.Quote.GrossCostUSD, ActualCostUSD: input.Quote.ActualCostUSD, AccountCostUSD: input.Quote.AccountCostUSD, PricingSnapshot: pricing, Effects: effects, Admission: &VideoTaskSettlementAdmission{SubscriptionID: subscriptionID, RoutingGroupID: routingGroupID, RoutingChannelID: routingChannelID, UsageLog: usage, UsageMetadata: metadata, TeamSalesGroupID: teamSalesGroupID}}
 	if teamKey {
 		cmd.TeamKeyHash = input.Params.APIKey.TeamKeyHash
+		cmd.Admission.StudioChargeRef = StudioChargeRefFromContext(ctx)
 	}
 	return cmd, nil
 }
@@ -557,9 +558,10 @@ type VideoTaskSettlementCaptureCommand struct {
 }
 
 type VideoTaskSettlementAdmission struct {
-	SubscriptionID *int64
-	UsageLog       *UsageLog
-	UsageMetadata  map[string]any
+	StudioChargeRef string `json:"studio_charge_ref,omitempty"`
+	SubscriptionID  *int64
+	UsageLog        *UsageLog
+	UsageMetadata   map[string]any
 
 	RoutingGroupID   *int64 `json:",omitempty"`
 	RoutingChannelID *int64 `json:",omitempty"`

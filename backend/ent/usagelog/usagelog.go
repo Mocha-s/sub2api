@@ -19,6 +19,8 @@ const (
 	FieldUserID = "user_id"
 	// FieldTeamID holds the string denoting the team_id field in the database.
 	FieldTeamID = "team_id"
+	// FieldStudioChargeRef holds the string denoting the studio_charge_ref field in the database.
+	FieldStudioChargeRef = "studio_charge_ref"
 	// FieldAPIKeyID holds the string denoting the api_key_id field in the database.
 	FieldAPIKeyID = "api_key_id"
 	// FieldAccountID holds the string denoting the account_id field in the database.
@@ -177,6 +179,7 @@ var Columns = []string{
 	FieldID,
 	FieldUserID,
 	FieldTeamID,
+	FieldStudioChargeRef,
 	FieldAPIKeyID,
 	FieldAccountID,
 	FieldRequestID,
@@ -242,6 +245,8 @@ func ValidColumn(column string) bool {
 }
 
 var (
+	// StudioChargeRefValidator is a validator for the "studio_charge_ref" field. It is called by the builders before save.
+	StudioChargeRefValidator func(string) error
 	// RequestIDValidator is a validator for the "request_id" field. It is called by the builders before save.
 	RequestIDValidator func(string) error
 	// ModelValidator is a validator for the "model" field. It is called by the builders before save.
@@ -363,6 +368,11 @@ func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 // ByTeamID orders the results by the team_id field.
 func ByTeamID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldTeamID, opts...).ToFunc()
+}
+
+// ByStudioChargeRef orders the results by the studio_charge_ref field.
+func ByStudioChargeRef(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldStudioChargeRef, opts...).ToFunc()
 }
 
 // ByAPIKeyID orders the results by the api_key_id field.

@@ -418,6 +418,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	team := p.APIKey != nil && p.APIKey.TeamID != nil
 	if team && usageLog != nil {
 		usageLog.TeamID = p.APIKey.TeamID
+		usageLog.StudioChargeRef = StudioChargeRefFromContext(ctx)
 	}
 	if team && (deps == nil || valueOrZero(p.APIKey.TeamID) <= 0 || p.APIKey.UserID <= 0 || p.SimpleModeKeyRateLimitOnly) {
 		return false, ErrTeamUsageBillingUnavailable

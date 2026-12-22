@@ -17,6 +17,7 @@ type canvasHold struct {
 	Platform        string
 	PlatformQuotaID *int64
 	TeamHold        *teamMediaHold
+	StudioChargeRef string `json:"studio_charge_ref,omitempty"`
 }
 
 // A failed invalidation stays due after the retry delay. Compare the claim timestamp so
@@ -70,6 +71,7 @@ func (r *canvasVideoRepository) reserve(ctx context.Context, tx *sql.Tx, task *s
 	hold := canvasHold{VideoTaskBillingEffects: service.VideoTaskBillingEffects{ChargedAt: time.Now().UTC(), WindowSnapshot: map[string]string{}}}
 	var fundingErr error
 	if task.teamID.Valid {
+		hold.StudioChargeRef = service.StudioChargeRefFromContext(ctx)
 		teamHold, err := reserveTeamMedia(ctx, tx, task.teamID.Int64, task.userID, amount, hold.WindowSnapshot)
 		hold.TeamHold, fundingErr = &teamHold, err
 	} else {
@@ -234,6 +236,7 @@ func canvasSettle(ctx context.Context, tx *sql.Tx, c *service.CanvasVideoClaim, 
 	url := "/v1/videos"
 	upstream := c.Candidate.UpstreamModel
 	usage := &service.UsageLog{UserID: s.UserID, TeamID: s.TeamID, APIKeyID: s.APIKeyID, GroupID: &s.SalesGroupID, ChannelID: &s.ChannelID, AccountID: t.accountID, SubscriptionID: nullIntPtr(t.subscriptionID), RequestID: service.VideoTaskChargeRequestID(c.JobID), Model: model, RequestedModel: model, UpstreamModel: &upstream, InboundEndpoint: &url, UpstreamEndpoint: &url, BillingMode: &mode, BillingType: bt, RateMultiplier: 1, AccountRateMultiplier: float64Ptr(1), TotalCost: amount, ActualCost: amount, AccountStatsCost: &stats, VideoCount: source.Effective.VideoCount, RequestType: service.RequestTypeSync, CreatedAt: time.Now().UTC()}
+	usage.StudioChargeRef = hold.StudioChargeRef
 	if source.Effective.Seconds > 0 {
 		usage.VideoDurationSeconds = &source.Effective.Seconds
 	}

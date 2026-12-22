@@ -242,11 +242,11 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 			// *_notx.sql：用于 CREATE/DROP INDEX CONCURRENTLY 场景，必须非事务执行。
 			// 逐条语句执行，避免将多条 CONCURRENTLY 语句放入同一个隐式事务块。
 			statements := splitSQLStatements(content)
-			if name == teamScopeIndexMigration || name == teamScopeIndexRepairMigration {
-				if err := applyTeamScopeIndexes(ctx, lockConn); err != nil {
+			if name == teamScopeIndexMigration || name == teamScopeIndexRepairMigration || name == studioChargeIndexMigration {
+				if err := applyTeamScopeIndexes(ctx, lockConn, name); err != nil {
 					return fmt.Errorf("apply migration %s: %w", name, err)
 				}
-				statements = nil // 258 和 264 逐层挂接索引，避免在活跃分区上递归构建。
+				statements = nil // 逐层挂接索引，避免在活跃分区上递归构建。
 			}
 			for i, stmt := range statements {
 				trimmed := strings.TrimSpace(stmt)
