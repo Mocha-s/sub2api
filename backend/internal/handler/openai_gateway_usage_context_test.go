@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,4 +39,11 @@ func TestOpenAISubmitUsageRecordTaskCopiesRequestContext(t *testing.T) {
 
 	require.Equal(t, "openai-client-request-123", gotClientRequestID)
 	require.Equal(t, "openai-request-456", gotRequestID)
+}
+
+func TestStudioChargeRefAsyncUsage(t *testing.T) {
+	parent := service.WithStudioChargeRef(context.Background(), "job.A-1")
+	check := func(ctx context.Context) { require.Equal(t, "job.A-1", service.StudioChargeRefFromContext(ctx)) }
+	(&GatewayHandler{}).submitUsageRecordTask(parent, check)
+	(&OpenAIGatewayHandler{}).submitUsageRecordTask(parent, check)
 }

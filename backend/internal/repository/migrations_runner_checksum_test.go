@@ -14,8 +14,16 @@ func TestTeamScopeIndexMigrationMatchesImmutableSQL(t *testing.T) {
 	file, err := migrations.FS.ReadFile(teamScopeIndexMigration)
 	require.NoError(t, err)
 	require.Equal(t, "8ad308da7ffec3cd2dfdfa8bca27af0605afffb1d8e6569059fe102b0cad1aa3", fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(string(file))))))
+	checkTeamIndexSQL(t, file, teamScopeIndexes)
+	file, err = migrations.FS.ReadFile(studioChargeIndexMigration)
+	require.NoError(t, err)
+	checkTeamIndexSQL(t, file, studioChargeIndexes)
+}
+
+func checkTeamIndexSQL(t *testing.T, file []byte, indexes []teamScopeIndex) {
+	t.Helper()
 	var generated []string
-	for _, idx := range teamScopeIndexes {
+	for _, idx := range indexes {
 		prefix := "CREATE "
 		if idx.unique {
 			prefix += "UNIQUE "

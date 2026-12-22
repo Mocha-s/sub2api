@@ -74,6 +74,26 @@ func (_u *UsageLogUpdate) ClearTeamID() *UsageLogUpdate {
 	return _u
 }
 
+// SetStudioChargeRef sets the "studio_charge_ref" field.
+func (_u *UsageLogUpdate) SetStudioChargeRef(v string) *UsageLogUpdate {
+	_u.mutation.SetStudioChargeRef(v)
+	return _u
+}
+
+// SetNillableStudioChargeRef sets the "studio_charge_ref" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableStudioChargeRef(v *string) *UsageLogUpdate {
+	if v != nil {
+		_u.SetStudioChargeRef(*v)
+	}
+	return _u
+}
+
+// ClearStudioChargeRef clears the value of the "studio_charge_ref" field.
+func (_u *UsageLogUpdate) ClearStudioChargeRef() *UsageLogUpdate {
+	_u.mutation.ClearStudioChargeRef()
+	return _u
+}
+
 // SetAPIKeyID sets the "api_key_id" field.
 func (_u *UsageLogUpdate) SetAPIKeyID(v int64) *UsageLogUpdate {
 	_u.mutation.SetAPIKeyID(v)
@@ -1181,6 +1201,11 @@ func (_u *UsageLogUpdate) ExecX(ctx context.Context) {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *UsageLogUpdate) check() error {
+	if v, ok := _u.mutation.StudioChargeRef(); ok {
+		if err := usagelog.StudioChargeRefValidator(v); err != nil {
+			return &ValidationError{Name: "studio_charge_ref", err: fmt.Errorf(`ent: validator failed for field "UsageLog.studio_charge_ref": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.RequestID(); ok {
 		if err := usagelog.RequestIDValidator(v); err != nil {
 			return &ValidationError{Name: "request_id", err: fmt.Errorf(`ent: validator failed for field "UsageLog.request_id": %w`, err)}
@@ -1293,6 +1318,12 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.TeamIDCleared() {
 		_spec.ClearField(usagelog.FieldTeamID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.StudioChargeRef(); ok {
+		_spec.SetField(usagelog.FieldStudioChargeRef, field.TypeString, value)
+	}
+	if _u.mutation.StudioChargeRefCleared() {
+		_spec.ClearField(usagelog.FieldStudioChargeRef, field.TypeString)
 	}
 	if value, ok := _u.mutation.RequestID(); ok {
 		_spec.SetField(usagelog.FieldRequestID, field.TypeString, value)
@@ -1776,6 +1807,26 @@ func (_u *UsageLogUpdateOne) AddTeamID(v int64) *UsageLogUpdateOne {
 // ClearTeamID clears the value of the "team_id" field.
 func (_u *UsageLogUpdateOne) ClearTeamID() *UsageLogUpdateOne {
 	_u.mutation.ClearTeamID()
+	return _u
+}
+
+// SetStudioChargeRef sets the "studio_charge_ref" field.
+func (_u *UsageLogUpdateOne) SetStudioChargeRef(v string) *UsageLogUpdateOne {
+	_u.mutation.SetStudioChargeRef(v)
+	return _u
+}
+
+// SetNillableStudioChargeRef sets the "studio_charge_ref" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableStudioChargeRef(v *string) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetStudioChargeRef(*v)
+	}
+	return _u
+}
+
+// ClearStudioChargeRef clears the value of the "studio_charge_ref" field.
+func (_u *UsageLogUpdateOne) ClearStudioChargeRef() *UsageLogUpdateOne {
+	_u.mutation.ClearStudioChargeRef()
 	return _u
 }
 
@@ -2899,6 +2950,11 @@ func (_u *UsageLogUpdateOne) ExecX(ctx context.Context) {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *UsageLogUpdateOne) check() error {
+	if v, ok := _u.mutation.StudioChargeRef(); ok {
+		if err := usagelog.StudioChargeRefValidator(v); err != nil {
+			return &ValidationError{Name: "studio_charge_ref", err: fmt.Errorf(`ent: validator failed for field "UsageLog.studio_charge_ref": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.RequestID(); ok {
 		if err := usagelog.RequestIDValidator(v); err != nil {
 			return &ValidationError{Name: "request_id", err: fmt.Errorf(`ent: validator failed for field "UsageLog.request_id": %w`, err)}
@@ -3028,6 +3084,12 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.TeamIDCleared() {
 		_spec.ClearField(usagelog.FieldTeamID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.StudioChargeRef(); ok {
+		_spec.SetField(usagelog.FieldStudioChargeRef, field.TypeString, value)
+	}
+	if _u.mutation.StudioChargeRefCleared() {
+		_spec.ClearField(usagelog.FieldStudioChargeRef, field.TypeString)
 	}
 	if value, ok := _u.mutation.RequestID(); ok {
 		_spec.SetField(usagelog.FieldRequestID, field.TypeString, value)

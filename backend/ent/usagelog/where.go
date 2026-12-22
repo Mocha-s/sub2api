@@ -65,6 +65,11 @@ func TeamID(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldTeamID, v))
 }
 
+// StudioChargeRef applies equality check predicate on the "studio_charge_ref" field. It's identical to StudioChargeRefEQ.
+func StudioChargeRef(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldStudioChargeRef, v))
+}
+
 // APIKeyID applies equality check predicate on the "api_key_id" field. It's identical to APIKeyIDEQ.
 func APIKeyID(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldAPIKeyID, v))
@@ -383,6 +388,81 @@ func TeamIDIsNil() predicate.UsageLog {
 // TeamIDNotNil applies the NotNil predicate on the "team_id" field.
 func TeamIDNotNil() predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotNull(FieldTeamID))
+}
+
+// StudioChargeRefEQ applies the EQ predicate on the "studio_charge_ref" field.
+func StudioChargeRefEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefNEQ applies the NEQ predicate on the "studio_charge_ref" field.
+func StudioChargeRefNEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefIn applies the In predicate on the "studio_charge_ref" field.
+func StudioChargeRefIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldStudioChargeRef, vs...))
+}
+
+// StudioChargeRefNotIn applies the NotIn predicate on the "studio_charge_ref" field.
+func StudioChargeRefNotIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldStudioChargeRef, vs...))
+}
+
+// StudioChargeRefGT applies the GT predicate on the "studio_charge_ref" field.
+func StudioChargeRefGT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefGTE applies the GTE predicate on the "studio_charge_ref" field.
+func StudioChargeRefGTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefLT applies the LT predicate on the "studio_charge_ref" field.
+func StudioChargeRefLT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefLTE applies the LTE predicate on the "studio_charge_ref" field.
+func StudioChargeRefLTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefContains applies the Contains predicate on the "studio_charge_ref" field.
+func StudioChargeRefContains(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContains(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefHasPrefix applies the HasPrefix predicate on the "studio_charge_ref" field.
+func StudioChargeRefHasPrefix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasPrefix(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefHasSuffix applies the HasSuffix predicate on the "studio_charge_ref" field.
+func StudioChargeRefHasSuffix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasSuffix(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefIsNil applies the IsNil predicate on the "studio_charge_ref" field.
+func StudioChargeRefIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldStudioChargeRef))
+}
+
+// StudioChargeRefNotNil applies the NotNil predicate on the "studio_charge_ref" field.
+func StudioChargeRefNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldStudioChargeRef))
+}
+
+// StudioChargeRefEqualFold applies the EqualFold predicate on the "studio_charge_ref" field.
+func StudioChargeRefEqualFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEqualFold(FieldStudioChargeRef, v))
+}
+
+// StudioChargeRefContainsFold applies the ContainsFold predicate on the "studio_charge_ref" field.
+func StudioChargeRefContainsFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContainsFold(FieldStudioChargeRef, v))
 }
 
 // APIKeyIDEQ applies the EQ predicate on the "api_key_id" field.

@@ -18,11 +18,13 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestAPIKeyAuthForwardsUserScopedOpenAIFastPolicyToUpstream(t *testing.T) {
+func TestStudioChargeRefAPIKeyAuthForwardsUserScopedOpenAIFastPolicyToUpstream(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	upstreamBodies := make(chan []byte, 2)
+	upstreamRefs := make(chan []string, 2)
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamRefs <- r.Header.Values("X-Studio-Charge-Ref")
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "read request body", http.StatusInternalServerError)
@@ -94,6 +96,7 @@ func TestAPIKeyAuthForwardsUserScopedOpenAIFastPolicyToUpstream(t *testing.T) {
 	}
 
 	router := gin.New()
+	router.Use(StudioChargeRef())
 	router.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(apiKeyService, nil, cfg)))
 	router.POST("/v1/responses", func(c *gin.Context) {
 		body, readErr := io.ReadAll(c.Request.Body)
@@ -117,6 +120,7 @@ func TestAPIKeyAuthForwardsUserScopedOpenAIFastPolicyToUpstream(t *testing.T) {
 		)
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("x-api-key", apiKey)
+		request.Header.Set("X-Studio-Charge-Ref", "Project_A")
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
 		require.Equal(t, http.StatusOK, response.Code)
@@ -125,6 +129,8 @@ func TestAPIKeyAuthForwardsUserScopedOpenAIFastPolicyToUpstream(t *testing.T) {
 	send("key-user-42")
 	send("key-user-43")
 
+	require.Empty(t, <-upstreamRefs)
+	require.Empty(t, <-upstreamRefs)
 	allowedUserBody := <-upstreamBodies
 	otherUserBody := <-upstreamBodies
 	require.Equal(t, service.OpenAIFastTierPriority, gjson.GetBytes(allowedUserBody, "service_tier").String())

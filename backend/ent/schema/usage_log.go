@@ -34,6 +34,7 @@ func (UsageLog) Fields() []ent.Field {
 		// 关联字段
 		field.Int64("user_id"),
 		field.Int64("team_id").Optional().Nillable(),
+		field.String("studio_charge_ref").MaxLen(128).Optional().Nillable().StructTag(`json:"-"`),
 		field.Int64("api_key_id"),
 		field.Int64("account_id"),
 		field.String("request_id").
@@ -251,6 +252,7 @@ func (UsageLog) Indexes() []ent.Index {
 		index.Fields("model"),
 		index.Fields("requested_model"),
 		index.Fields("request_id"),
+		index.Fields("team_id", "studio_charge_ref").StorageKey("idx_usage_logs_team_studio_charge_ref").Annotations(entsql.IndexWhere("studio_charge_ref IS NOT NULL")),
 		// 复合索引用于时间范围查询
 		index.Fields("user_id", "created_at"),
 		index.Fields("api_key_id", "created_at"),

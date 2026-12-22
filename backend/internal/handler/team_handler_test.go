@@ -195,3 +195,58 @@ func TestTeamUsageMemberScopeAndRedactedFields(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, w.Code)
 	require.NotContains(t, w.Body.String(), "key name")
 }
+
+func TestStudioChargeRefTeamUsage(t *testing.T) {
+	teamID := int64(9)
+	repo := &teamHandlerUsageRepo{logs: []service.UsageLog{{
+		ID: 22, TeamID: &teamID, UserID: 11, APIKeyID: 27, AccountID: 111, RequestID: "request-a",
+		StudioChargeRef: "AbC.1", ActualCost: 0.3, RefundedCost: 0.1, RefundStatus: "refunded",
+	}}}
+	h := &TeamHandler{
+		teamService:  service.NewTeamService(teamHandlerUsageMembers{}, nil, nil, service.NewSettingService(teamHandlerSettingRepo{}, nil)),
+		usageService: service.NewUsageService(repo, nil, nil, nil),
+	}
+	r := gin.New()
+	r.GET("/api/v1/teams/:id/usage", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 11})
+		if c.GetHeader("X-API-Key") != "" {
+			c.Set("auth_method", "api_key")
+		}
+		h.GetTeamUsage(c)
+	})
+	request := func(path string, machine bool) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/teams/"+path, nil)
+		if machine {
+			req.Header.Set("X-API-Key", "test")
+		}
+		r.ServeHTTP(w, req)
+		return w
+	}
+	const path = "9/usage?studio_charge_ref=AbC.1"
+	for _, q := range []string{"", "a&studio_charge_ref=b", "a%20b", "a%FF", "a%ZZ", "a;b"} {
+		require.Equal(t, 400, request("9/usage?studio_charge_ref="+q, false).Code, q)
+	}
+	require.Equal(t, 403, request(path, true).Code)
+	require.Equal(t, 403, request(path+"&user_id=22", false).Code)
+	require.Equal(t, 403, request("8/usage?studio_charge_ref=AbC.1", false).Code)
+	require.Empty(t, repo.filters)
+	w := request(path, false)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var body struct {
+		Data struct{ Items []map[string]any }
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Data.Items, 1)
+	item := body.Data.Items[0]
+	for key, want := range map[string]any{"team_id": 9.0, "user_id": 11.0, "api_key_id": 27.0, "request_id": "request-a", "studio_charge_ref": "AbC.1", "actual_cost": 0.3, "refunded_cost": 0.1, "net_actual_cost": 0.2, "refund_status": "refunded"} {
+		require.Equal(t, want, item[key], key)
+	}
+	require.Equal(t, "AbC.1", repo.filters[0].StudioChargeRef)
+	require.Equal(t, int64(11), repo.filters[0].UserID)
+	require.NotContains(t, item, "account_id")
+	list := request("9/usage", false)
+	require.Equal(t, http.StatusOK, list.Code)
+	require.NotContains(t, list.Body.String(), "studio_charge_ref")
+	require.NotContains(t, list.Body.String(), "account_id")
+}

@@ -96,6 +96,18 @@ func (r *videoTaskSettlementRepository) Reserve(ctx context.Context, cmd *servic
 			if (task.routed() || existing.routingGroupID.Valid || existing.routingChannelID.Valid || existing.teamID.Valid) && taskIdentityDrifted(task, existing) {
 				return nil, service.ErrVideoTaskSettlementIntegrity
 			}
+			if existing.teamID.Valid {
+				if cmd.Admission == nil {
+					return nil, service.ErrVideoTaskSettlementIntegrity
+				}
+				original, _, err := loadReserveAdmissionLedger(ctx, tx, existing.id)
+				if err != nil {
+					return nil, err
+				}
+				if original.StudioChargeRef != cmd.Admission.StudioChargeRef {
+					return nil, service.ErrVideoTaskSettlementIntegrity
+				}
+			}
 			return resultFor(taskFromSettlement(task, existing), existing, false), nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -734,10 +746,10 @@ func (r *videoTaskSettlementRepository) RepairChargedUsage(ctx context.Context, 
 				user_id=$1,account_id=$2,model=$3,requested_model=$4,upstream_model=$5,group_id=$6,subscription_id=$7,channel_id=$8,
 				total_cost=$9,actual_cost=$10,rate_multiplier=$11,account_rate_multiplier=$12,billing_type=$13,request_type=$14,
 				video_count=$15,video_resolution=$16,video_duration_seconds=$17,billing_mode=$18,account_stats_cost=$19,inbound_endpoint=$20,upstream_endpoint=$21,
-				refunded_cost=0,refunded_total_cost=0,refunded_account_cost=0,refund_reason=NULL,refunded_at=NULL,team_id=$25
-				WHERE id=$22 AND request_id=$23 AND api_key_id=$24`, usage.UserID, usage.AccountID, usage.Model, usage.RequestedModel, usage.UpstreamModel, usage.GroupID, usage.SubscriptionID, usage.ChannelID,
+				refunded_cost=0,refunded_total_cost=0,refunded_account_cost=0,refund_reason=NULL,refunded_at=NULL,team_id=$25,studio_charge_ref=NULLIF($26,'')
+				WHERE id=$22 AND request_id=$23 AND api_key_id=$24 AND (studio_charge_ref IS NULL OR studio_charge_ref=$26)`, usage.UserID, usage.AccountID, usage.Model, usage.RequestedModel, usage.UpstreamModel, usage.GroupID, usage.SubscriptionID, usage.ChannelID,
 					usage.TotalCost, usage.ActualCost, usage.RateMultiplier, usage.AccountRateMultiplier, usage.BillingType, int16(usage.RequestType.Normalize()), usage.VideoCount, usage.VideoResolution, usage.VideoDurationSeconds, usage.BillingMode, usage.AccountStatsCost, usage.InboundEndpoint, usage.UpstreamEndpoint,
-					row.usageLogID.Int64, row.chargeID, row.apiKeyID, row.teamID)
+					row.usageLogID.Int64, row.chargeID, row.apiKeyID, row.teamID, usage.StudioChargeRef)
 				if updateErr != nil {
 					return nil, updateErr
 				}
@@ -796,6 +808,7 @@ func loadReserveAdmissionLedger(ctx context.Context, tx *sql.Tx, settlementID in
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &admission) != nil || admission.UsageLog == nil {
 		return nil, nil, service.ErrVideoTaskSettlementIntegrity
 	}
+	admission.UsageLog.StudioChargeRef = admission.StudioChargeRef
 	return admission.UsageLog, admission.UsageMetadata, nil
 }
 
@@ -823,7 +836,8 @@ func (r *videoTaskSettlementRepository) ClaimDueReconciliation(ctx context.Conte
 		AND (s.locked_until IS NULL OR s.locked_until <= $1)
 		AND (s.state='reserved' OR NULLIF(BTRIM(COALESCE(s.last_error,'')),'') IS NOT NULL OR t.status='failed' OR s.usage_log_id IS NULL OR l.id IS NULL OR t.usage_log_id IS DISTINCT FROM s.usage_log_id OR t.subscription_id IS DISTINCT FROM s.subscription_id OR t.billed_usd IS DISTINCT FROM s.actual_cost_usd OR COALESCE(t.usage_metadata->>'request_id','') IS DISTINCT FROM s.charge_request_id
 			OR l.user_id IS DISTINCT FROM s.user_id OR l.api_key_id IS DISTINCT FROM s.api_key_id OR l.account_id IS DISTINCT FROM s.account_id OR l.group_id IS DISTINCT FROM s.group_id OR l.subscription_id IS DISTINCT FROM s.subscription_id OR l.channel_id IS DISTINCT FROM s.channel_id OR l.request_id IS DISTINCT FROM s.charge_request_id
-			OR l.model IS DISTINCT FROM reserve_event.metadata->'admission'->'UsageLog'->>'Model' OR l.requested_model IS DISTINCT FROM reserve_event.metadata->'admission'->'UsageLog'->>'RequestedModel' OR l.upstream_model IS DISTINCT FROM NULLIF(reserve_event.metadata->'admission'->'UsageLog'->>'UpstreamModel','')
+			OR l.studio_charge_ref IS DISTINCT FROM reserve_event.metadata->'admission'->>'studio_charge_ref'
+ OR l.model IS DISTINCT FROM reserve_event.metadata->'admission'->'UsageLog'->>'Model' OR l.requested_model IS DISTINCT FROM reserve_event.metadata->'admission'->'UsageLog'->>'RequestedModel' OR l.upstream_model IS DISTINCT FROM NULLIF(reserve_event.metadata->'admission'->'UsageLog'->>'UpstreamModel','')
 			OR l.total_cost IS DISTINCT FROM s.gross_cost_usd OR l.actual_cost IS DISTINCT FROM s.actual_cost_usd OR l.account_stats_cost IS DISTINCT FROM (s.effect_snapshot->>'account_stats_cost')::numeric OR l.billing_type IS DISTINCT FROM s.billing_type OR l.billing_mode IS DISTINCT FROM COALESCE(NULLIF(regexp_replace(s.pricing_snapshot->>'billing_mode','^[[:space:]]+$',''),''),'video')
 			OR l.request_type IS DISTINCT FROM (reserve_event.metadata->'admission'->'UsageLog'->>'RequestType')::smallint OR ROUND(l.rate_multiplier::numeric,4) IS DISTINCT FROM ROUND((reserve_event.metadata->'admission'->'UsageLog'->>'RateMultiplier')::numeric,4) OR ROUND(l.account_rate_multiplier::numeric,4) IS DISTINCT FROM ROUND((reserve_event.metadata->'admission'->'UsageLog'->>'AccountRateMultiplier')::numeric,4)
 			OR l.inbound_endpoint IS DISTINCT FROM reserve_event.metadata->'admission'->'UsageLog'->>'InboundEndpoint' OR l.upstream_endpoint IS DISTINCT FROM reserve_event.metadata->'admission'->'UsageLog'->>'UpstreamEndpoint' OR l.video_count IS DISTINCT FROM (reserve_event.metadata->'admission'->'UsageLog'->>'VideoCount')::int OR l.video_resolution IS DISTINCT FROM NULLIF(reserve_event.metadata->'admission'->'UsageLog'->>'VideoResolution','') OR l.video_duration_seconds IS DISTINCT FROM (reserve_event.metadata->'admission'->'UsageLog'->>'VideoDurationSeconds')::int
@@ -1121,6 +1135,7 @@ func applySettlementAdmission(ctx context.Context, tx *sql.Tx, task *settlementT
 		return errors.New("video task settlement admission usage log is required")
 	}
 	usage := admission.UsageLog
+	usage.StudioChargeRef = admission.StudioChargeRef
 	if usage.UserID != task.userID || usage.APIKeyID != task.apiKeyID || usage.AccountID != task.accountID || strings.TrimSpace(usage.RequestID) != eventID(task.publicID, "charge") {
 		return service.ErrVideoTaskSettlementRelationInvalid
 	}
@@ -1161,6 +1176,7 @@ func applySettlementAdmission(ctx context.Context, tx *sql.Tx, task *settlementT
 func validateAdoptedAdmissionUsage(ctx context.Context, tx *sql.Tx, expected *service.UsageLog) error {
 	var userID, apiKeyID, accountID int64
 	var requestID, model, requestedModel string
+	var ref sql.NullString
 	var upstreamModel, billingMode, resolution, inboundEndpoint, upstreamEndpoint sql.NullString
 	var groupID, subscriptionID, channelID, teamID sql.NullInt64
 	var totalCost, actualCost, rateMultiplier float64
@@ -1169,12 +1185,12 @@ func validateAdoptedAdmissionUsage(ctx context.Context, tx *sql.Tx, expected *se
 	var requestType int16
 	var videoCount int
 	var duration sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT user_id,api_key_id,account_id,request_id,model,requested_model,upstream_model,group_id,subscription_id,channel_id,total_cost,actual_cost,rate_multiplier,account_rate_multiplier,billing_type,request_type,video_count,video_resolution,video_duration_seconds,billing_mode,account_stats_cost,inbound_endpoint,upstream_endpoint,team_id FROM usage_logs WHERE id=$1 FOR UPDATE`, expected.ID).
-		Scan(&userID, &apiKeyID, &accountID, &requestID, &model, &requestedModel, &upstreamModel, &groupID, &subscriptionID, &channelID, &totalCost, &actualCost, &rateMultiplier, &accountRateMultiplier, &billingType, &requestType, &videoCount, &resolution, &duration, &billingMode, &accountStatsCost, &inboundEndpoint, &upstreamEndpoint, &teamID)
+	err := tx.QueryRowContext(ctx, `SELECT user_id,api_key_id,account_id,request_id,model,requested_model,upstream_model,group_id,subscription_id,channel_id,total_cost,actual_cost,rate_multiplier,account_rate_multiplier,billing_type,request_type,video_count,video_resolution,video_duration_seconds,billing_mode,account_stats_cost,inbound_endpoint,upstream_endpoint,team_id,studio_charge_ref FROM usage_logs WHERE id=$1 FOR UPDATE`, expected.ID).
+		Scan(&userID, &apiKeyID, &accountID, &requestID, &model, &requestedModel, &upstreamModel, &groupID, &subscriptionID, &channelID, &totalCost, &actualCost, &rateMultiplier, &accountRateMultiplier, &billingType, &requestType, &videoCount, &resolution, &duration, &billingMode, &accountStatsCost, &inboundEndpoint, &upstreamEndpoint, &teamID, &ref)
 	if err != nil {
 		return errors.Join(service.ErrVideoTaskSettlementIntegrity, err)
 	}
-	if !optionalIntMatches(expected.TeamID, teamID) || userID != expected.UserID || apiKeyID != expected.APIKeyID || accountID != expected.AccountID || requestID != strings.TrimSpace(expected.RequestID) || model != expected.Model || requestedModel != expected.RequestedModel ||
+	if ref.String != expected.StudioChargeRef || !optionalIntMatches(expected.TeamID, teamID) || userID != expected.UserID || apiKeyID != expected.APIKeyID || accountID != expected.AccountID || requestID != strings.TrimSpace(expected.RequestID) || model != expected.Model || requestedModel != expected.RequestedModel ||
 		upstreamModel.String != stringPtrValue(expected.UpstreamModel) || groupID.Int64 != intPtrValue(expected.GroupID) || groupID.Valid != (expected.GroupID != nil) || subscriptionID.Int64 != intPtrValue(expected.SubscriptionID) || subscriptionID.Valid != (expected.SubscriptionID != nil) || channelID.Int64 != intPtrValue(expected.ChannelID) || channelID.Valid != (expected.ChannelID != nil) ||
 		!sameDecimal(totalCost, expected.TotalCost) || !sameDecimal(actualCost, expected.ActualCost) || !sameDecimalAtScale(rateMultiplier, expected.RateMultiplier, usageLogMultiplierSchemaScale) || accountRateMultiplier.Valid != (expected.AccountRateMultiplier != nil) || (accountRateMultiplier.Valid && !sameDecimalAtScale(accountRateMultiplier.Float64, *expected.AccountRateMultiplier, usageLogMultiplierSchemaScale)) ||
 		billingType != expected.BillingType || requestType != int16(expected.RequestType.Normalize()) || videoCount != expected.VideoCount || resolution.String != stringPtrValue(expected.VideoResolution) || duration.Int64 != int64PtrValue(expected.VideoDurationSeconds) || duration.Valid != (expected.VideoDurationSeconds != nil) || billingMode.String != stringPtrValue(expected.BillingMode) ||
@@ -1326,11 +1342,14 @@ func validateSettlementUsageLog(ctx context.Context, tx *sql.Tx, task *settlemen
 		return nil
 	}
 	var valid bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_logs l WHERE l.id=$1 AND l.user_id=$2 AND l.api_key_id=$3 AND l.account_id=$4 AND l.team_id IS NOT DISTINCT FROM $11::bigint AND (
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_logs l WHERE l.id=$1 AND l.user_id=$2 AND l.api_key_id=$3 AND l.account_id=$4 AND l.team_id IS NOT DISTINCT FROM $11::bigint
+ AND (NOT $12 OR l.studio_charge_ref IS NOT DISTINCT FROM (
+ SELECT metadata->'admission'->>'studio_charge_ref' FROM video_task_settlement_events WHERE settlement_id=$13 AND event_type='reserve'))
+ AND (
 		($10 AND l.request_id=$5 AND l.group_id=$6 AND l.subscription_id IS NOT DISTINCT FROM $7::bigint AND l.channel_id IS NOT DISTINCT FROM $8::bigint)
 		OR (NOT $10 AND l.request_id IN ($5,$9) AND (l.group_id IS NULL OR l.group_id=$6)
 		    AND (l.subscription_id IS NULL OR l.subscription_id IS NOT DISTINCT FROM $7::bigint) AND (l.channel_id IS NULL OR l.channel_id IS NOT DISTINCT FROM $8::bigint))))`,
-		row.usageLogID.Int64, task.userID, task.apiKeyID, task.accountID, eventID(task.publicID, "charge"), task.groupID, nullIntArg(task.subscriptionID), nullIntArg(task.channelID), task.publicID, task.routed() || row.teamID.Valid, row.teamID).Scan(&valid)
+		row.usageLogID.Int64, task.userID, task.apiKeyID, task.accountID, eventID(task.publicID, "charge"), task.groupID, nullIntArg(task.subscriptionID), nullIntArg(task.channelID), task.publicID, task.routed() || row.teamID.Valid, row.teamID, row.teamID.Valid, row.id).Scan(&valid)
 	if err != nil {
 		return err
 	}

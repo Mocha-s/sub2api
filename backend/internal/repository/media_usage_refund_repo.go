@@ -127,6 +127,13 @@ func (r *usageBillingRepository) refundMediaUsageOnce(ctx context.Context, cmd *
 	}
 	refundActual = service.QuantizeUsageBillingAmount(snapshot.actualCost * ratio)
 	refundTotal = service.QuantizeUsageBillingAmount(snapshot.totalCost * ratio)
+	if snapshot.teamID.Valid && !snapshot.payerUserID.Valid {
+		// Gross cost is a ten-place quote, independent of the wallet debit.
+		// Eight-place rounding can exceed the quote and roll back the refund.
+		if ratio == 1 || refundTotal > snapshot.totalCost {
+			refundTotal = snapshot.totalCost
+		}
+	}
 	usage, err := findMediaRefundUsage(ctx, tx, snapshot.requestID, snapshot.apiKeyID)
 	if err != nil {
 		return nil, err

@@ -39,6 +39,7 @@ func (r *batchImageRepository) createTeamBatch(ctx context.Context, params servi
 			return nil, err
 		}
 		hold.TeamHold = &member
+		hold.StudioChargeRef = service.StudioChargeRefFromContext(ctx)
 		if err := reserveMediaKeyQuota(ctx, tx, &task, amount, &hold); err != nil {
 			return nil, err
 		}
@@ -102,6 +103,7 @@ func finishTeamBatch(ctx context.Context, q batchImageSQLExecutor, batchID strin
 	}
 	hold.BalanceCost = actual
 	usage := job.SettlementUsageLog(actual, requestID, *job.SettledAt)
+	usage.StudioChargeRef = hold.StudioChargeRef
 	inserted, err := (&usageLogRepository{}).createSingle(ctx, tx, usage)
 	if err != nil {
 		return err

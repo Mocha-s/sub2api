@@ -45965,6 +45965,7 @@ type UsageLogMutation struct {
 	id                           *int64
 	team_id                      *int64
 	addteam_id                   *int64
+	studio_charge_ref            *string
 	request_id                   *string
 	model                        *string
 	requested_model              *string
@@ -46255,6 +46256,55 @@ func (m *UsageLogMutation) ResetTeamID() {
 	m.team_id = nil
 	m.addteam_id = nil
 	delete(m.clearedFields, usagelog.FieldTeamID)
+}
+
+// SetStudioChargeRef sets the "studio_charge_ref" field.
+func (m *UsageLogMutation) SetStudioChargeRef(s string) {
+	m.studio_charge_ref = &s
+}
+
+// StudioChargeRef returns the value of the "studio_charge_ref" field in the mutation.
+func (m *UsageLogMutation) StudioChargeRef() (r string, exists bool) {
+	v := m.studio_charge_ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStudioChargeRef returns the old "studio_charge_ref" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldStudioChargeRef(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStudioChargeRef is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStudioChargeRef requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStudioChargeRef: %w", err)
+	}
+	return oldValue.StudioChargeRef, nil
+}
+
+// ClearStudioChargeRef clears the value of the "studio_charge_ref" field.
+func (m *UsageLogMutation) ClearStudioChargeRef() {
+	m.studio_charge_ref = nil
+	m.clearedFields[usagelog.FieldStudioChargeRef] = struct{}{}
+}
+
+// StudioChargeRefCleared returns if the "studio_charge_ref" field was cleared in this mutation.
+func (m *UsageLogMutation) StudioChargeRefCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldStudioChargeRef]
+	return ok
+}
+
+// ResetStudioChargeRef resets all changes to the "studio_charge_ref" field.
+func (m *UsageLogMutation) ResetStudioChargeRef() {
+	m.studio_charge_ref = nil
+	delete(m.clearedFields, usagelog.FieldStudioChargeRef)
 }
 
 // SetAPIKeyID sets the "api_key_id" field.
@@ -49095,12 +49145,15 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 54)
+	fields := make([]string, 0, 55)
 	if m.user != nil {
 		fields = append(fields, usagelog.FieldUserID)
 	}
 	if m.team_id != nil {
 		fields = append(fields, usagelog.FieldTeamID)
+	}
+	if m.studio_charge_ref != nil {
+		fields = append(fields, usagelog.FieldStudioChargeRef)
 	}
 	if m.api_key != nil {
 		fields = append(fields, usagelog.FieldAPIKeyID)
@@ -49270,6 +49323,8 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.UserID()
 	case usagelog.FieldTeamID:
 		return m.TeamID()
+	case usagelog.FieldStudioChargeRef:
+		return m.StudioChargeRef()
 	case usagelog.FieldAPIKeyID:
 		return m.APIKeyID()
 	case usagelog.FieldAccountID:
@@ -49387,6 +49442,8 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldUserID(ctx)
 	case usagelog.FieldTeamID:
 		return m.OldTeamID(ctx)
+	case usagelog.FieldStudioChargeRef:
+		return m.OldStudioChargeRef(ctx)
 	case usagelog.FieldAPIKeyID:
 		return m.OldAPIKeyID(ctx)
 	case usagelog.FieldAccountID:
@@ -49513,6 +49570,13 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetTeamID(v)
+		return nil
+	case usagelog.FieldStudioChargeRef:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStudioChargeRef(v)
 		return nil
 	case usagelog.FieldAPIKeyID:
 		v, ok := value.(int64)
@@ -50214,6 +50278,9 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldTeamID) {
 		fields = append(fields, usagelog.FieldTeamID)
 	}
+	if m.FieldCleared(usagelog.FieldStudioChargeRef) {
+		fields = append(fields, usagelog.FieldStudioChargeRef)
+	}
 	if m.FieldCleared(usagelog.FieldRequestedModel) {
 		fields = append(fields, usagelog.FieldRequestedModel)
 	}
@@ -50303,6 +50370,9 @@ func (m *UsageLogMutation) ClearField(name string) error {
 	case usagelog.FieldTeamID:
 		m.ClearTeamID()
 		return nil
+	case usagelog.FieldStudioChargeRef:
+		m.ClearStudioChargeRef()
+		return nil
 	case usagelog.FieldRequestedModel:
 		m.ClearRequestedModel()
 		return nil
@@ -50388,6 +50458,9 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldTeamID:
 		m.ResetTeamID()
+		return nil
+	case usagelog.FieldStudioChargeRef:
+		m.ResetStudioChargeRef()
 		return nil
 	case usagelog.FieldAPIKeyID:
 		m.ResetAPIKeyID()

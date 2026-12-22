@@ -75,10 +75,13 @@ func TestTeamUsageBillingSettlesOnceAndUsesDissolutionOwner(t *testing.T) {
 	_, err = repo.Apply(ctx, late)
 	require.ErrorIs(t, err, service.ErrTeamUsageBillingUnavailable)
 	late.TeamAdmissionID = lateAdmission
+	late.AccountID = account.ID
+	late.TeamUsageLog = &service.UsageLog{TeamID: &teamID, UserID: member.ID, AccountID: account.ID, APIKeyID: key.ID, RequestID: late.RequestID, Model: "team-model", ActualCost: 3, StudioChargeRef: "owner"}
 	result, err = repo.Apply(ctx, late)
 	require.NoError(t, err)
 	require.True(t, result.Applied)
 	require.Equal(t, &owner.ID, result.PayerUserID)
+	studioReceipts(t, teamID, "owner", 0)
 	result, err = repo.Apply(ctx, late)
 	require.NoError(t, err)
 	require.False(t, result.Applied)

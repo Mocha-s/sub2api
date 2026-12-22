@@ -269,13 +269,14 @@ type PlatformDashboardStats struct {
 
 // UsageLogFilters represents filters for usage log queries
 type UsageLogFilters struct {
-	TeamID    *int64 // nil 查询所有归属，0 仅查个人，正数限定指定团队。
-	UserID    int64
-	APIKeyID  int64
-	AccountID int64
-	GroupID   int64
-	RequestID string
-	Model     string
+	TeamID          *int64 // nil 查询所有归属，0 仅查个人，正数限定指定团队。
+	UserID          int64
+	APIKeyID        int64
+	AccountID       int64
+	GroupID         int64
+	RequestID       string
+	StudioChargeRef string
+	Model           string
 	// ModelFilterSource controls how Model is matched. Empty preserves raw usage_logs.model semantics.
 	ModelFilterSource     string
 	RequestType           *int16

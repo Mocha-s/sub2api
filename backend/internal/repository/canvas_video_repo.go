@@ -239,8 +239,8 @@ func canvasIdempotencyDigest(scope service.CanvasVideoScope, idem string) string
 func (r *canvasVideoRepository) ReplayJob(ctx context.Context, scope service.CanvasVideoScope, id, idem, fp string) (*service.CanvasVideoJob, error) {
 	var j service.CanvasVideoJob
 	var matches bool
-	err := r.db.QueryRowContext(ctx, canvasJobColumns+`, (q.fingerprint=$7 AND j.idempotency_key=$8) `+canvasJobFrom+`
-		WHERE j.quote_id=$1 AND `+canvasScopeFilter, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, scope.TeamID, fp, canvasIdempotencyDigest(scope, idem)).Scan(&j.ID, &j.Model, &j.Status, &j.CreatedAt, &j.Progress, &matches)
+	err := r.db.QueryRowContext(ctx, canvasJobColumns+`, (q.fingerprint=$7 AND j.idempotency_key=$8 AND ($6::bigint IS NULL OR COALESCE(j.hold_effects->>'studio_charge_ref','')=$9)) `+canvasJobFrom+`
+		WHERE j.quote_id=$1 AND `+canvasScopeFilter, id, scope.UserID, scope.APIKeyID, scope.SalesGroupID, scope.ChannelID, scope.TeamID, fp, canvasIdempotencyDigest(scope, idem), service.StudioChargeRefFromContext(ctx)).Scan(&j.ID, &j.Model, &j.Status, &j.CreatedAt, &j.Progress, &matches)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -267,10 +267,10 @@ func (r *canvasVideoRepository) CreateJob(ctx context.Context, scope service.Can
 		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,$2))`, idem, scope.APIKeyID); err != nil {
 			return nil, err
 		}
-		var oldQuote, oldKey string
-		err = tx.QueryRowContext(ctx, `SELECT quote_id,idempotency_key FROM canvas_video_jobs WHERE quote_id=$1 OR (api_key_id=$2 AND idempotency_key=$3)`, id, scope.APIKeyID, idem).Scan(&oldQuote, &oldKey)
+		var oldQuote, oldKey, oldRef string
+		err = tx.QueryRowContext(ctx, `SELECT quote_id,idempotency_key,COALESCE(hold_effects->>'studio_charge_ref','') FROM canvas_video_jobs WHERE quote_id=$1 OR (api_key_id=$2 AND idempotency_key=$3)`, id, scope.APIKeyID, idem).Scan(&oldQuote, &oldKey, &oldRef)
 		if err == nil {
-			if oldQuote != id || oldKey != idem {
+			if oldQuote != id || oldKey != idem || scope.TeamID != nil && oldRef != service.StudioChargeRefFromContext(ctx) {
 				return nil, service.ErrCanvasVideoConflict
 			}
 			return readCanvasJob(tx.QueryRowContext(ctx, canvasJobSelect+`j.quote_id=$1`, id))

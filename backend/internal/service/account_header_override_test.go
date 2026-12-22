@@ -346,3 +346,10 @@ func TestNormalizeHeaderOverrideCredentials(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestStudioChargeRefCannotBeReintroducedByAccountHeaderOverride(t *testing.T) {
+	account := &Account{Type: AccountTypeAPIKey, Credentials: map[string]any{"header_override_enabled": true, "header_overrides": map[string]any{"X-Studio-Charge-Ref": "spoofed"}}}
+	headers := make(http.Header)
+	account.ApplyHeaderOverrides(headers)
+	require.Empty(t, headers.Values("X-Studio-Charge-Ref"))
+}
