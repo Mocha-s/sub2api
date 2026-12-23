@@ -16,11 +16,12 @@ import (
 const VideoAdapterMegaAi = "megaai"
 
 type megaAiVideoAdapter struct {
-	provider *openAICompatibleVideoProvider
+	provider     *openAICompatibleVideoProvider
+	imageStorage ImageStorageResolver
 }
 
-func NewMegaAiVideoAdapter(openai *OpenAIGatewayService, _ ImageStorageResolver) VideoTaskAdapter {
-	return &megaAiVideoAdapter{provider: &openAICompatibleVideoProvider{client: http.DefaultClient, openai: openai}}
+func NewMegaAiVideoAdapter(openai *OpenAIGatewayService, storage ImageStorageResolver) VideoTaskAdapter {
+	return &megaAiVideoAdapter{provider: &openAICompatibleVideoProvider{client: http.DefaultClient, openai: openai}, imageStorage: storage}
 }
 
 func (a *megaAiVideoAdapter) Name() string { return VideoAdapterMegaAi }
