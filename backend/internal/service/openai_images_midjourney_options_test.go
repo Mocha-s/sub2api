@@ -57,6 +57,13 @@ func TestNormalizeMidjourneyAspectRatioConflictsAndPromptAliases(t *testing.T) {
 	require.Contains(t, gjson.GetBytes(normalized, "prompt").String(), "--p profile-code")
 }
 
+func TestNormalizeMidjourneyRejectsNonStringOperation(t *testing.T) {
+	for _, raw := range []string{`{"operation":{"name":"modal"}}`, `{"operation":["modal"]}`} {
+		_, _, err := normalizeMidjourneyJSONOptions([]byte(`{"model":"Midjourney v7","prompt":"cat",`+raw[1:]), "Midjourney v7")
+		require.ErrorContains(t, err, "operation must be a string")
+	}
+}
+
 func TestNormalizeMidjourneyVersionSpecificResolutionOptions(t *testing.T) {
 	_, _, err := normalizeMidjourneyJSONOptions([]byte(`{"model":"Midjourney v6","prompt":"cat","resolution":"1k"}`), "Midjourney v6")
 	require.NoError(t, err)
@@ -268,6 +275,7 @@ func TestCangyuanMidjourneyV9MultipartMaskEditForwardsMask(t *testing.T) {
 	up, _, _, err := forwardCangyuanMJ(t, buffer.Bytes(), writer.FormDataContentType(), openAIImagesEditsEndpoint, mjAIBase, "")
 	require.NoError(t, err)
 	require.Len(t, up.reqs, 2)
+	require.Equal(t, "https://direct-api.cangyuansuanli.cn"+openAIImagesEditsEndpoint, up.reqs[0].URL.String())
 	got := gjson.ParseBytes(up.bodies[0])
 	require.Equal(t, "Midjourney v9", got.Get("model").String())
 	require.Equal(t, "edit the masked area", got.Get("prompt").String())

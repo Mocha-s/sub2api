@@ -365,7 +365,9 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 		return nil, "", "", false, stats, mjInputError("reference images exceed the 8388608-character limit")
 	}
 	endpoint := openAIImagesGenerationsEndpoint
-	if (isMJ2 || isNiji8) && len(refs) > 0 {
+	isV9MaskEdit := !isMJ2 && !isNiji8 && isMidjourneyDocumentModel(model) &&
+		midjourneyDocumentModelVersion(model) == "9" && parsed.Endpoint == openAIImagesEditsEndpoint
+	if (isMJ2 || isNiji8 || isV9MaskEdit) && len(refs) > 0 {
 		endpoint = openAIImagesEditsEndpoint
 	}
 	request := cangyuanMJRequest{Model: model, Prompt: prompt, N: 1, Speed: parsed.Speed, Size: strings.TrimSpace(root.Get("size").String()), ResponseFormat: parsed.ResponseFormat, Async: false, Images: refs}

@@ -103,6 +103,9 @@ func normalizeMidjourneyJSONOptions(body []byte, model string) ([]byte, map[stri
 	if !gjson.ValidBytes(body) {
 		return body, nil, fmt.Errorf("Midjourney options require a JSON request")
 	}
+	if operation := gjson.GetBytes(body, "operation"); operation.Exists() && operation.Type != gjson.String {
+		return body, nil, fmt.Errorf("operation must be a string")
+	}
 	structured := make(map[string]string)
 	for _, field := range []string{"version", "niji_version", "size", "aspect_ratio", "quality", "resolution", "speed", "stylize", "chaos", "weird", "seed", "no", "raw", "tile", "stop", "iw", "sref", "sw", "cref", "cw", "oref", "ow", "dref", "dw", "personalize"} {
 		value := gjson.GetBytes(body, field)
