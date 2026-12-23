@@ -9,7 +9,7 @@ The safe production path is an image replacement with a Compose override. It doe
 3. Create `/opt/apps/sub2api/deploy/backups/main-<commit>-<UTC>/image-override.yml` with only the application image. Recreate only the `sub2api` service with the local Compose file and this override.
 4. Check container health, `GET /health`, image tag, mount list, and configuration hashes. PostgreSQL and Redis remain running.
 5. If any check fails, recreate the application with the previous backup override. Verify health before deleting anything.
-6. Once the update succeeds, retain the newest backup only. Remove older deployment backups, unused application images, and build cache created by the deployment.
+6. Once the update succeeds, retain the newest backup only. On production, remove old `sub2api-local` application images and run `docker builder prune -af` and `docker image prune -f` to clear build cache and dangling images. Keep the running image and newest backup.
 
 Do not touch `/opt/apps/sub2api/deploy/data`, Docker volumes, `.env`, or `data/config.yaml`. Do not run volume pruning. Cleanup must never remove the running image or the newest rollback backup.
 
