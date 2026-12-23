@@ -25,7 +25,7 @@ func isMidjourneyImagineContract(model string) bool {
 	case "midjourney", "mj2-midjourney", "midjourney-niji8":
 		return true
 	}
-	return false
+	return isMidjourneyDocumentModel(model)
 }
 
 // Only these two first-party contracts use this conversion. In particular,
@@ -73,9 +73,21 @@ type cangyuanMJRequest struct {
 	Images         []string        `json:"images,omitempty"`
 	Speed          string          `json:"speed,omitempty"`
 	Size           string          `json:"size,omitempty"`
+	AspectRatio    string          `json:"aspect_ratio,omitempty"`
 	ResponseFormat string          `json:"response_format,omitempty"`
+	OutputFormat   string          `json:"output_format,omitempty"`
 	Quality        string          `json:"quality,omitempty"`
 	Async          bool            `json:"async,omitempty"`
+	Operation      string          `json:"operation,omitempty"`
+	Action         string          `json:"action,omitempty"`
+	TaskID         string          `json:"task_id,omitempty"`
+	CustomID       string          `json:"custom_id,omitempty"`
+	Content        string          `json:"content,omitempty"`
+	Params         json.RawMessage `json:"params,omitempty"`
+	Index          json.RawMessage `json:"index,omitempty"`
+	ZoomRatio      json.RawMessage `json:"zoom_ratio,omitempty"`
+	EnableRemix    json.RawMessage `json:"enable_remix,omitempty"`
+	Mask           json.RawMessage `json:"mask,omitempty"`
 	Version        json.RawMessage `json:"version,omitempty"`
 	NijiVersion    json.RawMessage `json:"niji_version,omitempty"`
 	Resolution     json.RawMessage `json:"resolution,omitempty"`
@@ -95,6 +107,9 @@ type cangyuanMJRequest struct {
 	CW             json.RawMessage `json:"cw,omitempty"`
 	Oref           json.RawMessage `json:"oref,omitempty"`
 	OW             json.RawMessage `json:"ow,omitempty"`
+	Dref           json.RawMessage `json:"dref,omitempty"`
+	DW             json.RawMessage `json:"dw,omitempty"`
+	Personalize    json.RawMessage `json:"personalize,omitempty"`
 }
 
 // Only counts are logged. URLs may include signatures and inline data may be large.
@@ -238,6 +253,9 @@ func normalizedMJ2Size(size string) string {
 
 func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesRequest) ([]byte, string, string, bool, mjReferenceStats, error) {
 	root := parseRawJSONView(body)
+	if parsed.Multipart && len(parsed.MidjourneyOptionsBody) > 0 {
+		root = parseRawJSONView(parsed.MidjourneyOptionsBody)
+	}
 	stats := mjReferenceStats{}
 	var refs []string
 	var err error
@@ -278,8 +296,12 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 	if !isNiji8 && parsed.N != 1 {
 		return nil, "", "", false, stats, mjInputError("Midjourney accepts n=1 and returns one group of images")
 	}
+	operation := strings.ToLower(strings.TrimSpace(root.Get("operation").String()))
 	if parsed.HasMask || parsed.MaskImageURL != "" || parsed.MaskUpload != nil || root.Get("mask").Exists() {
-		return nil, "", "", false, stats, mjInputError("Midjourney does not support masks")
+		maskAllowed := operation == "modal" || (!root.Get("operation").Exists() && isMidjourneyDocumentModel(model) && midjourneyDocumentModelVersion(model) == "9")
+		if !maskAllowed || isMJ2 || isNiji8 {
+			return nil, "", "", false, stats, mjInputError("mask is supported only for the Midjourney modal operation")
+		}
 	}
 	prompt := strings.TrimSpace(parsed.Prompt)
 	if prompt == "" {
@@ -346,7 +368,14 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 	if (isMJ2 || isNiji8) && len(refs) > 0 {
 		endpoint = openAIImagesEditsEndpoint
 	}
-	request := cangyuanMJRequest{Model: model, Prompt: prompt, N: 1, Speed: parsed.Speed, Size: parsed.Size, ResponseFormat: parsed.ResponseFormat, Async: false, Images: refs}
+	request := cangyuanMJRequest{Model: model, Prompt: prompt, N: 1, Speed: parsed.Speed, Size: strings.TrimSpace(root.Get("size").String()), ResponseFormat: parsed.ResponseFormat, Async: false, Images: refs}
+	if parsed.MaskUpload != nil {
+		mimeType := mjImageMIME(parsed.MaskUpload.Data)
+		if mimeType == "" {
+			return nil, "", "", false, stats, mjInputError("mask must be a PNG, JPEG, or WebP image")
+		}
+		request.Mask = json.RawMessage(strconv.Quote("data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(parsed.MaskUpload.Data)))
+	}
 	if isMJ2 {
 		request.Speed = ""
 		request.Size = normalizedMJ2Size(parsed.Size)
@@ -378,7 +407,6 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 			return nil, "", "", false, stats, mjInputError("response_format must be url or b64_json")
 		}
 	} else {
-		request.Size = strings.TrimSpace(parsed.Size)
 		copyCangyuanMJOptions(root, &request)
 	}
 	encoded, err := json.Marshal(request)
@@ -392,6 +420,14 @@ func adaptCangyuanMJImagine(body []byte, model string, parsed *OpenAIImagesReque
 // upstream OpenAI-compatible request. Prompt commands remain in prompt when
 // they were supplied without an equal JSON field.
 func copyCangyuanMJOptions(root gjson.Result, request *cangyuanMJRequest) {
+	request.AspectRatio = strings.TrimSpace(root.Get("aspect_ratio").String())
+	request.OutputFormat = strings.TrimSpace(root.Get("output_format").String())
+	request.Quality = strings.TrimSpace(root.Get("quality").String())
+	request.Operation = strings.TrimSpace(root.Get("operation").String())
+	request.Action = strings.TrimSpace(root.Get("action").String())
+	request.TaskID = strings.TrimSpace(root.Get("task_id").String())
+	request.CustomID = strings.TrimSpace(root.Get("custom_id").String())
+	request.Content = strings.TrimSpace(root.Get("content").String())
 	options := []struct {
 		name string
 		dest *json.RawMessage
@@ -400,6 +436,9 @@ func copyCangyuanMJOptions(root gjson.Result, request *cangyuanMJRequest) {
 		{"stylize", &request.Stylize}, {"chaos", &request.Chaos}, {"weird", &request.Weird}, {"seed", &request.Seed},
 		{"no", &request.No}, {"raw", &request.Raw}, {"tile", &request.Tile}, {"stop", &request.Stop}, {"iw", &request.IW},
 		{"sref", &request.Sref}, {"sw", &request.SW}, {"cref", &request.Cref}, {"cw", &request.CW}, {"oref", &request.Oref}, {"ow", &request.OW},
+		{"dref", &request.Dref}, {"dw", &request.DW}, {"personalize", &request.Personalize}, {"index", &request.Index}, {"zoom_ratio", &request.ZoomRatio},
+		{"enable_remix", &request.EnableRemix}, {"mask", &request.Mask},
+		{"params", &request.Params},
 	}
 	for _, option := range options {
 		value := root.Get(option.name)

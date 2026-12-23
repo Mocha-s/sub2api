@@ -107,6 +107,7 @@ type OpenAIImagesRequest struct {
 	InputImageURLs             []string
 	MaskImageURL               string
 	MidjourneyTierCandidates   []string
+	MidjourneyOptionsBody      []byte
 	Uploads                    []OpenAIImagesUpload
 	MaskUpload                 *OpenAIImagesUpload
 	Body                       []byte
@@ -334,7 +335,7 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	if err := parseGeminiImageOptions(req, layerFields); err != nil {
 		return nil, err
 	}
-	if isMidjourneyImageGenerationModel(req.Model) && !req.Multipart {
+	if isMidjourneyImageGenerationModel(req.Model) {
 		if strings.EqualFold(strings.TrimSpace(req.Model), "midjourney-niji8") {
 			req.MidjourneyTierCandidates = midjourneyTierCandidatesFromJSON(body)
 			req.N = 1
@@ -342,16 +343,33 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 			if req.N != 1 {
 				return nil, fmt.Errorf("Midjourney accepts n=1 and returns one group of images")
 			}
-			normalizedBody, _, normalizeErr := normalizeMidjourneyJSONOptions(body, req.Model)
+			optionsBody := body
+			var optionsErr error
+			if req.Multipart {
+				optionsBody, optionsErr = midjourneyMultipartOptionsJSON(body, contentType)
+				if optionsErr != nil {
+					return nil, optionsErr
+				}
+			}
+			normalizedBody, _, normalizeErr := normalizeMidjourneyJSONOptions(optionsBody, req.Model)
 			if normalizeErr != nil {
 				return nil, normalizeErr
 			}
-			body = normalizedBody
-			req.Body = normalizedBody
+			req.MidjourneyOptionsBody = normalizedBody
+			if !req.Multipart {
+				body = normalizedBody
+				req.Body = normalizedBody
+			}
 			req.Prompt = strings.TrimSpace(gjson.GetBytes(body, "prompt").String())
-			req.Size = strings.TrimSpace(gjson.GetBytes(body, "size").String())
+			if req.Multipart {
+				req.Prompt = strings.TrimSpace(gjson.GetBytes(normalizedBody, "prompt").String())
+			}
+			req.Size = strings.TrimSpace(gjson.GetBytes(normalizedBody, "size").String())
+			if req.Size == "" {
+				req.Size = strings.TrimSpace(gjson.GetBytes(normalizedBody, "aspect_ratio").String())
+			}
 			req.N = 1
-			req.MidjourneyTierCandidates = midjourneyTierCandidatesFromJSON(body)
+			req.MidjourneyTierCandidates = midjourneyTierCandidatesFromJSON(normalizedBody)
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(req.Model), "midjourney-niji8") {
@@ -667,6 +685,7 @@ func isGrokImageGenerationModel(model string) bool {
 func isMidjourneyImageGenerationModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
 	return model == "midjourney" || model == "gpt-image-mj" ||
+		isMidjourneyDocumentModel(model) ||
 		strings.HasPrefix(model, "midjourney-") || strings.HasPrefix(model, "mj2-")
 }
 
@@ -915,6 +934,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 		// 客户端的 async 一律删掉，需要时由异步桥重新加上。
 		if isMidjourneyImageGenerationModel(upstreamModel) {
+			forwardBody, forwardType, rewriteErr = stripMidjourneyWatermark(forwardBody, forwardType)
+			if rewriteErr != nil {
+				return nil, rewriteErr
+			}
 			if forwardBody, rewriteErr = stripMidjourneyClientAsync(forwardBody, forwardType); rewriteErr != nil {
 				return nil, rewriteErr
 			}

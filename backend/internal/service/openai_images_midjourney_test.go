@@ -23,7 +23,7 @@ import (
 )
 
 func TestMidjourneyModelFamily(t *testing.T) {
-	for _, m := range []string{"midjourney", "Midjourney-全系列", "midjourney-v8.1", "mj2-midjourney", "MJ2-midjourney-blend", "gpt-image-mj", " GPT-IMAGE-MJ "} {
+	for _, m := range []string{"midjourney", "Midjourney-全系列", "Midjourney v6", "Midjourney v6.1", "Midjourney v7", "Midjourney v8.1", "Midjourney v8.2", "Midjourney v9", "midjourney-v8.1", "mj2-midjourney", "MJ2-midjourney-blend", "gpt-image-mj", " GPT-IMAGE-MJ "} {
 		require.True(t, isMidjourneyImageGenerationModel(m), m)
 		require.True(t, isOpenAIImageGenerationModel(m), m)
 	}
