@@ -75,3 +75,42 @@ func TestCanvasKeyStatusUsesLiveEligibility(t *testing.T) {
 	_, err = svc.KeyStatus(t.Context(), 1, 42, 0)
 	require.ErrorIs(t, err, ErrAPIKeyNotFound)
 }
+
+func TestCanvasKeyStatusEnforcesCanBindGroupForLegacyGroups(t *testing.T) {
+	cfg := &config.Config{Canvas: config.CanvasConfig{LoginGroupID: 10, FallbackGroupID: 11}}
+	g := &Group{ID: 10, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, IsExclusive: true}
+	u := &User{ID: 42, Status: StatusActive}
+	k := &APIKey{Source: APIKeySourceCanvas, ID: 1, Group: g, GroupID: &g.ID, UserID: 42, User: u}
+	svc := NewCanvasService(nil, &APIKeyService{apiKeyRepo: canvasStatusRepo{key: k}, cfg: cfg})
+
+	// Legacy exclusive LoginGroupID without user allowlist -> ineligible.
+	out, err := svc.KeyStatus(t.Context(), 1, 42, 0)
+	require.NoError(t, err)
+	require.False(t, out.GroupEligible)
+
+	// Grant user allowlist -> eligible.
+	u.AllowedGroups = []int64{10}
+	out, err = svc.KeyStatus(t.Context(), 1, 42, 0)
+	require.NoError(t, err)
+	require.True(t, out.GroupEligible)
+
+	// Legacy public FallbackGroupID with RestrictPublicGroups=true -> ineligible unless in AllowedGroups.
+	g.ID, g.IsExclusive = 11, false
+	u.RestrictPublicGroups = true
+	u.AllowedGroups = nil
+	out, err = svc.KeyStatus(t.Context(), 1, 42, 0)
+	require.NoError(t, err)
+	require.False(t, out.GroupEligible)
+
+	u.AllowedGroups = []int64{11}
+	out, err = svc.KeyStatus(t.Context(), 1, 42, 0)
+	require.NoError(t, err)
+	require.True(t, out.GroupEligible)
+
+	// Canvas-managed hidden group is exempt from CanBindGroup even when exclusive & restricted.
+	g.ID, g.IsExclusive, g.HiddenFromUsers, g.ManagedBy = 20, true, true, GroupManagedByCanvas
+	u.AllowedGroups = nil
+	out, err = svc.KeyStatus(t.Context(), 1, 42, 0)
+	require.NoError(t, err)
+	require.True(t, out.GroupEligible)
+}

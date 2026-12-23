@@ -388,8 +388,8 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 	if err := scanSingleRow(
 		ctx,
 		r.sql,
-		"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND team_id IS NULL AND deleted_at IS NULL",
-		[]any{userID},
+		"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND team_id IS NULL AND source <> $2 AND deleted_at IS NULL",
+		[]any{userID, service.APIKeySourceCanvas},
 		&stats.TotalAPIKeys,
 	); err != nil {
 		return nil, err
@@ -397,8 +397,8 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 	if err := scanSingleRow(
 		ctx,
 		r.sql,
-		"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND team_id IS NULL AND status = $2 AND deleted_at IS NULL",
-		[]any{userID, service.StatusActive},
+		"SELECT COUNT(*) FROM api_keys WHERE user_id = $1 AND team_id IS NULL AND status = $2 AND source <> $3 AND deleted_at IS NULL",
+		[]any{userID, service.StatusActive, service.APIKeySourceCanvas},
 		&stats.ActiveAPIKeys,
 	); err != nil {
 		return nil, err

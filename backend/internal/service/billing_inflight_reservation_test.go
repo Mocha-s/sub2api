@@ -810,3 +810,84 @@ func TestTeamFixedRateMultipliesCurrentBillingBase(t *testing.T) {
 	require.Equal(t, .5, personalRates.image)
 	require.Equal(t, .5, personalRates.video)
 }
+
+func TestInflightRates_CanvasHiddenCompositeMatchesTargetPoolAndSettlement(t *testing.T) {
+	source := &Group{
+		ID:                        41,
+		Platform:                  PlatformComposite,
+		Hydrated:                  true,
+		Status:                    StatusActive,
+		HiddenFromUsers:           true,
+		ManagedBy:                 GroupManagedByCanvas,
+		DynamicRateBillingEnabled: true,
+		RateMultiplier:            1.0,
+	}
+	target := &Group{
+		ID:             15,
+		Platform:       PlatformOpenAI,
+		Hydrated:       true,
+		Status:         StatusActive,
+		RateMultiplier: 0.25,
+	}
+	decision := CompositeRouteDecision{Matched: true, TargetGroup: target, TargetGroupID: &target.ID, TargetPlatform: target.Platform}
+	ctx := WithCompositeRouteDecision(WithCompositeBillingGroup(context.Background(), source), decision)
+	key, ok := EffectiveCompositeAPIKey(&APIKey{
+		ID:      7,
+		UserID:  12,
+		Source:  APIKeySourceCanvas,
+		User:    &User{ID: 12},
+		GroupID: &source.ID,
+		Group:   source,
+	}, decision)
+	require.True(t, ok)
+
+	// Without snapshot service, seeds from target.RateMultiplier (0.25), not source's 1.0.
+	gw := newInflightEstimateGateway(t, nil)
+	text, image, video := gw.inflightEstimateDeps().rates(ctx, key, InflightEstimateRequest{Model: "gpt-5", Kind: InflightEstimateToken})
+	require.InDelta(t, 0.25, text, 1e-12)
+	require.InDelta(t, 0.25, image, 1e-12)
+	require.InDelta(t, 0.25, video, 1e-12)
+
+	// With non-managed account pool, inflightPoolRate uses target.RateMultiplier (0.25) fallback.
+	snap := &inflightSnapshotCacheStub{byBucket: map[string][]Account{}}
+	attachInflightSnapshot(gw, snap)
+	openAI := &OpenAIGatewayService{schedulerSnapshot: gw.schedulerSnapshot, cfg: gw.cfg, resolver: gw.resolver, billingService: gw.billingService}
+	snap.set(target.ID, target.Platform, []Account{{ID: 1, Platform: PlatformOpenAI}})
+	for _, kind := range []InflightEstimateKind{InflightEstimateToken, InflightEstimateImage, InflightEstimateVideo} {
+		tRate, iRate, vRate := openAI.inflightEstimateDeps(kind).rates(ctx, key, InflightEstimateRequest{Model: "gpt-5", Kind: kind})
+		require.InDelta(t, 0.25, tRate, 1e-12)
+		require.InDelta(t, 0.25, iRate, 1e-12)
+		require.InDelta(t, 0.25, vRate, 1e-12)
+	}
+
+	// Single-pool managed account at 0.151 relaxes across token, image, and video requests.
+	managed := Account{
+		ID:             2,
+		Platform:       PlatformOpenAI,
+		RateMultiplier: new(0.1),
+		Credentials:    map[string]any{"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.51},
+	}
+	snap.set(target.ID, target.Platform, []Account{managed})
+	for _, kind := range []InflightEstimateKind{InflightEstimateToken, InflightEstimateImage, InflightEstimateVideo} {
+		tRate, iRate, vRate := openAI.inflightEstimateDeps(kind).rates(ctx, key, InflightEstimateRequest{Model: "gpt-5", Kind: kind})
+		require.InDelta(t, 0.151, tRate, 1e-12)
+		require.InDelta(t, 0.151, iRate, 1e-12)
+		require.InDelta(t, 0.151, vRate, 1e-12)
+	}
+
+	// Independent image/video multipliers on target are honored during reservation.
+	target.ImageRateIndependent, target.ImageRateMultiplier = true, 0.4
+	target.VideoRateIndependent, target.VideoRateMultiplier = true, 0.5
+	key, _ = EffectiveCompositeAPIKey(&APIKey{ID: 7, UserID: 12, Source: APIKeySourceCanvas, User: &User{ID: 12}, GroupID: &source.ID, Group: source}, decision)
+	tRate, iRate, vRate := openAI.inflightEstimateDeps(InflightEstimateVideo).rates(ctx, key, InflightEstimateRequest{Model: "sora-2", Kind: InflightEstimateVideo})
+	require.InDelta(t, 0.151, tRate, 1e-12)
+	require.InDelta(t, 0.4, iRate, 1e-12)
+	require.InDelta(t, 0.5, vRate, 1e-12)
+
+	// When target has a fallback group, singlePool is false so reservation keeps target.RateMultiplier floor (0.25).
+	target.ImageRateIndependent, target.VideoRateIndependent = false, false
+	target.FallbackGroupID = i64p(99)
+	key, _ = EffectiveCompositeAPIKey(&APIKey{ID: 7, UserID: 12, Source: APIKeySourceCanvas, User: &User{ID: 12}, GroupID: &source.ID, Group: source}, decision)
+	tRate, _, _ = openAI.inflightEstimateDeps(InflightEstimateToken).rates(ctx, key, InflightEstimateRequest{Model: "gpt-5", Kind: InflightEstimateToken})
+	require.InDelta(t, 0.25, tRate, 1e-12)
+}

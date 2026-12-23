@@ -891,7 +891,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				if refundErr != nil {
 					logger.L().With(zap.String("component", "handler.gemini_v1beta.models"), zap.Int64("api_key_id", apiKey.ID), zap.String("model", modelName)).Error("gemini.auto_refund_failed", zap.Error(refundErr))
 				}
-				recordImageOutputMissing(h.opsService, requestID, apiKey, account, modelName, result.UpstreamModel, result.RequestedImageCount, result.DeliveredImageCount, refund, refundErr)
+				recordImageOutputMissing(ctx, h.opsService, requestID, apiKey, account, modelName, result.UpstreamModel, result.RequestedImageCount, result.DeliveredImageCount, refund, refundErr)
 			}
 		})
 		reqLog.Debug("gemini.request_completed",

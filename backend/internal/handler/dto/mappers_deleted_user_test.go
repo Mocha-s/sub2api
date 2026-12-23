@@ -18,3 +18,23 @@ func TestUserFromServiceShallow_MapsDeletedAt(t *testing.T) {
 	active := UserFromServiceShallow(&service.User{ID: 2, Email: "a@test.com"})
 	require.Nil(t, active.DeletedAt, "active user must have nil DeletedAt")
 }
+
+func TestAPIKeyFromService_HidesHiddenAllowedGroupsFromUserShallow(t *testing.T) {
+	u := &service.User{
+		ID:                   42,
+		Email:                "u@test.com",
+		AllowedGroups:        []int64{10, 99},
+		VisibleAllowedGroups: []int64{10},
+	}
+	keyDTO := APIKeyFromService(&service.APIKey{ID: 7, UserID: 42, User: u})
+	require.NotNil(t, keyDTO.User)
+	require.Equal(t, []int64{10}, keyDTO.User.AllowedGroups)
+
+	adminLog := UsageLogFromServiceAdmin(&service.UsageLog{ID: 8, UserID: 42, User: u})
+	require.NotNil(t, adminLog.User)
+	require.Equal(t, []int64{10, 99}, adminLog.User.AllowedGroups)
+
+	adminKeyDTO := APIKeyFromServiceAdmin(&service.APIKey{ID: 7, UserID: 42, User: u})
+	require.NotNil(t, adminKeyDTO.User)
+	require.Equal(t, []int64{10, 99}, adminKeyDTO.User.AllowedGroups)
+}

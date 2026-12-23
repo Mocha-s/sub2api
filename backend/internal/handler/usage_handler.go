@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -212,6 +213,7 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 			TeamID:             new(int64),
 			APIKeyID:           apiKeyID,
 			GroupID:            groupID,
+			ExcludeCanvasKeys:  groupID > 0,
 			Model:              strings.TrimSpace(c.Query("model")),
 			ModelFilterSource:  usagestats.ModelSourceRequested,
 			RequestType:        requestType,
@@ -601,10 +603,26 @@ func userModelStatsFromUsageStats(stats []usagestats.ModelStat) []userModelStat 
 
 func userGroupStatsFromUsageStats(stats []usagestats.GroupStat) []userGroupStat {
 	out := make([]userGroupStat, 0, len(stats))
+	studioIdx := -1
 	for _, stat := range stats {
 		if stat.HiddenFromUsers {
-			stat.GroupID = 0
-			stat.GroupName = "Studio"
+			if studioIdx < 0 {
+				studioIdx = len(out)
+				out = append(out, userGroupStat{
+					GroupID:     0,
+					GroupName:   "Studio",
+					Requests:    stat.Requests,
+					TotalTokens: stat.TotalTokens,
+					Cost:        stat.Cost,
+					ActualCost:  stat.ActualCost,
+				})
+			} else {
+				out[studioIdx].Requests += stat.Requests
+				out[studioIdx].TotalTokens += stat.TotalTokens
+				out[studioIdx].Cost += stat.Cost
+				out[studioIdx].ActualCost += stat.ActualCost
+			}
+			continue
 		}
 		out = append(out, userGroupStat{
 			GroupID:     stat.GroupID,
@@ -613,6 +631,11 @@ func userGroupStatsFromUsageStats(stats []usagestats.GroupStat) []userGroupStat 
 			TotalTokens: stat.TotalTokens,
 			Cost:        stat.Cost,
 			ActualCost:  stat.ActualCost,
+		})
+	}
+	if studioIdx >= 0 {
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].TotalTokens > out[j].TotalTokens
 		})
 	}
 	return out

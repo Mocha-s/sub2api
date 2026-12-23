@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	target "github.com/Wei-Shaw/sub2api/ent/compositegrouptarget"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/user"
+	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -173,7 +175,7 @@ func (r *apiKeyRepository) EnsureCanvasKey(ctx context.Context, k *service.APIKe
 
 func (r *apiKeyRepository) ensureCanvasKeyTx(ctx context.Context, tx *dbent.Tx, k *service.APIKey, regenerate bool, cfg config.CanvasConfig) error {
 	// The user row serializes personal ensures even when there is no key to lock yet.
-	u, err := tx.User.Query().Where(user.ID(k.UserID)).Select(user.FieldStatus).ForUpdate().Only(ctx)
+	u, err := tx.User.Query().Where(user.ID(k.UserID)).ForUpdate().Only(ctx)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
@@ -187,8 +189,36 @@ func (r *apiKeyRepository) ensureCanvasKeyTx(ctx context.Context, tx *dbent.Tx, 
 	if g.Status != service.StatusActive {
 		return service.ErrCanvasGroupDisabled
 	}
-	if !groupEntityToService(g).CanvasEligible(cfg) || k.TeamID != nil && g.SubscriptionType != service.SubscriptionTypeStandard {
+	svcGroup := groupEntityToService(g)
+	if !svcGroup.CanvasEligible(cfg) || (k.TeamID != nil && g.SubscriptionType != service.SubscriptionTypeStandard) {
 		return service.ErrGroupNotAllowed
+	}
+	if !svcGroup.IsCanvasManaged() {
+		if svcGroup.IsSubscriptionType() {
+			subscribed, subErr := tx.UserSubscription.Query().Where(
+				usersubscription.UserIDEQ(u.ID),
+				usersubscription.GroupIDEQ(g.ID),
+				usersubscription.StatusEQ(service.SubscriptionStatusActive),
+				usersubscription.ExpiresAtGT(time.Now()),
+			).Exist(ctx)
+			if subErr != nil {
+				return subErr
+			}
+			if !subscribed {
+				return service.ErrGroupNotAllowed
+			}
+		} else if g.IsExclusive || u.RestrictPublicGroups {
+			allowed, allowErr := tx.User.Query().Where(
+				user.ID(u.ID),
+				user.HasAllowedGroupsWith(group.ID(g.ID)),
+			).Exist(ctx)
+			if allowErr != nil {
+				return allowErr
+			}
+			if !allowed {
+				return service.ErrGroupNotAllowed
+			}
+		}
 	}
 	q := tx.APIKey.Query().Where(apikey.UserID(k.UserID), apikey.Source(service.APIKeySourceCanvas), apikey.GroupID(g.ID), apikey.Name(k.Name), apikey.Status(service.StatusActive))
 	if k.TeamID == nil {

@@ -868,6 +868,7 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 		UserID:            filterUserID,
 		APIKeyID:          apiKeyID,
 		GroupID:           groupID,
+		ExcludeCanvasKeys: groupID > 0,
 		RequestID:         strings.TrimSpace(c.Query("request_id")),
 		Model:             strings.TrimSpace(c.Query("model")),
 		ModelFilterSource: usagestats.ModelSourceRequested,
@@ -923,12 +924,13 @@ func teamUsageLogFromService(record *service.UsageLog, teamID int64, language st
 	if record.User != nil {
 		out.User = &teamUsageUser{ID: record.User.ID, Username: record.User.Username}
 	}
-	if record.APIKey != nil && record.APIKey.Source == service.APIKeySourceCanvas {
+	canvasManaged := record.APIKey != nil && record.APIKey.Source == service.APIKeySourceCanvas
+	if canvasManaged {
 		out.APIKeyID = 0
 	} else if record.APIKey != nil {
 		out.APIKey = &teamUsageNamedID{ID: record.APIKey.ID, Name: record.APIKey.Name}
 	}
-	if record.Group != nil && record.Group.HiddenFromUsers {
+	if canvasManaged || (record.Group != nil && record.Group.HiddenFromUsers) {
 		out.GroupID = nil
 		out.Group = &teamUsageNamedID{Name: "Studio"}
 	} else if record.Group != nil {

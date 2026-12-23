@@ -117,6 +117,10 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		conditions = append(conditions, fmt.Sprintf("group_id = $%d", len(args)+1))
 		args = append(args, filters.GroupID)
 	}
+	if filters.ExcludeCanvasKeys {
+		conditions = append(conditions, fmt.Sprintf("NOT EXISTS (SELECT 1 FROM api_keys ak_f WHERE ak_f.id = usage_logs.api_key_id AND ak_f.source = $%d)", len(args)+1))
+		args = append(args, service.APIKeySourceCanvas)
+	}
 	if requestID := strings.TrimSpace(filters.RequestID); requestID != "" {
 		conditions = append(conditions, fmt.Sprintf("request_id = $%d", len(args)+1))
 		args = append(args, requestID)
@@ -384,7 +388,7 @@ func (r *usageLogRepository) loadAPIKeys(ctx context.Context, ids []int64) (map[
 	if len(ids) == 0 {
 		return out, nil
 	}
-	models, err := r.client.APIKey.Query().Where(dbapikey.IDIn(ids...), dbapikey.Or(dbapikey.DeletedAtIsNil(), dbapikey.Source(service.APIKeySourceCanvas))).All(ctx)
+	models, err := r.client.APIKey.Query().Where(dbapikey.IDIn(ids...), dbapikey.Or(dbapikey.DeletedAtIsNil(), dbapikey.Source(service.APIKeySourceCanvas))).All(mixins.SkipSoftDelete(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +418,7 @@ func (r *usageLogRepository) loadGroups(ctx context.Context, ids []int64) (map[i
 	if len(ids) == 0 {
 		return out, nil
 	}
-	models, err := r.client.Group.Query().Where(dbgroup.IDIn(ids...), dbgroup.Or(dbgroup.DeletedAtIsNil(), dbgroup.HiddenFromUsers(true))).All(ctx)
+	models, err := r.client.Group.Query().Where(dbgroup.IDIn(ids...), dbgroup.Or(dbgroup.DeletedAtIsNil(), dbgroup.HiddenFromUsers(true))).All(mixins.SkipSoftDelete(ctx))
 	if err != nil {
 		return nil, err
 	}

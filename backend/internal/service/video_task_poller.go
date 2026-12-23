@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -58,10 +59,38 @@ type videoTaskFailureRecorder interface {
 	RecordError(ctx context.Context, entry *OpsInsertErrorLogInput) error
 }
 
+func videoTaskOpsGroupID(task *VideoTask) int64 {
+	if task == nil {
+		return 0
+	}
+	if task.Metadata != nil {
+		switch v := task.Metadata["usage_log_group_id"].(type) {
+		case int64:
+			if v > 0 {
+				return v
+			}
+		case int:
+			if v > 0 {
+				return int64(v)
+			}
+		case float64:
+			if v > 0 {
+				return int64(v)
+			}
+		case json.Number:
+			if parsed, err := v.Int64(); err == nil && parsed > 0 {
+				return parsed
+			}
+		}
+	}
+	return task.GroupID
+}
+
 func (p *VideoTaskPoller) recordTaskFailure(ctx context.Context, task *VideoTask, update VideoTaskProviderUpdate, httpCode int) {
 	if p.ops == nil || task == nil {
 		return
 	}
+	opsGroupID := videoTaskOpsGroupID(task)
 	entry := &OpsInsertErrorLogInput{
 		RequestID:      VideoTaskChargeRequestID(task.PublicTaskID),
 		Platform:       task.Platform,
@@ -78,7 +107,7 @@ func (p *VideoTaskPoller) recordTaskFailure(ctx context.Context, task *VideoTask
 		UserID:         &task.UserID,
 		APIKeyID:       &task.APIKeyID,
 		AccountID:      &task.AccountID,
-		GroupID:        &task.GroupID,
+		GroupID:        &opsGroupID,
 	}
 	if update.ProviderStatus == "local_timeout" {
 		entry.ErrorSource, entry.ErrorOwner = "gateway_local", "platform"

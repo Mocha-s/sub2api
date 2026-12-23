@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -332,4 +333,77 @@ func TestEffectiveCompositeAPIKeyRequiresBothCompositeAndTargetSwitches(t *testi
 			require.Equal(t, tc.targetEnabled, target.AllowVideoGeneration, "共享目标分组对象不得被就地改写")
 		})
 	}
+}
+
+func TestUsageLogGroupIDPersistsCanvasHiddenCompositeGroup(t *testing.T) {
+	hiddenComposite := &Group{
+		ID:              901,
+		Platform:        PlatformComposite,
+		Status:          StatusActive,
+		Hydrated:        true,
+		HiddenFromUsers: true,
+		ManagedBy:       GroupManagedByCanvas,
+	}
+	normalComposite := &Group{
+		ID:       902,
+		Platform: PlatformComposite,
+		Status:   StatusActive,
+		Hydrated: true,
+	}
+	targetID := int64(305)
+
+	ctxHidden := WithCompositeBillingGroup(context.Background(), hiddenComposite)
+	gotHidden := UsageLogGroupID(ctxHidden, &targetID)
+	require.NotNil(t, gotHidden)
+	require.Equal(t, hiddenComposite.ID, *gotHidden)
+
+	ctxNormal := WithCompositeBillingGroup(context.Background(), normalComposite)
+	gotNormal := UsageLogGroupID(ctxNormal, &targetID)
+	require.NotNil(t, gotNormal)
+	require.Equal(t, targetID, *gotNormal)
+
+	gotPlain := UsageLogGroupID(context.Background(), &targetID)
+	require.NotNil(t, gotPlain)
+	require.Equal(t, targetID, *gotPlain)
+
+	// Verify GatewayService.buildRecordUsageLog persists hidden composite GroupID
+	// even when effectiveKey.GroupID points to the concrete target pool.
+	gw := &GatewayService{}
+	effectiveKey := &APIKey{
+		ID:      77,
+		UserID:  11,
+		Source:  APIKeySourceCanvas,
+		GroupID: &targetID,
+		Group:   &Group{ID: targetID, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true},
+	}
+	usage := gw.buildRecordUsageLog(
+		ctxHidden,
+		&recordUsageCoreInput{},
+		&ForwardResult{Model: "claude-sonnet-4-5", RequestID: "req-canvas-hidden"},
+		effectiveKey,
+		&User{ID: 11},
+		&Account{ID: 55, Platform: PlatformAnthropic},
+		nil,
+		"claude-sonnet-4-5",
+		0.25,
+		0.25,
+		1.0,
+		BillingTypeBalance,
+		false,
+		&CostBreakdown{TotalCost: 1.0, ActualCost: 0.25},
+	)
+	require.NotNil(t, usage.GroupID)
+	require.Equal(t, hiddenComposite.ID, *usage.GroupID)
+}
+
+func TestVideoTaskOpsGroupID_PrefersRecordedCanvasHiddenGroupID(t *testing.T) {
+	task := &VideoTask{
+		GroupID: 12,
+		Metadata: map[string]any{
+			"usage_log_group_id": float64(901),
+		},
+	}
+	require.Equal(t, int64(901), videoTaskOpsGroupID(task))
+	require.Equal(t, int64(12), videoTaskOpsGroupID(&VideoTask{GroupID: 12}))
+	require.Equal(t, int64(902), videoTaskOpsGroupID(&VideoTask{GroupID: 12, Metadata: map[string]any{"usage_log_group_id": json.Number("902")}}))
 }

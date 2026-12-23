@@ -37,3 +37,48 @@ func TestCanvasUsageRedaction(t *testing.T) {
 	require.Equal(t, "Studio", e.GroupName)
 	require.Empty(t, e.KeyName)
 }
+
+func TestCanvasUsageRedactionByAPIKeySourceOnNonHiddenGroup(t *testing.T) {
+	target := &service.Group{ID: 4321, Name: "internal-concrete-pool", HiddenFromUsers: false}
+	key := &service.APIKey{ID: 7654, Key: "sk-secret", Name: "managed credentials", Source: service.APIKeySourceCanvas, GroupID: &target.ID, Group: target}
+	log := &service.UsageLog{GroupID: &target.ID, Group: target, APIKeyID: key.ID, APIKey: key, ActualCost: 2.5, TotalCost: 10.0}
+
+	for _, item := range []any{dto.UsageLogFromService(log).Localized("en"), teamUsageLogFromService(log, 42, "en")} {
+		raw, err := json.Marshal(item)
+		require.NoError(t, err)
+		for _, private := range []string{"4321", "7654", target.Name, key.Key, key.Name} {
+			require.NotContains(t, string(raw), private)
+		}
+		require.Contains(t, string(raw), "Studio")
+	}
+
+	e := service.ToUserErrorRequest(&service.OpsErrorLog{
+		HiddenGroup:  false,
+		GroupName:    target.Name,
+		APIKeySource: service.APIKeySourceCanvas,
+		APIKeyName:   key.Name,
+	})
+	require.Equal(t, "Studio", e.GroupName)
+	require.Empty(t, e.KeyName)
+}
+
+func TestUserGroupStatsMergesHiddenAndCanvasRowsAndSorts(t *testing.T) {
+	stats := userGroupStatsFromUsageStats([]usagestats.GroupStat{
+		{GroupID: 1, GroupName: "alpha", HiddenFromUsers: false, Requests: 10, TotalTokens: 500, Cost: 5.0, ActualCost: 4.0},
+		{GroupID: 91, GroupName: "hidden-a", HiddenFromUsers: true, Requests: 2, TotalTokens: 350, Cost: 1.5, ActualCost: 0.75},
+		{GroupID: 2, GroupName: "beta", HiddenFromUsers: false, Requests: 4, TotalTokens: 300, Cost: 3.0, ActualCost: 2.5},
+		{GroupID: 92, GroupName: "hidden-b", HiddenFromUsers: true, Requests: 3, TotalTokens: 150, Cost: 2.5, ActualCost: 1.25},
+	})
+	require.Len(t, stats, 3)
+	// Tie at 500 tokens: "alpha" appeared first so SliceStable preserves alpha before merged Studio.
+	require.Equal(t, int64(1), stats[0].GroupID)
+	require.Equal(t, "alpha", stats[0].GroupName)
+	require.Equal(t, int64(0), stats[1].GroupID)
+	require.Equal(t, "Studio", stats[1].GroupName)
+	require.EqualValues(t, 5, stats[1].Requests)
+	require.EqualValues(t, 500, stats[1].TotalTokens)
+	require.InDelta(t, 4.0, stats[1].Cost, 1e-12)
+	require.InDelta(t, 2.0, stats[1].ActualCost, 1e-12)
+	require.Equal(t, int64(2), stats[2].GroupID)
+	require.Equal(t, "beta", stats[2].GroupName)
+}

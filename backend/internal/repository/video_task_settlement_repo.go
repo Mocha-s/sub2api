@@ -717,7 +717,17 @@ func (r *videoTaskSettlementRepository) RepairChargedUsage(ctx context.Context, 
 		usage.ID = 0
 		usage.RequestID = row.chargeID
 		usage.UserID, usage.APIKeyID, usage.AccountID, usage.TeamID = row.userID, row.apiKeyID, row.accountID, nullIntPtr(row.teamID)
-		usage.GroupID, usage.SubscriptionID, usage.ChannelID = int64Ptr(row.groupID), nullIntPtr(row.subscriptionID), nullIntPtr(row.channelID)
+		resolvedUsageGroupID := int64Ptr(row.groupID)
+		if usage.GroupID != nil && *usage.GroupID > 0 && *usage.GroupID != row.groupID && !task.routed() {
+			ok, groupErr := isCanvasHiddenCompositeUsageGroup(ctx, tx, *usage.GroupID, row.groupID)
+			if groupErr != nil {
+				return nil, groupErr
+			}
+			if ok {
+				resolvedUsageGroupID = int64Ptr(*usage.GroupID)
+			}
+		}
+		usage.GroupID, usage.SubscriptionID, usage.ChannelID = resolvedUsageGroupID, nullIntPtr(row.subscriptionID), nullIntPtr(row.channelID)
 		usage.TotalCost, usage.ActualCost = row.gross, row.actual
 		usage.AccountStatsCost = float64Ptr(effects.AccountStatsCost)
 		correctedLinkedUsage := false
@@ -822,7 +832,7 @@ func (r *videoTaskSettlementRepository) ClaimDueReconciliation(ctx context.Conte
 		WHERE s.state IN ('reserved','charged') AND (s.next_reconcile_at IS NULL OR s.next_reconcile_at <= $1)
 		AND (s.locked_until IS NULL OR s.locked_until <= $1)
 		AND (s.state='reserved' OR NULLIF(BTRIM(COALESCE(s.last_error,'')),'') IS NOT NULL OR t.status='failed' OR s.usage_log_id IS NULL OR l.id IS NULL OR t.usage_log_id IS DISTINCT FROM s.usage_log_id OR t.subscription_id IS DISTINCT FROM s.subscription_id OR t.billed_usd IS DISTINCT FROM s.actual_cost_usd OR COALESCE(t.usage_metadata->>'request_id','') IS DISTINCT FROM s.charge_request_id
-			OR l.user_id IS DISTINCT FROM s.user_id OR l.api_key_id IS DISTINCT FROM s.api_key_id OR l.account_id IS DISTINCT FROM s.account_id OR l.group_id IS DISTINCT FROM s.group_id OR l.subscription_id IS DISTINCT FROM s.subscription_id OR l.channel_id IS DISTINCT FROM s.channel_id OR l.request_id IS DISTINCT FROM s.charge_request_id
+			OR l.user_id IS DISTINCT FROM s.user_id OR l.api_key_id IS DISTINCT FROM s.api_key_id OR l.account_id IS DISTINCT FROM s.account_id OR l.group_id IS DISTINCT FROM COALESCE((reserve_event.metadata->'admission'->'UsageLog'->>'GroupID')::bigint, s.group_id) OR l.subscription_id IS DISTINCT FROM s.subscription_id OR l.channel_id IS DISTINCT FROM s.channel_id OR l.request_id IS DISTINCT FROM s.charge_request_id
 			OR l.model IS DISTINCT FROM reserve_event.metadata->'admission'->'UsageLog'->>'Model' OR l.requested_model IS DISTINCT FROM reserve_event.metadata->'admission'->'UsageLog'->>'RequestedModel' OR l.upstream_model IS DISTINCT FROM NULLIF(reserve_event.metadata->'admission'->'UsageLog'->>'UpstreamModel','')
 			OR l.total_cost IS DISTINCT FROM s.gross_cost_usd OR l.actual_cost IS DISTINCT FROM s.actual_cost_usd OR l.account_stats_cost IS DISTINCT FROM (s.effect_snapshot->>'account_stats_cost')::numeric OR l.billing_type IS DISTINCT FROM s.billing_type OR l.billing_mode IS DISTINCT FROM COALESCE(NULLIF(regexp_replace(s.pricing_snapshot->>'billing_mode','^[[:space:]]+$',''),''),'video')
 			OR l.request_type IS DISTINCT FROM (reserve_event.metadata->'admission'->'UsageLog'->>'RequestType')::smallint OR ROUND(l.rate_multiplier::numeric,4) IS DISTINCT FROM ROUND((reserve_event.metadata->'admission'->'UsageLog'->>'RateMultiplier')::numeric,4) OR ROUND(l.account_rate_multiplier::numeric,4) IS DISTINCT FROM ROUND((reserve_event.metadata->'admission'->'UsageLog'->>'AccountRateMultiplier')::numeric,4)
@@ -1215,6 +1225,37 @@ func exclusiveVideoUsageMatches(task *settlementTaskRow, usage *service.UsageLog
 		strings.TrimSpace(usage.RequestID) == eventID(task.publicID, "charge")
 }
 
+func isCanvasHiddenCompositeUsageGroup(ctx context.Context, tx *sql.Tx, usageGroupID, targetGroupID int64) (bool, error) {
+	if usageGroupID <= 0 || targetGroupID <= 0 {
+		return false, nil
+	}
+	var valid bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM groups g
+		WHERE g.id=$1 AND g.managed_by='canvas' AND g.hidden_from_users=true AND g.platform='composite'
+			AND (EXISTS(SELECT 1 FROM composite_group_targets cgt WHERE cgt.composite_group_id=g.id AND cgt.target_group_id=$2)
+				OR EXISTS(SELECT 1 FROM composite_model_routes cmr WHERE cmr.group_id=g.id AND cmr.target_group_id=$2))
+	)`, usageGroupID, targetGroupID).Scan(&valid)
+	return valid, err
+}
+
+func videoUsageMatchesForTask(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, usage *service.UsageLog, teamSalesGroupID int64) (bool, error) {
+	if usage == nil || usage.UserID != task.userID || usage.APIKeyID != task.apiKeyID || usage.AccountID != task.accountID ||
+		!optionalIntMatches(usage.ChannelID, task.channelID) || strings.TrimSpace(usage.RequestID) != eventID(task.publicID, "charge") {
+		return false, nil
+	}
+	if intPtrValue(usage.GroupID) == task.groupID {
+		return true, nil
+	}
+	if task.routed() || usage.GroupID == nil || *usage.GroupID <= 0 {
+		return false, nil
+	}
+	if teamSalesGroupID > 0 && *usage.GroupID != teamSalesGroupID {
+		return false, nil
+	}
+	return isCanvasHiddenCompositeUsageGroup(ctx, tx, *usage.GroupID, task.groupID)
+}
+
 func validExclusiveVideoAdmission(task *settlementTaskRow, cmd *service.VideoTaskSettlementReserveCommand) bool {
 	a := cmd.Admission
 	if a == nil || !task.routingGroupID.Valid || !task.routingChannelID.Valid || !task.channelID.Valid ||
@@ -1326,9 +1367,18 @@ func validateSettlementUsageLog(ctx context.Context, tx *sql.Tx, task *settlemen
 		return nil
 	}
 	var valid bool
+	// Canvas-managed hidden composite groups record the hidden composite group ID on usage_logs
+	// while video_tasks.group_id remains the concrete target pool ID.
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_logs l WHERE l.id=$1 AND l.user_id=$2 AND l.api_key_id=$3 AND l.account_id=$4 AND l.team_id IS NOT DISTINCT FROM $11::bigint AND (
-		($10 AND l.request_id=$5 AND l.group_id=$6 AND l.subscription_id IS NOT DISTINCT FROM $7::bigint AND l.channel_id IS NOT DISTINCT FROM $8::bigint)
-		OR (NOT $10 AND l.request_id IN ($5,$9) AND (l.group_id IS NULL OR l.group_id=$6)
+		($10 AND l.request_id=$5 AND (l.group_id=$6
+		    OR EXISTS(SELECT 1 FROM groups g WHERE g.id=l.group_id AND g.managed_by='canvas' AND g.hidden_from_users=true AND g.platform='composite'
+		        AND (EXISTS(SELECT 1 FROM composite_group_targets cgt WHERE cgt.composite_group_id=g.id AND cgt.target_group_id=$6)
+		          OR EXISTS(SELECT 1 FROM composite_model_routes cmr WHERE cmr.group_id=g.id AND cmr.target_group_id=$6))))
+		    AND l.subscription_id IS NOT DISTINCT FROM $7::bigint AND l.channel_id IS NOT DISTINCT FROM $8::bigint)
+		OR (NOT $10 AND l.request_id IN ($5,$9) AND (l.group_id IS NULL OR l.group_id=$6
+		    OR EXISTS(SELECT 1 FROM groups g WHERE g.id=l.group_id AND g.managed_by='canvas' AND g.hidden_from_users=true AND g.platform='composite'
+		        AND (EXISTS(SELECT 1 FROM composite_group_targets cgt WHERE cgt.composite_group_id=g.id AND cgt.target_group_id=$6)
+		          OR EXISTS(SELECT 1 FROM composite_model_routes cmr WHERE cmr.group_id=g.id AND cmr.target_group_id=$6))))
 		    AND (l.subscription_id IS NULL OR l.subscription_id IS NOT DISTINCT FROM $7::bigint) AND (l.channel_id IS NULL OR l.channel_id IS NOT DISTINCT FROM $8::bigint))))`,
 		row.usageLogID.Int64, task.userID, task.apiKeyID, task.accountID, eventID(task.publicID, "charge"), task.groupID, nullIntArg(task.subscriptionID), nullIntArg(task.channelID), task.publicID, task.routed() || row.teamID.Valid, row.teamID).Scan(&valid)
 	if err != nil {
@@ -1426,14 +1476,14 @@ func validateCaptureSettlementIdentity(ctx context.Context, tx *sql.Tx, task *se
 		}
 		return err
 	}
-	// 与 validateSettlementTaskRelations 同步：composite 路由下 task.group_id 是目标组，
-	// api_keys.group_id 仍是 key 的 composite 组，必须放宽为接受 composite 动态目标/显式路由。
+	// 与 validateSettlementUsageLog 同步：composite 路由下 task.group_id 是目标组，
+	// 放宽为接受历史或当前 composite 动态目标/显式路由（不因预约后软删目标而卡死 Capture）。
 	err := tx.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM users u WHERE u.id=$1 AND u.deleted_at IS NULL)
 		AND EXISTS(SELECT 1 FROM api_keys k WHERE k.id=$2 AND k.user_id=$1 AND k.deleted_at IS NULL
 			AND (k.group_id=$3
-				OR EXISTS(SELECT 1 FROM composite_group_targets cgt WHERE cgt.composite_group_id=k.group_id AND cgt.target_group_id=$3 AND cgt.deleted_at IS NULL)
-				OR EXISTS(SELECT 1 FROM composite_model_routes cmr WHERE cmr.group_id=k.group_id AND cmr.target_group_id=$3 AND cmr.deleted_at IS NULL)))
+				OR EXISTS(SELECT 1 FROM composite_group_targets cgt WHERE cgt.composite_group_id=k.group_id AND cgt.target_group_id=$3)
+				OR EXISTS(SELECT 1 FROM composite_model_routes cmr WHERE cmr.group_id=k.group_id AND cmr.target_group_id=$3)))
 		AND EXISTS(SELECT 1 FROM groups g WHERE g.id=$3 AND g.deleted_at IS NULL)
 		AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=$4 AND a.deleted_at IS NULL)
 		AND ($5::bigint IS NULL OR EXISTS(SELECT 1 FROM channels c WHERE c.id=$5))
@@ -1904,7 +1954,20 @@ func validateReserveLedger(ctx context.Context, tx *sql.Tx, task *settlementTask
 		var admission service.VideoTaskSettlementAdmission
 		if err := json.Unmarshal(metadata.Admission, &admission); err != nil || !optionalIntMatches(admission.RoutingGroupID, row.routingGroupID) ||
 			!optionalIntMatches(admission.RoutingChannelID, row.routingChannelID) || !optionalIntMatches(admission.SubscriptionID, row.subscriptionID) ||
-			!exclusiveVideoUsageMatches(task, admission.UsageLog) || !optionalIntMatches(admission.UsageLog.TeamID, row.teamID) {
+			!optionalIntMatches(admission.UsageLog.TeamID, row.teamID) {
+			return service.ErrVideoTaskSettlementIntegrity
+		}
+		var usageOK bool
+		if task.routed() {
+			usageOK = exclusiveVideoUsageMatches(task, admission.UsageLog)
+		} else {
+			var matchErr error
+			usageOK, matchErr = videoUsageMatchesForTask(ctx, tx, task, admission.UsageLog, admission.TeamSalesGroupID)
+			if matchErr != nil {
+				return matchErr
+			}
+		}
+		if !usageOK {
 			return service.ErrVideoTaskSettlementIntegrity
 		}
 	}

@@ -12,8 +12,12 @@ import (
 
 func (r *videoTaskSettlementRepository) checkVideoTaskTeamAdmission(ctx context.Context, tx *sql.Tx, task *settlementTaskRow, cmd *service.VideoTaskSettlementReserveCommand) error {
 	a := cmd.Admission
+	usageMatches, err := videoUsageMatchesForTask(ctx, tx, task, a.UsageLog, a.TeamSalesGroupID)
+	if err != nil {
+		return err
+	}
 	if a.TeamSalesGroupID <= 0 || cmd.BillingType != service.BillingTypeBalance || task.subscriptionID.Valid ||
-		a.UsageLog.BillingType != cmd.BillingType || !exclusiveVideoUsageMatches(task, a.UsageLog) || cmd.Effects.PlatformQuotaCost != 0 {
+		a.UsageLog.BillingType != cmd.BillingType || !usageMatches || cmd.Effects.PlatformQuotaCost != 0 {
 		return service.ErrVideoTaskSettlementRelationInvalid
 	}
 	var quote service.VideoTaskQuote

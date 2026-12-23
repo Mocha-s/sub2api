@@ -555,22 +555,30 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, req Inf
 	} else if apiKey != nil && (apiKey.TeamID != nil || billingGroup != nil && billingGroup.DynamicRateBillingEnabled) {
 		userID = apiKey.UserID
 	}
-	if billingGroup != nil && billingGroupID != nil {
-		rate = billingGroup.RateMultiplier
-	}
 	target := dynamicRateTarget(ctx, billingGroup, apiKey)
+	canvasTargetPolicy := billingGroup != nil && billingGroup.IsCanvasManaged() && dynamicManagedRate && target != nil
+	policyGroup, policyGroupID := billingGroup, billingGroupID
+	if canvasTargetPolicy {
+		policyGroup = target
+		id := target.ID
+		policyGroupID = &id
+	}
+	if policyGroup != nil && policyGroupID != nil {
+		rate = policyGroup.RateMultiplier
+	}
 	if dynamicManagedRate && d.managedAccountRate != nil {
 		// 可能降级到其他分组时，当前目标池的最高价不足以替代源组预留下限。
-		singleImagePool := req.Kind == InflightEstimateImage && target != nil && apiKey != nil &&
+		singlePool := target != nil && apiKey != nil &&
 			apiKey.GroupID != nil && *apiKey.GroupID == target.ID &&
 			target.FallbackGroupID == nil && target.FallbackGroupIDOnInvalidRequest == nil
-		if managedRate := d.managedAccountRate(ctx, apiKey, req.Model); managedRate > rate || (singleImagePool && managedRate > 0) {
+		allowRelax := singlePool && (req.Kind == InflightEstimateImage || canvasTargetPolicy)
+		if managedRate := d.managedAccountRate(ctx, apiKey, req.Model); managedRate > rate || (allowRelax && managedRate > 0) {
 			rate = managedRate
 		}
 	}
 	teamKey := apiKey != nil && apiKey.TeamID != nil
 	rate, factor := d.userGroupRate.billingRates(ctx, apiKey.RateUserID(userID), billingGroup, target, billingGroupID, rate, teamKey)
-	billingKey := apiKeyWithBillingGroup(apiKey, billingGroup, billingGroupID)
+	billingKey := apiKeyWithBillingGroup(apiKey, policyGroup, policyGroupID)
 	text, image = computePeakAwareMultipliers(billingKey, rate, timezone.Now())
 	video = resolveVideoRateMultiplier(billingKey, rate)
 	return text * factor, image * factor, video * factor
@@ -840,7 +848,13 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 			if err != nil {
 				return 0
 			}
-			return inflightPoolRate(accounts, billingGroup.RateMultiplier)
+			fallback := billingGroup.RateMultiplier
+			if billingGroup.IsCanvasManaged() {
+				if target := dynamicRateTarget(ctx, billingGroup, apiKey); target != nil {
+					fallback = target.RateMultiplier
+				}
+			}
+			return inflightPoolRate(accounts, fallback)
 		}
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
 			func(ctx context.Context, groupID *int64, platform string, forced bool) ([]Account, error) {
@@ -893,7 +907,13 @@ func (s *OpenAIGatewayService) inflightEstimateDeps(kind InflightEstimateKind) i
 			if err != nil {
 				return 0
 			}
-			return inflightPoolRate(accounts, billingGroup.RateMultiplier)
+			fallback := billingGroup.RateMultiplier
+			if billingGroup.IsCanvasManaged() {
+				if target := dynamicRateTarget(ctx, billingGroup, apiKey); target != nil {
+					fallback = target.RateMultiplier
+				}
+			}
+			return inflightPoolRate(accounts, fallback)
 		}
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
 			func(ctx context.Context, groupID *int64, platform string, forced bool) ([]Account, error) {

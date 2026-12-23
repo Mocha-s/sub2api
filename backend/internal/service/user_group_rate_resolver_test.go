@@ -142,3 +142,75 @@ func TestGatewayServiceGetUserGroupRateMultiplier_FallbacksAndUsesExistingResolv
 	require.Equal(t, rate, got)
 	require.Equal(t, 1, repo.calls)
 }
+
+func TestResolveUsageRates_CanvasHiddenCompositeInheritsTargetRatePolicy(t *testing.T) {
+	target := &Group{
+		ID:                   19,
+		Platform:             PlatformOpenAI,
+		SubscriptionType:     SubscriptionTypeSubscription,
+		Status:               StatusActive,
+		Hydrated:             true,
+		RateMultiplier:       0.25,
+		ImageRateIndependent: true,
+		ImageRateMultiplier:  0.4,
+		VideoRateIndependent: true,
+		VideoRateMultiplier:  0.5,
+		PeakRateEnabled:      true,
+		PeakStart:            "00:00",
+		PeakEnd:              "23:59",
+		PeakRateMultiplier:   1.5,
+	}
+	source := &Group{
+		ID:                        41,
+		Platform:                  PlatformComposite,
+		Hydrated:                  true,
+		Status:                    StatusActive,
+		HiddenFromUsers:           true,
+		ManagedBy:                 GroupManagedByCanvas,
+		DynamicRateBillingEnabled: true,
+		RateMultiplier:            1.0,
+	}
+	key := &APIKey{UserID: 11, Source: APIKeySourceCanvas, GroupID: &target.ID, Group: target}
+	decision := CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID, TargetPlatform: PlatformOpenAI}
+	ctx := WithCompositeRouteDecision(WithCompositeBillingGroup(context.Background(), source), decision)
+	at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	// Non-managed account: inherits target.RateMultiplier (0.25), peak (1.5x -> 0.375),
+	// and target's independent image (0.4) & video (0.5) rates.
+	nonManaged := &Account{ID: 1, Platform: PlatformOpenAI}
+	rates := resolveUsageRates(ctx, nil, key, key.UserID, nonManaged, 1.0, at)
+	require.InDelta(t, 0.25, rates.base, 1e-12)
+	require.InDelta(t, 0.375, rates.text, 1e-12)
+	require.InDelta(t, 0.4, rates.image, 1e-12)
+	require.InDelta(t, 0.5, rates.video, 1e-12)
+
+	// Managed account: uses managed billing rate (0.1 * 1.51 = 0.151) for base/text,
+	// while still honoring target's peak & independent image/video rates.
+	accountRate, markup := 0.1, 1.51
+	managed := &Account{
+		ID:             2,
+		Platform:       PlatformOpenAI,
+		RateMultiplier: &accountRate,
+		Credentials: map[string]any{
+			"pricing_managed_by":    "api-pricing-sync",
+			"pricing_markup_factor": markup,
+		},
+	}
+	managedRates := resolveUsageRates(ctx, nil, key, key.UserID, managed, 1.0, at)
+	require.InDelta(t, 0.151, managedRates.base, 1e-12)
+	require.InDelta(t, 0.151*1.5, managedRates.text, 1e-12)
+	require.InDelta(t, 0.4, managedRates.image, 1e-12)
+	require.InDelta(t, 0.5, managedRates.video, 1e-12)
+
+	// User-group-rate override on target (0.5 vs target default 0.25 -> 2x factor).
+	override := 0.5
+	repo := &userGroupRateResolverRepoStub{rates: map[int64]*float64{target.ID: &override}}
+	resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "")
+	target.PeakRateEnabled = false
+	overridden := resolveUsageRates(ctx, resolver.Resolve, key, key.UserID, nonManaged, 1.0, at)
+	require.InDelta(t, 0.5, overridden.text, 1e-12)
+	require.InDelta(t, 0.8, overridden.image, 1e-12)
+	require.InDelta(t, 1.0, overridden.video, 1e-12)
+	overriddenManaged := resolveUsageRates(ctx, resolver.Resolve, key, key.UserID, managed, 1.0, at)
+	require.InDelta(t, 0.302, overriddenManaged.text, 1e-12)
+}

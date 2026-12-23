@@ -93,7 +93,11 @@ func (r *apiKeyRepository) create(ctx context.Context, client *dbent.Client, key
 func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
 	m, err := r.activeQuery().
 		Where(apikey.IDEQ(id)).
-		WithUser().
+		WithUser(func(q *dbent.UserQuery) {
+			q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
+				gq.Select(group.FieldID, group.FieldHiddenFromUsers)
+			})
+		}).
 		WithGroup().
 		Only(ctx)
 	if err != nil {
@@ -129,7 +133,7 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 		Where(apikey.KeyEQ(key), apikey.TeamIDIsNil()).
 		WithUser(func(q *dbent.UserQuery) {
 			q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
-				gq.Select(group.FieldID)
+				gq.Select(group.FieldID, group.FieldHiddenFromUsers)
 			})
 		}).
 		WithGroup().
@@ -199,7 +203,7 @@ func (r *apiKeyRepository) getForAuth(ctx context.Context, conditions ...predica
 				user.FieldRpmLimit,
 			)
 			q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
-				gq.Select(group.FieldID)
+				gq.Select(group.FieldID, group.FieldHiddenFromUsers)
 			})
 		}).
 		WithGroup(func(q *dbent.GroupQuery) {
@@ -981,9 +985,13 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		out.User = userEntityToService(m.Edges.User)
 		if allowed := m.Edges.User.Edges.AllowedGroups; len(allowed) > 0 {
 			out.User.AllowedGroups = make([]int64, 0, len(allowed))
+			out.User.VisibleAllowedGroups = make([]int64, 0, len(allowed))
 			for _, g := range allowed {
 				if g != nil {
 					out.User.AllowedGroups = append(out.User.AllowedGroups, g.ID)
+					if !g.HiddenFromUsers {
+						out.User.VisibleAllowedGroups = append(out.User.VisibleAllowedGroups, g.ID)
+					}
 				}
 			}
 		}

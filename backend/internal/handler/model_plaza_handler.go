@@ -201,7 +201,23 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		case canvasKey:
 			visible = nil
 			if apiKey.GroupID != nil {
-				visible = filterPlazaBoundGroup(groups, *apiKey.GroupID)
+				bound := filterPlazaBoundGroup(groups, *apiKey.GroupID)
+				if len(bound) > 0 {
+					g := bound[0]
+					switch {
+					case apiKey.TeamID != nil && g.SubscriptionType != service.SubscriptionTypeStandard:
+						visible = nil
+					case g.IsCanvasManaged():
+						visible = bound
+					default:
+						allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
+						if err != nil {
+							response.ErrorFrom(c, err)
+							return
+						}
+						visible = filterPlazaVisibleGroups(bound, allowedGroups, restrictPublicGroups)
+					}
+				}
 			}
 		case apiKey.TeamID != nil:
 			// 团队 Key 按所有者取价，只展示成员可见的绑定标准分组。
@@ -326,8 +342,15 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		Models:                    models,
 	}
 	if !g.FixedMediaPrice {
-		if rate, ok := userRates[g.ID]; ok {
-			dto.UserRateMultiplier = &rate
+		groupRate, hasGroupRate := userRates[g.ID]
+		if g.ProjectedTargetGroupID > 0 {
+			if targetRate, ok := userRates[g.ProjectedTargetGroupID]; ok {
+				dto.UserRateMultiplier = new(targetRate)
+			} else if hasGroupRate {
+				dto.UserRateMultiplier = new(g.RateMultiplier * groupRate)
+			}
+		} else if hasGroupRate {
+			dto.UserRateMultiplier = new(groupRate)
 		}
 		for i, model := range g.Models {
 			if model.RateMultiplier == nil {
@@ -335,8 +358,8 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 			}
 			if rate, ok := userRates[model.RateGroupID]; ok && model.RateGroupDefault > 0 {
 				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * (rate / model.RateGroupDefault))
-			} else if dto.UserRateMultiplier != nil {
-				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * *dto.UserRateMultiplier)
+			} else if hasGroupRate {
+				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * groupRate)
 			}
 		}
 	}

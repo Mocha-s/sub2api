@@ -10,9 +10,13 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-func UserFromServiceShallow(u *service.User) *User {
+func userFromServiceShallow(u *service.User, admin bool) *User {
 	if u == nil {
 		return nil
+	}
+	allowedGroups := u.AllowedGroups
+	if !admin && u.VisibleAllowedGroups != nil {
+		allowedGroups = u.VisibleAllowedGroups
 	}
 	return &User{
 		ID:                         u.ID,
@@ -23,7 +27,7 @@ func UserFromServiceShallow(u *service.User) *User {
 		FrozenBalance:              u.FrozenBalance,
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
-		AllowedGroups:              u.AllowedGroups,
+		AllowedGroups:              allowedGroups,
 		LastActiveAt:               u.LastActiveAt,
 		CreatedAt:                  u.CreatedAt,
 		UpdatedAt:                  u.UpdatedAt,
@@ -37,6 +41,10 @@ func UserFromServiceShallow(u *service.User) *User {
 	}
 }
 
+func UserFromServiceShallow(u *service.User) *User {
+	return userFromServiceShallow(u, false)
+}
+
 func UserFromService(u *service.User) *User {
 	return userFromService(u, false)
 }
@@ -45,10 +53,7 @@ func userFromService(u *service.User, admin bool) *User {
 	if u == nil {
 		return nil
 	}
-	out := UserFromServiceShallow(u)
-	if !admin && u.VisibleAllowedGroups != nil {
-		out.AllowedGroups = u.VisibleAllowedGroups
-	}
+	out := userFromServiceShallow(u, admin)
 	if len(u.APIKeys) > 0 {
 		out.APIKeys = make([]APIKey, 0, len(u.APIKeys))
 		for i := range u.APIKeys {
@@ -89,6 +94,14 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 }
 
 func APIKeyFromService(k *service.APIKey) *APIKey {
+	return apiKeyFromService(k, false)
+}
+
+func APIKeyFromServiceAdmin(k *service.APIKey) *APIKey {
+	return apiKeyFromService(k, true)
+}
+
+func apiKeyFromService(k *service.APIKey, admin bool) *APIKey {
 	if k == nil {
 		return nil
 	}
@@ -119,7 +132,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		Window5hStart:      k.Window5hStart,
 		Window1dStart:      k.Window1dStart,
 		Window7dStart:      k.Window7dStart,
-		User:               UserFromServiceShallow(k.User),
+		User:               userFromServiceShallow(k.User, admin),
 		Group:              GroupFromServiceShallow(k.Group),
 	}
 	if k.Window5hStart != nil && !service.IsWindowExpired(k.Window5hStart, service.RateLimitWindow5h) {
@@ -781,11 +794,12 @@ func UsageLogFromService(l *service.UsageLog) *UsageLog {
 		return nil
 	}
 	u := usageLogFromServiceUser(l)
-	if l.APIKey != nil && l.APIKey.Source == service.APIKeySourceCanvas {
+	canvasManaged := l.APIKey != nil && l.APIKey.Source == service.APIKeySourceCanvas
+	if canvasManaged {
 		u.APIKey = nil
 		u.APIKeyID = 0
 	}
-	if l.Group != nil && l.Group.HiddenFromUsers {
+	if canvasManaged || (l.Group != nil && l.Group.HiddenFromUsers) {
 		u.GroupID = nil
 		u.Group = &Group{Name: "Studio"}
 		if u.APIKey != nil {
@@ -810,6 +824,7 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 		return nil
 	}
 	usageLog := usageLogFromServiceUser(l)
+	usageLog.User = userFromServiceShallow(l.User, true)
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
 	return &AdminUsageLog{
 		UsageLog:                usageLog,

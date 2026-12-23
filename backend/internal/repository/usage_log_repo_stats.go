@@ -676,6 +676,10 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 		conditions = append(conditions, fmt.Sprintf("group_id = $%d", len(args)+1))
 		args = append(args, filters.GroupID)
 	}
+	if filters.ExcludeCanvasKeys {
+		conditions = append(conditions, fmt.Sprintf("NOT EXISTS (SELECT 1 FROM api_keys ak_f WHERE ak_f.id = usage_logs.api_key_id AND ak_f.source = $%d)", len(args)+1))
+		args = append(args, service.APIKeySourceCanvas)
+	}
 	conditions, args = appendUsageLogModelWhereCondition(conditions, args, filters.Model, filters.ModelFilterSource)
 	conditions, args = appendRequestTypeOrStreamWhereCondition(conditions, args, filters.RequestType, filters.Stream)
 	conditions, args = appendNativeCompactionV2WhereCondition(conditions, args, filters.NativeCompactionV2, "")

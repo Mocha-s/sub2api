@@ -190,7 +190,20 @@ func (s *CanvasService) KeyStatus(ctx context.Context, id, userID, teamID int64)
 		k.TeamID != nil && (*k.TeamID != teamID || !IsTeamPaymentKeyPrefix(k.TeamKeyPrefix)) {
 		return nil, ErrAPIKeyNotFound
 	}
-	out := &CanvasKeyStatus{CanvasKey: canvasKey(k), GroupStatus: "deleted", GroupEligible: k.Group.CanvasEligible(s.keys.cfg.Canvas)}
+	eligible := k.Group.CanvasEligible(s.keys.cfg.Canvas)
+	if eligible && k.Group != nil && !k.Group.IsCanvasManaged() {
+		if k.Group.IsSubscriptionType() {
+			if k.TeamID != nil {
+				eligible = false
+			} else if s.keys.userSubRepo != nil {
+				_, subErr := s.keys.userSubRepo.GetActiveByUserIDAndGroupID(ctx, userID, k.Group.ID)
+				eligible = subErr == nil
+			}
+		} else {
+			eligible = k.User != nil && k.User.CanBindGroup(k.Group.ID, k.Group.IsExclusive)
+		}
+	}
+	out := &CanvasKeyStatus{CanvasKey: canvasKey(k), GroupStatus: "deleted", GroupEligible: eligible}
 	if k.Group != nil {
 		out.GroupStatus = k.Group.Status
 	}

@@ -508,3 +508,85 @@ func TestCanvasPlazaBoundGroupOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestCanvasPlazaLegacyGroupAuthorizationAndTeamStandardEnforcement(t *testing.T) {
+	groups := plazaVaryGroupRepo{groups: []service.Group{
+		{ID: 41, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard, IsExclusive: true},
+		{ID: 42, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard, IsExclusive: false},
+		{ID: 43, Platform: service.PlatformComposite, SubscriptionType: service.SubscriptionTypeSubscription, HiddenFromUsers: true, ManagedBy: service.GroupManagedByCanvas},
+		{ID: 44, Platform: service.PlatformComposite, SubscriptionType: service.SubscriptionTypeStandard, HiddenFromUsers: true, ManagedBy: service.GroupManagedByCanvas, IsExclusive: true},
+	}}
+	ch := service.Channel{ID: 1, Status: "active", GroupIDs: []int64{41, 42, 43, 44}, ModelPricing: []service.ChannelModelPricing{{
+		Platform: service.PlatformOpenAI, Models: []string{"gpt-5.5"}, BillingMode: service.BillingModeToken, InputPrice: testPtr(3e-6),
+	}}}
+	plaza := service.NewModelPlazaService(plazaVaryChannelRepo{channels: []service.Channel{ch}}, groups, nil, nil, nil, nil)
+	cfg := &config.Config{}
+	// plazaMemberRepo gives user 1 RestrictPublicGroups=true with AllowedGroups=[41], and user 2 AllowedGroups=[].
+	keys := service.NewAPIKeyService(nil, plazaMemberRepo{}, groups, &canvasHandlerSubRepo{}, plazaRatesRepo{}, nil, cfg)
+	h := NewModelPlazaHandler(plaza, keys, service.NewSettingService(plazaVarySettingRepo{}, cfg))
+
+	for _, tc := range []struct {
+		name   string
+		userID int64
+		key    *service.APIKey
+		want   int64
+	}{
+		{"legacy exclusive allowed", 1, &service.APIKey{Source: service.APIKeySourceCanvas, GroupID: new(int64(41))}, 41},
+		{"legacy exclusive denied", 2, &service.APIKey{Source: service.APIKeySourceCanvas, GroupID: new(int64(41))}, 0},
+		{"legacy public restricted denied", 1, &service.APIKey{Source: service.APIKeySourceCanvas, GroupID: new(int64(42))}, 0},
+		{"team canvas subscription group denied", 1, &service.APIKey{Source: service.APIKeySourceCanvas, GroupID: new(int64(43)), TeamID: new(int64(9)), Team: &service.Team{ID: 9, OwnerUserID: 2}}, 0},
+		{"managed hidden exclusive exempt", 2, &service.APIKey{Source: service.APIKeySourceCanvas, GroupID: new(int64(44))}, 44},
+		{"team managed hidden standard allowed", 2, &service.APIKey{Source: service.APIKeySourceCanvas, GroupID: new(int64(44)), TeamID: new(int64(9)), Team: &service.Team{ID: 9, OwnerUserID: 2}}, 44},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("GET", "/api/v1/model-plaza", nil)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: tc.userID})
+			c.Set(string(middleware.ContextKeyAPIKey), tc.key)
+			h.Get(c)
+			require.Equal(t, http.StatusOK, w.Code)
+			var resp struct{ Data modelPlazaResponse }
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			if tc.want == 0 {
+				require.Empty(t, resp.Data.Groups)
+				return
+			}
+			require.Len(t, resp.Data.Groups, 1)
+			require.Equal(t, tc.want, resp.Data.Groups[0].ID)
+		})
+	}
+}
+
+func TestToModelPlazaGroupDTO_ProjectedTargetUserRateMultiplierParity(t *testing.T) {
+	rate := 2.0
+	group := service.PlazaGroup{
+		ID:                     901,
+		Name:                   "Canvas Hidden",
+		Platform:               service.PlatformComposite,
+		RateMultiplier:         2.0,
+		ProjectedTargetGroupID: 12,
+		Models: []service.PlazaModel{
+			{
+				Name:             "gpt-image-2",
+				RateMultiplier:   &rate,
+				RateGroupID:      12,
+				RateGroupDefault: 2.0,
+			},
+		},
+	}
+
+	// Target override (userRates[12] = 1.5) must populate dto.UserRateMultiplier = 1.5 and model rate = 1.5.
+	dtoTarget := toModelPlazaGroupDTO(&group, map[int64]float64{12: 1.5})
+	require.NotNil(t, dtoTarget.UserRateMultiplier)
+	require.InDelta(t, 1.5, *dtoTarget.UserRateMultiplier, 1e-9)
+	require.NotNil(t, dtoTarget.Models[0].RateMultiplier)
+	require.InDelta(t, 1.5, *dtoTarget.Models[0].RateMultiplier, 1e-9)
+
+	// Hidden-group factor override (userRates[901] = 0.8) must scale both dto.UserRateMultiplier and model rate to 1.6 (2.0 * 0.8), never 0.8.
+	dtoHidden := toModelPlazaGroupDTO(&group, map[int64]float64{901: 0.8})
+	require.NotNil(t, dtoHidden.UserRateMultiplier)
+	require.InDelta(t, 1.6, *dtoHidden.UserRateMultiplier, 1e-9)
+	require.NotNil(t, dtoHidden.Models[0].RateMultiplier)
+	require.InDelta(t, 1.6, *dtoHidden.Models[0].RateMultiplier, 1e-9)
+}

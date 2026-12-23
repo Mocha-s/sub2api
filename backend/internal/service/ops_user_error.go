@@ -129,7 +129,7 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 		message = SanitizeVideoFailureMessage(message)
 	}
 	groupName, keyName := e.GroupName, e.APIKeyName
-	if e.HiddenGroup {
+	if e.HiddenGroup || e.APIKeySource == APIKeySourceCanvas {
 		groupName = "Studio"
 	}
 	if e.APIKeySource == APIKeySourceCanvas {

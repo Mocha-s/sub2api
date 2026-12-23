@@ -1213,3 +1213,64 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 	})
 
 }
+
+func TestUsageLogRepositoryGetGroupStatsJoinsAPIKeysAndExcludesCanvasWhenFiltered(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	filters := usagestats.UsageLogFilters{GroupID: 15, ExcludeCanvasKeys: true}
+
+	mock.ExpectQuery(`(?s)LEFT JOIN api_keys ak ON ak\.id = ul\.api_key_id.*AND COALESCE\(ak\.source, ''\) <> \$4`).
+		WithArgs(start, end, int64(15), service.APIKeySourceCanvas).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"group_id", "group_name", "hidden_from_users", "requests", "total_tokens",
+			"cost", "actual_cost", "account_cost",
+		}).AddRow(int64(15), "public-pool", false, int64(2), int64(100), 1.0, 0.5, 0.4))
+
+	results, err := repo.GetGroupStatsWithUsageFilters(context.Background(), start, end, filters)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.False(t, results[0].HiddenFromUsers)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageLogRepositoryGetStatsWithFiltersExcludesCanvasKeys(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+
+	filters := usagestats.UsageLogFilters{UserID: 7, GroupID: 15, ExcludeCanvasKeys: true}
+	mock.ExpectQuery(`(?s)FROM usage_logs.*group_id = \$2 AND NOT EXISTS \(SELECT 1 FROM api_keys ak_f WHERE ak_f\.id = usage_logs\.api_key_id AND ak_f\.source = \$3\)`).
+		WithArgs(int64(7), int64(15), service.APIKeySourceCanvas).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"inbound_grouped", "upstream_grouped", "inbound_endpoint", "upstream_endpoint",
+			"requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
+			"cost", "actual_cost", "account_cost", "avg_duration_ms",
+		}).AddRow(1, 1, nil, nil, int64(1), int64(10), int64(20), int64(0), int64(0), 0.1, 0.05, 0.04, 10.0))
+
+	stats, err := repo.GetStatsWithFilters(context.Background(), filters)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, stats.TotalRequests)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageLogRepositoryGetUserDashboardStatsExcludesCanvasKeys(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+
+	userID := int64(42)
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM api_keys WHERE user_id = \$1 AND team_id IS NULL AND source <> \$2 AND deleted_at IS NULL`).
+		WithArgs(userID, service.APIKeySourceCanvas).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(3)))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM api_keys WHERE user_id = \$1 AND team_id IS NULL AND status = \$2 AND source <> \$3 AND deleted_at IS NULL`).
+		WithArgs(userID, service.StatusActive, service.APIKeySourceCanvas).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(2)))
+	// Stop after the two API key queries by returning an error on the third query;
+	// this verifies the exact SQL predicates and bound args for both API key counts.
+	mock.ExpectQuery("FROM usage_logs").WillReturnError(sql.ErrConnDone)
+
+	_, err := repo.GetUserDashboardStats(context.Background(), userID)
+	require.ErrorIs(t, err, sql.ErrConnDone)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
