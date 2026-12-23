@@ -12,7 +12,11 @@ import (
 )
 
 const (
-	VideoDiagnosticsReadLimit    = 4 << 20
+	// Video requests may contain several inline reference images. Read enough
+	// of the retained request to parse those envelopes before redaction. The
+	// response is still bounded by videoDiagnosticsRequestLimit after inline
+	// media and credentials are removed.
+	VideoDiagnosticsReadLimit    = 64 << 20
 	videoDiagnosticsRequestLimit = 64 << 10
 	videoRedacted                = "[REDACTED]"
 )

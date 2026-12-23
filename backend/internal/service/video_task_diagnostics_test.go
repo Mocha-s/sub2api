@@ -95,6 +95,17 @@ func TestVideoTaskDiagnosticsRedaction(t *testing.T) {
 	require.Equal(t, "success", task.ErrorMessage)
 }
 
+func TestVideoTaskDiagnosticsKeepsLargeInlineAssetEnvelope(t *testing.T) {
+	// A few reference images can make the retained request exceed the old 4 MiB
+	// read limit. The media itself is redacted, while the surrounding JSON stays
+	// available for diagnosis.
+	raw := []byte(`{"model":"seedance-2.5","images":["data:image/png;base64,` + strings.Repeat("a", 8<<20) + `"],"prompt":"keep this"}`)
+	detail := NewVideoTaskDiagnostics(&VideoTask{RequestBody: raw})
+	require.False(t, detail.RequestBodyTruncated)
+	require.Equal(t, "keep this", detail.RequestBody["prompt"])
+	require.Equal(t, videoRedacted, detail.RequestBody["images"].([]any)[0])
+}
+
 func TestVideoTaskDiagnosticsSanitizesUpstreamResponseBody(t *testing.T) {
 	task := &VideoTask{
 		Status:       VideoTaskStatusFailed,
@@ -133,7 +144,7 @@ func TestVideoTaskDiagnosticsLimits(t *testing.T) {
 		require.Nil(t, detail.RequestBody)
 		require.False(t, detail.RequestBodyTruncated)
 	}
-	for _, raw := range []string{`{"prompt":"` + strings.Repeat("光", 30000) + `"}`, strings.Repeat(" ", (4<<20)+1)} {
+	for _, raw := range []string{`{"prompt":"` + strings.Repeat("光", 30000) + `"}`, strings.Repeat(" ", VideoDiagnosticsReadLimit+1)} {
 		detail := NewVideoTaskDiagnostics(&VideoTask{RequestBody: []byte(raw)})
 		require.Nil(t, detail.RequestBody)
 		require.True(t, detail.RequestBodyTruncated)
