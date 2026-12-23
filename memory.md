@@ -11,7 +11,7 @@ The safe production path is an image replacement with a Compose override. It doe
 5. If any check fails, recreate the application with the previous backup override. Verify health before deleting anything.
 6. Once the update succeeds, retain the newest backup only. On production, remove old `sub2api-local` application images and run `docker builder prune -af` and `docker image prune -f` to clear build cache and dangling images. Keep the running image and newest backup.
 
-Do not touch `/opt/apps/sub2api/deploy/data`, Docker volumes, `.env`, or `data/config.yaml`. Do not run volume pruning. Cleanup must never remove the running image or the newest rollback backup.
+Do not touch `/opt/apps/sub2api/deploy/data`, Docker volumes, `.env`, or `data/config.yaml`. Never run `docker compose down -v`, `docker volume rm`, `docker volume prune`, or any command that deletes data volumes or user configuration. Cleanup must never remove the running image or the newest rollback backup.
 
 ## 2026-12-23 video reference update
 
