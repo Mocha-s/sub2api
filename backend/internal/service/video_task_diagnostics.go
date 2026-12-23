@@ -14,10 +14,10 @@ import (
 const (
 	// Video requests may contain several inline reference images. Read enough
 	// of the retained request to parse those envelopes before redaction. The
-	// response is still bounded by videoDiagnosticsRequestLimit after inline
-	// media and credentials are removed.
+	// response is still bounded by videoDiagnosticsRequestLimit after
+	// credentials are removed.
 	VideoDiagnosticsReadLimit    = 64 << 20
-	videoDiagnosticsRequestLimit = 64 << 10
+	videoDiagnosticsRequestLimit = VideoDiagnosticsReadLimit
 	videoRedacted                = "[REDACTED]"
 )
 
@@ -339,32 +339,40 @@ func sanitizeVideoFailureCode(code string) string {
 
 // The generic ops sanitizer does not strip signed URLs or inline media.
 func redactVideoRequestValue(value any, fieldName string) any {
+	return redactVideoRequestValueWithContext(value, fieldName, isVideoDiagnosticMediaField(fieldName))
+}
+
+func redactVideoRequestValueWithContext(value any, fieldName string, mediaContext bool) any {
 	switch v := value.(type) {
 	case map[string]any:
 		for k, field := range v {
 			key := auditNormalizeBodyKey(k)
-			if isSensitiveKey(k) || isAuditSensitiveBodyKey(k) || strings.HasSuffix(key, "authorization") ||
-				key == "auth" || key == "inlinedata" || key == "data" ||
-				strings.Contains(key, "base64") || strings.Contains(key, "b64") {
+			childMediaContext := mediaContext || isVideoDiagnosticMediaField(key)
+			preserveInlineData := mediaContext && isVideoDiagnosticInlineDataField(key)
+			if !preserveInlineData && (isSensitiveKey(k) || isAuditSensitiveBodyKey(k) || strings.HasSuffix(key, "authorization") ||
+				key == "auth" || key == "data" ||
+				strings.Contains(key, "base64") || strings.Contains(key, "b64")) {
 				v[k] = videoRedacted
 			} else {
-				v[k] = redactVideoRequestValue(field, key)
+				v[k] = redactVideoRequestValueWithContext(field, key, childMediaContext)
 			}
 		}
 	case []any:
 		for i, child := range v {
-			v[i] = redactVideoRequestValue(child, fieldName)
+			v[i] = redactVideoRequestValueWithContext(child, fieldName, mediaContext)
 		}
 	case string:
 		lower := strings.ToLower(strings.TrimSpace(v))
-		if strings.HasPrefix(lower, "data:") || strings.Contains(lower, ";base64,") {
+		if !mediaContext && (strings.HasPrefix(lower, "data:") || strings.Contains(lower, ";base64,")) {
 			return videoRedacted
 		}
-		switch fieldName {
-		case "image", "video", "audio", "images", "videos", "audios", "inputreference",
-			"referenceimages", "referencevideos", "referenceaudios", "imageurl", "videourl", "audiourl":
-			if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "//") {
-				return videoRedacted
+		if !mediaContext {
+			switch fieldName {
+			case "image", "video", "audio", "images", "videos", "audios", "inputreference",
+				"referenceimages", "referencevideos", "referenceaudios", "imageurl", "videourl", "audiourl":
+				if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "//") {
+					return videoRedacted
+				}
 			}
 		}
 		v = videoURLPattern.ReplaceAllStringFunc(v, func(link string) string {
@@ -379,4 +387,29 @@ func redactVideoRequestValue(value any, fieldName string) any {
 		return videoCredentialPattern.ReplaceAllString(v, videoRedacted)
 	}
 	return value
+}
+
+// Media field names establish a context in which inline image, video, and
+// audio payloads are retained for administrator diagnostics. Credentials still
+// go through the redaction path above.
+func isVideoDiagnosticMediaField(key string) bool {
+	switch key {
+	case "image", "images", "referenceimage", "referenceimages", "inputimage", "inputimages",
+		"imageurl", "imageurls", "referenceimageurl", "referenceimageurls", "firstframe", "lastframe",
+		"video", "videos", "referencevideo", "referencevideos", "videourl", "videourls",
+		"referencevideourl", "referencevideourls", "audio", "audios", "referenceaudio", "referenceaudios",
+		"audiourl", "audiourls", "referenceaudiourl", "referenceaudiourls", "inlinedata":
+		return true
+	default:
+		return false
+	}
+}
+
+func isVideoDiagnosticInlineDataField(key string) bool {
+	switch key {
+	case "data", "b64json":
+		return true
+	default:
+		return false
+	}
 }

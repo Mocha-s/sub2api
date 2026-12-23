@@ -72,38 +72,66 @@ func TestVideoTaskDiagnosticsRedaction(t *testing.T) {
 			"headers":{"X-Api-Key":"omit-1","proxyAuthorization":"Bearer omit-2","Cookie":"omit-3"},
 			"nested":[{"privateKey":"omit-4","key":"omit-5","accessToken":"omit-6","auth":"omit-7"}],
 			"images":["https://user:omit-8@cdn.example/test?X-Amz-Signature=omit-9#omit-10","DATA:image/png;base64,omit-11"],
-			"content":[{"inline_data":{"mime_type":"image/png","data":"omit-12"}},{"b64_json":"omit-13"}],
+			"content":[{"inline_data":{"mime_type":"image/png","data":"omit-12"}},{"images":[{"b64_json":"omit-13"}]}],
+			"b64_json":"omit-top-level",
 			"note":"Bearer omit-14","source":"see https://example.test/a?sig=omit-15",
 			"audio":{"data":"omit-17","format":"wav"},"result_url":"//cdn.example.test/a?sig=omit-18",
 			"comment":"api_key=omit-19","image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABomit-20",
 			"authorization_note":"Authorization: Bearer omit-21",
-			"referenceImages":["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABomit-22","https://cdn.example/a?token=omit-23"]}`),
+		"referenceImages":["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABinline-22","https://cdn.example/a?token=omit-23"]}`),
 		ResponseBody: []byte(`{"status":"failed","fail_reason":"输入内容未通过审核，请调整提示词或参考素材。","unrelated":"safe-detail"}`),
 	}
 	detail := NewVideoTaskDiagnostics(task)
 	require.Equal(t, "输入内容未通过审核，请调整提示词或参考素材。", detail.ErrorMessage)
 	require.Equal(t, "城市夜景", detail.RequestBody["prompt"])
 	require.Equal(t, json.Number("9007199254740993"), detail.RequestBody["seed"])
-	require.Equal(t, []any{"[REDACTED]", "https://cdn.example/a"}, detail.RequestBody["referenceImages"])
+	require.Equal(t, []any{"[REDACTED]", "DATA:image/png;base64,omit-11"}, detail.RequestBody["images"])
+	require.Equal(t, []any{"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABinline-22", "https://cdn.example/a"}, detail.RequestBody["referenceImages"])
+	require.Equal(t, "omit-12", detail.RequestBody["content"].([]any)[0].(map[string]any)["inline_data"].(map[string]any)["data"])
+	require.Equal(t, "omit-13", detail.RequestBody["content"].([]any)[1].(map[string]any)["images"].([]any)[0].(map[string]any)["b64_json"])
+	require.Equal(t, videoRedacted, detail.RequestBody["b64_json"])
+	require.Contains(t, string(mustJSONMarshal(t, detail.RequestBody)), `"headers"`)
 	require.False(t, detail.RequestBodyTruncated)
 	require.Equal(t, "failed", detail.UpstreamResponseBody["status"])
 	require.Equal(t, "输入内容未通过审核，请调整提示词或参考素材。", detail.UpstreamResponseBody["fail_reason"])
 	require.False(t, detail.UpstreamResponseBodyTruncated)
 	out, err := json.Marshal(detail)
 	require.NoError(t, err)
-	require.NotContains(t, string(out), "omit-")
+	require.NotContains(t, string(out), "omit-1\"")
+	require.NotContains(t, string(out), "omit-2\"")
+	require.NotContains(t, string(out), "omit-3\"")
+	require.NotContains(t, string(out), "omit-4\"")
+	require.NotContains(t, string(out), "omit-5\"")
+	require.NotContains(t, string(out), "omit-6\"")
+	require.NotContains(t, string(out), "omit-7\"")
+	require.NotContains(t, string(out), "omit-8\"")
+	require.NotContains(t, string(out), "omit-9\"")
+	require.NotContains(t, string(out), "omit-10\"")
+	require.NotContains(t, string(out), "omit-14\"")
+	require.NotContains(t, string(out), "omit-15\"")
+	require.NotContains(t, string(out), "omit-18\"")
+	require.NotContains(t, string(out), "omit-19\"")
+	require.NotContains(t, string(out), "omit-21\"")
 	require.Equal(t, "success", task.ErrorMessage)
 }
 
 func TestVideoTaskDiagnosticsKeepsLargeInlineAssetEnvelope(t *testing.T) {
 	// A few reference images can make the retained request exceed the old 4 MiB
-	// read limit. The media itself is redacted, while the surrounding JSON stays
-	// available for diagnosis.
+	// read limit. Inline media remains available for administrator diagnostics.
 	raw := []byte(`{"model":"seedance-2.5","images":["data:image/png;base64,` + strings.Repeat("a", 8<<20) + `"],"prompt":"keep this"}`)
 	detail := NewVideoTaskDiagnostics(&VideoTask{RequestBody: raw})
 	require.False(t, detail.RequestBodyTruncated)
 	require.Equal(t, "keep this", detail.RequestBody["prompt"])
-	require.Equal(t, videoRedacted, detail.RequestBody["images"].([]any)[0])
+	images := detail.RequestBody["images"].([]any)
+	require.Len(t, images, 1)
+	require.Len(t, images[0].(string), len("data:image/png;base64,")+8<<20)
+}
+
+func mustJSONMarshal(t *testing.T, value any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	require.NoError(t, err)
+	return raw
 }
 
 func TestVideoTaskDiagnosticsSanitizesUpstreamResponseBody(t *testing.T) {
@@ -144,7 +172,7 @@ func TestVideoTaskDiagnosticsLimits(t *testing.T) {
 		require.Nil(t, detail.RequestBody)
 		require.False(t, detail.RequestBodyTruncated)
 	}
-	for _, raw := range []string{`{"prompt":"` + strings.Repeat("光", 30000) + `"}`, strings.Repeat(" ", VideoDiagnosticsReadLimit+1)} {
+	for _, raw := range []string{strings.Repeat(" ", VideoDiagnosticsReadLimit+1)} {
 		detail := NewVideoTaskDiagnostics(&VideoTask{RequestBody: []byte(raw)})
 		require.Nil(t, detail.RequestBody)
 		require.True(t, detail.RequestBodyTruncated)
