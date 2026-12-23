@@ -151,7 +151,8 @@ func (a *megaAiVideoAdapter) openAIProvider() (*openAICompatibleVideoProvider, e
 
 // megaAiCreateBody normalises the request for MegaAi:
 // duration/seconds/duration_seconds → integer duration; ratio/aspect_ratio → ratio;
-// resolution, seed, reference* fields passed through unchanged.
+// resolution and seed are normalised, and image aliases are emitted as the
+// documented referenceImages field.
 func megaAiCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 	payload, err := seedanceRawPayload(body)
 	if err != nil {
@@ -214,8 +215,8 @@ func megaAiCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 			}
 		}
 	}
-	for _, key := range []string{"resolution", "seed", "referenceImages", "referenceVideos", "referenceAudios",
-		"content", "images", "videos", "audios"} {
+	for _, key := range []string{"resolution", "seed", "referenceVideos", "referenceAudios",
+		"content", "videos", "audios"} {
 		if raw := payload[key]; len(raw) > 0 {
 			v, err := seedanceRawValue(raw)
 			if err != nil {
@@ -224,8 +225,36 @@ func megaAiCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 			out[key] = v
 		}
 	}
+	if referenceImages, present, err := megaAiReferenceImages(payload); err != nil {
+		return nil, err
+	} else if present {
+		out["referenceImages"] = referenceImages
+	}
 	if strings.EqualFold(strings.TrimSpace(upstreamModel), "minimax-h3-f-fast") && out["resolution"] == "768p" {
 		return nil, invalidVideoTaskRequest(unsupportedVideo768pMessage)
 	}
 	return json.Marshal(out)
+}
+
+// megaAiReferenceImages emits the documented referenceImages field for both
+// unified image aliases. When both aliases are present, the canonical
+// referenceImages values come first and images values are appended in order.
+// Values, including duplicate URLs, are retained so prompt references keep
+// their caller-provided indexes and no image is silently dropped.
+func megaAiReferenceImages(payload map[string]json.RawMessage) ([]string, bool, error) {
+	merged := make([]string, 0)
+	present := false
+	for _, key := range []string{"referenceImages", "images"} {
+		raw, exists := payload[key]
+		if !exists {
+			continue
+		}
+		present = true
+		var values []string
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return nil, false, invalidVideoTaskRequest("%s must be an array of image URLs", key)
+		}
+		merged = append(merged, values...)
+	}
+	return merged, present, nil
 }

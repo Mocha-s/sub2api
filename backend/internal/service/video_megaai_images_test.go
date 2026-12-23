@@ -84,7 +84,8 @@ func TestMegaAiDispatchUploadsInlineImagesBeforeSending(t *testing.T) {
 					var body map[string]any
 					require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
 					require.Len(t, storage.saved, 1)
-					require.Equal(t, "https://cdn.test/"+storage.saved[0].key, body["images"].([]any)[0])
+					require.Equal(t, "https://cdn.test/"+storage.saved[0].key, body["referenceImages"].([]any)[0])
+					require.NotContains(t, body, "images")
 					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"upstream","status":"queued"}`))}, nil
 				})}},
 			}
