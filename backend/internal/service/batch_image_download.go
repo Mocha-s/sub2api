@@ -640,7 +640,7 @@ func batchImageZipErrorsFromItems(items []*BatchImageItem) []batchImageZipError 
 		}
 		out = append(out, batchImageZipError{
 			CustomID: item.CustomID,
-			Code:     batchImageDerefString(item.ErrorCode),
+			Code:     sanitizeVideoFailureText(batchImageDerefString(item.ErrorCode)),
 			Message:  sanitizeBatchImagePublicMessage(batchImageDerefString(item.ErrorMessage)),
 		})
 	}

@@ -419,3 +419,92 @@ func TestTaskLogRepository_ListMergesVideoAndBatchImage(t *testing.T) {
 	require.NotNil(t, rows)
 	require.Empty(t, rows)
 }
+
+func TestTaskLogRepositoryRecoverRedactedVideoFailure(t *testing.T) {
+	f := newVideoSettlementFixture(t, false, false)
+	repo := NewTaskLogRepository(integrationDB)
+	for _, tc := range []struct{ payload, want string }{
+		{`{"status":"failed","error":{"message":"provider error: {\"error\":{\"message\":\"视频生成超时，请稍后重试。\"},\"token\":\"omit-token\"}"}}`, "视频生成超时，请稍后重试。"},
+		{`{"status":"FAILED","fail_reason":"审核失败"}`, "审核失败"},
+		{`{"message":"success","data":{"status":"FAILED","fail_reason":"请调整提示词"}}`, "请调整提示词"},
+		{`{"data":{"status":"running","message":"not final"}}`, "Video provider did not return a failure reason."},
+	} {
+		_, err := integrationDB.ExecContext(t.Context(), `UPDATE video_tasks SET status='failed',provider_status='failed',
+			error_message='[REDACTED]', upstream_response=$2::jsonb, upstream_response_body=$3 WHERE public_task_id=$1`, f.publicID, tc.payload, []byte(tc.payload))
+		require.NoError(t, err)
+		rows, _, err := repo.List(t.Context(), pagination.PaginationParams{Page: 1, PageSize: 10}, service.TaskLogFilter{TaskID: f.publicID, ViewerID: f.userID})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		rows[0].RedactForUser()
+		require.Equal(t, tc.want, rows[0].ErrorMessage)
+		detail, err := repo.AdminVideoDiagnostics(t.Context(), f.publicID)
+		require.NoError(t, err)
+		require.Equal(t, rows[0].ErrorMessage, detail.ErrorMessage)
+	}
+}
+
+func TestTaskLogImageFailureReasons(t *testing.T) {
+	f := newVideoSettlementFixture(t, false, false)
+	repo := NewTaskLogRepository(integrationDB)
+	image, batch := "img_"+uuid.NewString(), "batch_"+uuid.NewString()
+	_, err := integrationDB.ExecContext(t.Context(), `INSERT INTO image_task_logs
+	(task_id,user_id,api_key_id,request_mode,status,created_at,finished_at,deadline_at,error_message,upstream_response_body,upstream_status_code)
+	VALUES($1,$2,$3,'sync','failed',now(),now(),now(),'Upstream rate limit exceeded, please retry later',$4,429)`, image, f.userID, f.apiKeyID, []byte(`{"error":{"message":"请求过于频繁，请在一分钟后重试。"},"token":"omit-token"}`))
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(t.Context(), `INSERT INTO batch_image_jobs
+	(batch_id,user_id,api_key_id,provider,model,status,item_count,success_count,fail_count,finished_at)
+	VALUES($1,$2,$3,'vertex','imagen','completed',4,1,3,now())`, batch, f.userID, f.apiKeyID)
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(t.Context(), `INSERT INTO batch_image_items(job_id,custom_id,status,error_message) VALUES
+	($1,'a','success','ignore'),($1,'generic','failed','upstream provider operation failed'),
+	($1,'invalid','failed','provider: {"message":"success"}'),($1,'b','failed','provider: {"error":{"message":"参考图审核失败"},"token":"omit-key"}')`, batch)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		id, want string
+		result   bool
+	}{{image, "请求过于频繁，请在一分钟后重试。", false}, {batch, "参考图审核失败", true}} {
+		rows, _, err := repo.List(t.Context(), pagination.PaginationParams{Page: 1, PageSize: 10}, service.TaskLogFilter{ViewerID: f.userID, TaskID: tc.id})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		rows[0].RedactForUser()
+		require.Equal(t, tc.want, rows[0].ErrorMessage)
+		require.Equal(t, tc.result, rows[0].HasResult)
+	}
+
+	_, err = integrationDB.ExecContext(t.Context(), `UPDATE batch_image_jobs SET status='failed', last_error_message='{"error":{"message":"整批素材格式不支持"}}' WHERE batch_id=$1`, batch)
+	require.NoError(t, err)
+	rows, _, err := repo.List(t.Context(), pagination.PaginationParams{Page: 1, PageSize: 10}, service.TaskLogFilter{TaskID: batch})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	rows[0].RedactForList()
+	require.Equal(t, "整批素材格式不支持", rows[0].ErrorMessage)
+	require.False(t, rows[0].HasResult)
+}
+
+func TestTaskLogImageHistoricalMismatchedAttempt(t *testing.T) {
+	f := newVideoSettlementFixture(t, false, false)
+	id := "img_" + uuid.NewString()
+	_, err := integrationDB.ExecContext(t.Context(), `INSERT INTO image_task_logs
+	(task_id,user_id,api_key_id,request_mode,status,created_at,finished_at,deadline_at,error_message,upstream_response_body,upstream_status_code)
+	VALUES($1,$2,$3,'sync','failed',now(),now(),now(),'Upstream request failed',$4,429)`, id, f.userID, f.apiKeyID, []byte(`{"error":{"message":"first account limited"}}`))
+	require.NoError(t, err)
+	rows, _, err := NewTaskLogRepository(integrationDB).List(t.Context(), pagination.PaginationParams{Page: 1, PageSize: 5}, service.TaskLogFilter{TaskID: id, ViewerID: f.userID})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "Upstream request failed", rows[0].ErrorMessage)
+}
+
+func TestTaskLogImageFinalSaveClearsEarlierAttempt(t *testing.T) {
+	f := newVideoSettlementFixture(t, false, false)
+	repo := NewImageTaskLogRepository(integrationDB)
+	now := time.Now()
+	entry := &service.ImageTaskLogEntry{TaskID: "img_" + uuid.NewString(), UserID: f.userID, APIKeyID: f.apiKeyID, RequestMode: "sync", Status: "processing", ItemCount: 1, CreatedAt: now, DeadlineAt: now.Add(time.Minute), UpstreamStatusCode: 429, UpstreamResponseBody: []byte(`{"error":{"message":"limited"}}`)}
+	require.NoError(t, repo.Save(t.Context(), entry))
+	entry.UpstreamStatusCode, entry.UpstreamResponseBody = 0, nil
+	entry.Status, entry.FinishedAt, entry.ErrorMessage = "failed", &now, "Upstream request failed"
+	require.NoError(t, repo.Save(t.Context(), entry))
+	detail, err := repo.AdminDiagnostics(t.Context(), entry.TaskID)
+	require.NoError(t, err)
+	require.Zero(t, detail.UpstreamStatusCode)
+	require.Empty(t, detail.UpstreamResponseBody)
+}

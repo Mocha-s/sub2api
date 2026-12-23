@@ -277,6 +277,7 @@ type UsageLogFilters struct {
 	GroupID           int64
 	ExcludeCanvasKeys bool
 	RequestID         string
+	StudioChargeRef   string
 	Model             string
 	// ModelFilterSource controls how Model is matched. Empty preserves raw usage_logs.model semantics.
 	ModelFilterSource     string

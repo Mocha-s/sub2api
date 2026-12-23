@@ -1,20 +1,20 @@
 <template>
   <!-- 后台内嵌形态:?embedded=1 且已登录,套完整后台布局 -->
   <AppLayout v-if="isEmbedded">
-    <ModelPlazaContent :response="data" :loading="loading" :error="loadFailed" embedded />
+    <ModelPlazaContent v-bind="content" embedded @load="load" />
   </AppLayout>
 
   <!-- 独立形态:自带导航条(logo/站名 + 登录/回后台) -->
   <div v-else class="min-h-screen bg-gray-50 dark:bg-dark-950">
     <PlazaNavBar />
     <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      <ModelPlazaContent :response="data" :loading="loading" :error="loadFailed" />
+      <ModelPlazaContent v-bind="content" @load="load" />
     </main>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import PlazaNavBar from '@/components/modelPlaza/PlazaNavBar.vue'
@@ -48,16 +48,31 @@ const data = computed(() => {
 })
 const loading = ref(true)
 const loadFailed = ref(false)
+const content = computed(() => ({
+  response: data.value,
+  loading: loading.value,
+  error: loadFailed.value
+}))
 
-onMounted(async () => {
-  // 独立形态导航条需要站点名/Logo;有 __APP_CONFIG__ 注入时同步命中缓存。
-  void appStore.fetchPublicSettings()
+let request: AbortController | undefined
+async function load() {
+  request?.abort()
+  request = new AbortController()
+  const { signal } = request
+  response.value = null
+  loading.value = true
+  loadFailed.value = false
   try {
-    response.value = await getModelPlaza()
+    const result = await getModelPlaza({ signal })
+    if (!signal.aborted) response.value = result
   } catch {
-    loadFailed.value = true
+    if (!signal.aborted) loadFailed.value = true
   } finally {
-    loading.value = false
+    if (!signal.aborted) loading.value = false
   }
-})
+}
+
+watch(() => authStore.isAuthenticated ? authStore.user?.id : null, load, { immediate: true })
+onMounted(() => { void appStore.fetchPublicSettings() })
+onBeforeUnmount(() => request?.abort())
 </script>

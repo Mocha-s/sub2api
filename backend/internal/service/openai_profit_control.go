@@ -289,7 +289,17 @@ func newProfitControlGate(ctx context.Context, group, billingGroup *Group, prici
 		pricingAt: pricingAt,
 	}
 	if userID > 0 && billingGroup.Platform == PlatformComposite && billingGroup.DynamicRateBillingEnabled {
-		gate.managedFactor = &factor
+		// An explicit team rate is the complete customer-facing multiplier. In
+		// that case managed-account pricing must not widen the admission limit
+		// beyond the threshold used by settlement.
+		teamOverrideApplied := false
+		if teamID > 0 {
+			_, teamOverrideApplied = lookup.teamDynamicRateOverride(ctx, userID, billingGroup, target)
+		}
+		if !teamOverrideApplied {
+			managedFactor := factor
+			gate.managedFactor = &managedFactor
+		}
 	}
 	return gate
 }

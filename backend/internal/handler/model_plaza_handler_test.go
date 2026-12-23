@@ -116,11 +116,11 @@ func TestPlazaDynamicUserRate(t *testing.T) {
 	g := service.PlazaGroup{ID: 41, RateMultiplier: .8, Models: []service.PlazaModel{
 		{Name: "dynamic", RateMultiplier: testPtr(.15)},
 	}}
-	dto := toModelPlazaGroupDTO(&g, map[int64]float64{41: .8})
+	dto := toModelPlazaGroupDTO(&g, map[int64]float64{41: .8}, false)
 	require.InDelta(t, .12, *dto.Models[0].RateMultiplier, 1e-12)
-	require.Equal(t, .15, *toModelPlazaGroupDTO(&g, nil).Models[0].RateMultiplier)
+	require.Equal(t, .15, *toModelPlazaGroupDTO(&g, nil, false).Models[0].RateMultiplier)
 	g.Models[0].RateMultiplier = testPtr(.123456789)
-	dto = toModelPlazaGroupDTO(&g, map[int64]float64{41: .8})
+	dto = toModelPlazaGroupDTO(&g, map[int64]float64{41: .8}, false)
 	require.Equal(t, *g.Models[0].RateMultiplier*.8, *dto.Models[0].RateMultiplier)
 }
 
@@ -137,7 +137,7 @@ func TestPlazaDynamicCompositeUsesEachModelTargetRate(t *testing.T) {
 		{map[int64]float64{19: 1.51, 20: 5, 21: 9, 41: 2}, map[string]float64{"video-per-request": 1.51, "video-per-second": 3, "zero-base": .4}},
 		{map[int64]float64{19: 0, 41: 2}, map[string]float64{"video-per-request": 0, "video-per-second": .6, "zero-base": .4}},
 	} {
-		dto := toModelPlazaGroupDTO(&g, tc.rates)
+		dto := toModelPlazaGroupDTO(&g, tc.rates, false)
 		require.Equal(t, 2., *dto.UserRateMultiplier)
 		got := make(map[string]float64)
 		for _, m := range dto.Models {
@@ -167,7 +167,7 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	}
 
 	// 有专属倍率:user_rate_multiplier 序列化输出
-	dto := toModelPlazaGroupDTO(&g, map[int64]float64{2: 0.5})
+	dto := toModelPlazaGroupDTO(&g, map[int64]float64{2: 0.5}, false)
 	raw, err := json.Marshal(dto)
 	require.NoError(t, err)
 	var decoded map[string]any
@@ -206,7 +206,7 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	require.False(t, hasTimePricing, "无分时时不输出 time_pricing")
 
 	// 无专属倍率:user_rate_multiplier 整个字段省略
-	dtoNoRate := toModelPlazaGroupDTO(&g, nil)
+	dtoNoRate := toModelPlazaGroupDTO(&g, nil, false)
 	rawNoRate, err := json.Marshal(dtoNoRate)
 	require.NoError(t, err)
 	var decodedNoRate map[string]any
@@ -246,7 +246,7 @@ func TestToModelPlazaGroupDTO_LongContextTiersAndBasis(t *testing.T) {
 		}},
 	}
 
-	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil))
+	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil, false))
 	require.NoError(t, err)
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
@@ -288,7 +288,7 @@ func TestToModelPlazaGroupDTO_TimePricing(t *testing.T) {
 			}},
 		}},
 	}
-	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil))
+	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil, false))
 	require.NoError(t, err)
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
@@ -363,12 +363,13 @@ func (plazaRatesRepo) GetByUserID(_ context.Context, userID int64) (map[int64]fl
 
 type plazaMemberRepo struct {
 	service.UserRepository
+	extraAllowedGroups []int64
 }
 
-func (plazaMemberRepo) GetByID(_ context.Context, userID int64) (*service.User, error) {
+func (r plazaMemberRepo) GetByID(_ context.Context, userID int64) (*service.User, error) {
 	user := &service.User{ID: userID, RestrictPublicGroups: true}
 	if userID == 1 {
-		user.AllowedGroups = []int64{41}
+		user.AllowedGroups = append([]int64{41}, r.extraAllowedGroups...)
 	}
 	return user, nil
 }
@@ -407,7 +408,7 @@ func TestModelPlazaHandler_DynamicPersonalAndTeamKey(t *testing.T) {
 	team := request()
 	require.NotNil(t, team.UserRateMultiplier)
 	require.Equal(t, .5, *team.UserRateMultiplier)
-	require.InDelta(t, .2, *team.Models[0].RateMultiplier, 1e-12)
+	require.InDelta(t, .5, *team.Models[0].RateMultiplier, 1e-12)
 	key.Team = nil
 	missingOwner := request()
 	require.Nil(t, missingOwner.UserRateMultiplier)
@@ -577,16 +578,55 @@ func TestToModelPlazaGroupDTO_ProjectedTargetUserRateMultiplierParity(t *testing
 	}
 
 	// Target override (userRates[12] = 1.5) must populate dto.UserRateMultiplier = 1.5 and model rate = 1.5.
-	dtoTarget := toModelPlazaGroupDTO(&group, map[int64]float64{12: 1.5})
+	dtoTarget := toModelPlazaGroupDTO(&group, map[int64]float64{12: 1.5}, false)
 	require.NotNil(t, dtoTarget.UserRateMultiplier)
 	require.InDelta(t, 1.5, *dtoTarget.UserRateMultiplier, 1e-9)
 	require.NotNil(t, dtoTarget.Models[0].RateMultiplier)
 	require.InDelta(t, 1.5, *dtoTarget.Models[0].RateMultiplier, 1e-9)
 
 	// Hidden-group factor override (userRates[901] = 0.8) must scale both dto.UserRateMultiplier and model rate to 1.6 (2.0 * 0.8), never 0.8.
-	dtoHidden := toModelPlazaGroupDTO(&group, map[int64]float64{901: 0.8})
+	dtoHidden := toModelPlazaGroupDTO(&group, map[int64]float64{901: 0.8}, false)
 	require.NotNil(t, dtoHidden.UserRateMultiplier)
 	require.InDelta(t, 1.6, *dtoHidden.UserRateMultiplier, 1e-9)
 	require.NotNil(t, dtoHidden.Models[0].RateMultiplier)
 	require.InDelta(t, 1.6, *dtoHidden.Models[0].RateMultiplier, 1e-9)
+}
+
+func TestModelPlazaHandler_PersonalKeyDoesNotInheritTeamQuote(t *testing.T) {
+	group := service.Group{ID: 41, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 2}
+	unboundVisibleGroup := service.Group{ID: 42, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 3}
+	channel := service.Channel{ID: 1, Status: service.StatusActive, GroupIDs: []int64{group.ID}, ModelPricing: []service.ChannelModelPricing{{
+		Platform: group.Platform, Models: []string{"model"}, BillingMode: service.BillingModeToken, InputPrice: testPtr(3e-6),
+	}}}
+	unboundChannel := service.Channel{ID: 2, Status: service.StatusActive, GroupIDs: []int64{unboundVisibleGroup.ID}, ModelPricing: []service.ChannelModelPricing{{
+		Platform: unboundVisibleGroup.Platform, Models: []string{"unbound-model"}, BillingMode: service.BillingModeToken, InputPrice: testPtr(2e-6),
+	}}}
+	plaza := service.NewModelPlazaService(plazaVaryChannelRepo{channels: []service.Channel{channel, unboundChannel}},
+		plazaVaryGroupRepo{groups: []service.Group{group, unboundVisibleGroup}}, nil, nil, nil, nil)
+	cfg := &config.Config{}
+	keys := service.NewAPIKeyService(nil, plazaMemberRepo{extraAllowedGroups: []int64{unboundVisibleGroup.ID}}, nil, &canvasHandlerSubRepo{}, plazaRatesRepo{}, nil, cfg)
+	keys.SetTeamAuthDependencies(&plazaTeamRepo{teams: []service.TeamSummary{{
+		ID: 9, Name: "Studio", OwnerUserID: 2, Status: service.TeamStatusActive,
+		MyStatus: service.TeamMemberStatusActive, TeamPaymentEnabled: true,
+	}}}, service.NewSettingService(teamHandlerSettingRepo{}, cfg))
+	h := NewModelPlazaHandler(plaza, keys, service.NewSettingService(plazaVarySettingRepo{}, cfg))
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/model-plaza", nil)
+	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+	c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{UserID: 1, GroupID: &group.ID})
+	h.Get(c)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp struct{ Data modelPlazaResponse }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Zero(t, resp.Data.PricingTeamID)
+	require.Empty(t, resp.Data.PricingTeams)
+	require.Len(t, resp.Data.Groups, 1)
+	require.Equal(t, group.ID, resp.Data.Groups[0].ID)
+	require.NotNil(t, resp.Data.Groups[0].UserRateMultiplier)
+	require.Equal(t, .8, *resp.Data.Groups[0].UserRateMultiplier)
 }

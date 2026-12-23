@@ -11,7 +11,7 @@ Status: Frozen for implementation across `sub2api` (`feat/canvas-hidden-groups`)
 
 ---
 
-## 2. Sub2API Schema & Migration (`270_canvas_hidden_groups_and_managed_keys.sql`)
+## 2. Sub2API Schema & Migration (`272_canvas_hidden_groups_and_managed_keys.sql`)
 
 ### `groups` table
 - `hidden_from_users BOOLEAN NOT NULL DEFAULT FALSE`

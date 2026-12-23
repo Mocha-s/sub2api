@@ -213,6 +213,7 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 	if err != nil {
 		return nil, err
 	}
+	req.RequestHash = studioRequestHash(ctx, params.APIKey.TeamID, req.RequestHash)
 	requestedModel := videoTaskRequestedModel(ctx, req.Model)
 	idempotencyKey := strings.TrimSpace(params.IdempotencyKey)
 	if idempotencyKey != "" {
@@ -1239,7 +1240,7 @@ func (s *VideoTaskService) ReplayAcceptedExclusive(ctx context.Context, params V
 		projected.Status, projected.ProviderStatus, projected.ResponseBody = update.Status, update.ProviderStatus, update.ResponseBody
 		task = &projected
 	}
-	if task.RequestHash != fmt.Sprintf("%x", sha256.Sum256(params.Body)) || videoTaskMetadataString(task.Metadata, VideoTaskEndpointMetadataKey) != normalizeVideoTaskEndpoint(params.Endpoint) {
+	if task.RequestHash != studioRequestHash(ctx, key.TeamID, HashUsageRequestPayload(params.Body)) || videoTaskMetadataString(task.Metadata, VideoTaskEndpointMetadataKey) != normalizeVideoTaskEndpoint(params.Endpoint) {
 		return nil, ErrVideoTaskIdempotencyConflict
 	}
 	body, err := rewriteVideoTaskResponseBody(task)
@@ -1271,7 +1272,7 @@ func (s *VideoTaskService) videoTaskReplayResult(ctx context.Context, existing *
 		(offer.SalesGroup == nil || existing.GroupID != offer.SalesGroup.ID || params.User == nil || existing.UserID != params.User.ID || existing.UserDeletedAt != nil) {
 		return nil, ErrVideoTaskNotFound
 	}
-	if err := validateVideoTaskIdempotencyReplay(existing, requestHash, endpoint, body); err != nil {
+	if err := validateVideoTaskIdempotencyReplay(existing, requestHash, endpoint, body, params.APIKey.TeamID == nil || StudioChargeRefFromContext(ctx) == ""); err != nil {
 		return nil, err
 	}
 	_, priced := videoTaskQuoteFromMetadata(existing.Metadata)
@@ -1547,11 +1548,11 @@ func videoTaskCreateMetadata(req *VideoTaskCreateEnvelope, account *Account, req
 	return metadata
 }
 
-func validateVideoTaskIdempotencyReplay(existing *VideoTask, requestHash string, endpoint string, body []byte) error {
+func validateVideoTaskIdempotencyReplay(existing *VideoTask, requestHash string, endpoint string, body []byte, allowLegacy bool) error {
 	endpoint = normalizeVideoTaskEndpoint(endpoint)
 	existingEndpoint := videoTaskMetadataString(existing.Metadata, VideoTaskEndpointMetadataKey)
 	if existingEndpoint == "" {
-		if legacyVideoGenerationsRequestHashMatches(existing, endpoint, body) {
+		if allowLegacy && legacyVideoGenerationsRequestHashMatches(existing, endpoint, body) {
 			return nil
 		}
 		existingEndpoint = VideoTaskEndpointVideos

@@ -212,7 +212,7 @@ func TestCangyuanMidjourneyMultipart(t *testing.T) {
 	w := multipart.NewWriter(&buf)
 	require.NoError(t, w.WriteField("model", "midjourney"))
 	require.NoError(t, w.WriteField("prompt", "cat --iw 2 --aspect 3:4"))
-	require.NoError(t, w.WriteField("size", "1024x1024"))
+	require.NoError(t, w.WriteField("size", "3:4"))
 	require.NoError(t, w.WriteField("speed", "fast"))
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Disposition", `form-data; name="image"; filename="input.png"`)
@@ -227,7 +227,7 @@ func TestCangyuanMidjourneyMultipart(t *testing.T) {
 	require.Equal(t, "https://direct-api.cangyuansuanli.cn/v1/images/generations", up.reqs[0].URL.String())
 	require.Equal(t, "application/json", up.reqs[0].Header.Get("Content-Type"))
 	got := gjson.ParseBytes(up.bodies[0])
-	require.Equal(t, "cat --iw 2 --aspect 3:4", got.Get("prompt").String())
+	require.Equal(t, "cat --iw 2", got.Get("prompt").String())
 	require.Equal(t, "fast", got.Get("speed").String())
 	require.Equal(t, "data:image/png;base64,"+base64.StdEncoding.EncodeToString(pngBytes.Bytes()), got.Get("images.0").String())
 }

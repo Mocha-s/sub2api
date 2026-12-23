@@ -251,6 +251,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if parent == nil {
 		return base
 	}
+	base = service.WithStudioChargeRef(base, service.StudioChargeRefFromContext(parent))
 	base = service.WithInflightReservation(base, service.InflightReservationFromContext(parent))
 	if offer := service.ExclusiveMediaFromContext(parent); offer != nil {
 		base = service.WithExclusiveMediaOffer(base, offer)

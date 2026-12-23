@@ -677,6 +677,7 @@ export default {
     },
     title: 'Model Plaza',
     description: 'Browse available models and pricing by group',
+    teamRateHint: 'Standard groups use the rates for team “{name}”.',
     loading: 'Loading...',
     empty: 'No groups to display',
     loadFailed: 'Failed to load model plaza',

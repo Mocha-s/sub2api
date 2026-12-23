@@ -125,6 +125,15 @@ describe('task log user filter', () => {
 })
 
 describe('task details and diagnostics', () => {
+  it.each([false, true])('shows the failure reason in the status column without querying diagnostics (admin=%s)', async admin => {
+    const reason = '输入内容未通过审核，请调整提示词或参考素材。'
+    get.mockResolvedValueOnce(page([task({ status: 'failed', raw_status: 'failed', has_result: false, error_message: reason })]))
+    render(admin)
+    await flushPromises()
+    expect(wrapper!.get('.task-list .state').text()).toContain(reason)
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
   it('loads only the encoded detail path and preserves the row, zero values and final bill', async () => {
     get.mockResolvedValueOnce(page([task({
       task_id: 't/a #', status: 'failed', raw_status: 'failed', has_result: false, error_message: 'Timeout'
@@ -595,6 +604,23 @@ describe('task log results', () => {
 })
 
 describe('task list', () => {
+  it.each([false, true])('displays image and batch failure reasons without losing the partial download (admin=%s)', async admin => {
+    get.mockResolvedValueOnce(page([
+      task({ type: 'image', task_id: 'img_1', status: 'failed', raw_status: 'failed', has_result: false, error_message: '请求过于频繁' }),
+      task({ type: 'batch_image', task_id: 'batch_1', item_count: 2, success_count: 1, fail_count: 1, error_message: '参考图审核失败' }),
+      task({ type: 'batch_image', task_id: 'batch_2', status: 'failed', raw_status: 'failed', has_result: false, error_message: '分辨率不支持' })
+    ]))
+    render(admin)
+    await flushPromises()
+    const rows = wrapper!.findAll('.task-list > li')
+    expect(rows[0].get('.state').text()).toContain('请求过于频繁')
+    expect(rows[1].get('.state').text()).toContain('taskLogs.batchFailedCount')
+    expect(rows[1].get('.state').text()).toContain('参考图审核失败')
+    expect(rows[1].get('.actions').text()).toContain('taskLogs.download')
+    expect(rows[2].get('.state').text()).toContain('分辨率不支持')
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
   it('shows concise resolution and generation or batch counts beside each task type', async () => {
     get.mockResolvedValueOnce(page([
       task({ resolution: '720p', seconds: 8 }),

@@ -365,19 +365,19 @@
             <span
               v-if="period"
               class="font-bold text-primary-600 dark:text-primary-400"
-              :title="t('modelPlaza.table.timePricingRateHint', { rate: rateFor(m), multiplier: period.multiplier })"
-              >{{ Number(periodRate(m, period).toPrecision(12)) }}x</span
+              :title="t('modelPlaza.table.timePricingRateHint', { rate: displayRate(rateFor(m)), multiplier: period.multiplier })"
+              >{{ displayRate(periodRate(m, period)) }}x</span
             >
             <span
               v-else-if="usesIndependentMediaRate(m)"
               class="font-bold text-gray-700 dark:text-gray-300"
-              >{{ requestRate(m) }}x</span
+              >{{ displayRate(requestRate(m)) }}x</span
             >
             <template v-else-if="hasCustomRate && m.rate_multiplier == null">
               <span class="mr-1 text-gray-400 line-through dark:text-dark-500">{{ rateMultiplier }}x</span>
-              <span class="font-bold text-primary-600 dark:text-primary-400">{{ effectiveRate }}x</span>
+              <span class="font-bold text-primary-600 dark:text-primary-400">{{ displayRate(effectiveRate) }}x</span>
             </template>
-            <span v-else class="font-bold text-gray-700 dark:text-gray-300">{{ rateFor(m) }}x</span>
+            <span v-else class="font-bold text-gray-700 dark:text-gray-300">{{ displayRate(rateFor(m)) }}x</span>
           </td>
         </tr>
       </tbody>
@@ -488,7 +488,11 @@ const rows = computed<PlazaRow[]>(() =>
   })
 )
 
-/** 动态报价由接口叠加专属倍率，页面只追加时段倍率。 */
+function displayRate(rate: number): number {
+  return Number(rate.toPrecision(12))
+}
+
+/** 接口返回的逐模型倍率是标准时段的最终倍率，页面只追加时段倍率。 */
 function rateFor(m: PlazaModel): number {
   return m.rate_multiplier ?? effectiveRate.value
 }

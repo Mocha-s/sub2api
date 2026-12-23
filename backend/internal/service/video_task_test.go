@@ -298,3 +298,32 @@ func TestNormalizeVideoTaskRequestBodyPutsVideoFilesInVideos(t *testing.T) {
 		t.Fatal("multipart video file must be priced as a reference video")
 	}
 }
+
+func TestNormalizeVideoTaskRequestBodyPreservesURLReferenceFields(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	references := []struct {
+		name  string
+		value string
+	}{
+		{"images", "https://cdn.example/reference.png?sig=abc"},
+		{"images", "https://cdn.example/second.png"},
+		{"video[]", "https://cdn.example/reference.mp4"},
+		{"audio[]", "https://cdn.example/reference.mp3"},
+	}
+	for _, reference := range references {
+		require.NoError(t, writer.WriteField(reference.name, reference.value))
+	}
+	require.NoError(t, writer.Close())
+
+	normalized, _, err := NormalizeVideoTaskRequestBody(body.Bytes(), writer.FormDataContentType())
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(normalized, &payload))
+	require.Equal(t, []any{
+		"https://cdn.example/reference.png?sig=abc",
+		"https://cdn.example/second.png",
+	}, payload["images"])
+	require.Equal(t, []any{"https://cdn.example/reference.mp4"}, payload["videos"])
+	require.Equal(t, []any{"https://cdn.example/reference.mp3"}, payload["audios"])
+}

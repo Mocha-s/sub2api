@@ -918,6 +918,8 @@ func redactSensitiveJSON(v any) any {
 			out = append(out, redactSensitiveJSON(vv))
 		}
 		return out
+	case string:
+		return sanitizeHussMappedModelError(t)
 	default:
 		return v
 	}
@@ -1135,6 +1137,7 @@ func sanitizeErrorBodyForStorage(raw string, maxBytes int) (sanitized string, tr
 	if raw == "" {
 		return "", false
 	}
+	raw = sanitizeHussMappedModelError(raw)
 
 	// Prefer JSON-safe sanitization when possible.
 	if out, trunc, _ := sanitizeAndTrimJSONPayload([]byte(raw), maxBytes); out != "" {

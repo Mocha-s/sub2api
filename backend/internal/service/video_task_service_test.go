@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -2075,6 +2077,17 @@ func TestExclusiveVideoReplayOnlyReturnsAcceptedOwnedTaskWithoutSideEffects(t *t
 	got, err = replay(ctx, params)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"id":"task_public","status":"queued"}`, string(got.ResponseBody))
+	key.TeamID = i64p(7)
+	withRef := WithStudioChargeRef(ctx, "video.A")
+	_, err = replay(withRef, params)
+	require.ErrorIs(t, err, ErrVideoTaskIdempotencyConflict)
+	task.RequestHash = HashUsageRequestPayload([]byte(req.RequestHash + "|studio:video.A"))
+	got, err = replay(withRef, params)
+	require.NoError(t, err)
+	require.Equal(t, task.PublicTaskID, got.Task.PublicTaskID)
+	_, err = replay(ctx, params)
+	require.ErrorIs(t, err, ErrVideoTaskIdempotencyConflict)
+	key.TeamID, task.RequestHash = nil, req.RequestHash
 	deletedAt := now
 	task.UserDeletedAt = &deletedAt
 	got, err = replay(ctx, params)
@@ -3041,4 +3054,50 @@ func TestVideoTaskProviderSuccessRequiresOutputReference(t *testing.T) {
 	require.True(t, videoTaskHasOutputReference([]byte(`{"status":"completed","result":{"video_url":"https://cdn.example/video.mp4"}}`), nil))
 	require.True(t, videoTaskHasOutputReference(nil, map[string]any{"result_url": "https://cdn.example/video.mp4"}))
 	require.True(t, videoTaskHasOutputReference(nil, map[string]any{"video_url": "https://cdn.example/video.mp4"}))
+}
+
+func TestStudioChargeRefVideoReplay(t *testing.T) {
+	repo := newFakeVideoTaskRepository(nil)
+	body := []byte(`{"model":"video-ds-2.0-fast","prompt":"city"}`)
+	key := videoTaskTestAPIKey()
+	teamID := int64(7)
+	key.TeamID = &teamID
+	repo.seedTask(&VideoTask{
+		PublicTaskID: "task_existing", UserID: key.UserID, APIKeyID: key.ID, RequestHash: HashUsageRequestPayload([]byte(fmt.Sprintf("%x|studio:video.A", sha256.Sum256(body)))),
+		Status: VideoTaskStatusQueued, ResponseBody: []byte(`{"id":"upstream","status":"queued"}`),
+		Metadata: map[string]any{"idempotency_key": "order"},
+	})
+	svc := newVideoTaskServiceForTest(repo, nil, nil, nil, nil)
+	replay := func(ref string) (*VideoTaskCreateResult, error) {
+		return svc.Create(WithStudioChargeRef(t.Context(), ref), VideoTaskCreateParams{APIKey: key, User: &User{ID: key.UserID}, Body: body, IdempotencyKey: "order"})
+	}
+	existing, err := replay("video.A")
+	require.NoError(t, err)
+	require.Equal(t, "task_existing", existing.Task.PublicTaskID)
+	for _, ref := range []string{"video.B", ""} {
+		_, err = replay(ref)
+		require.ErrorIs(t, err, ErrVideoTaskIdempotencyConflict)
+	}
+}
+
+func TestStudioChargeRefLegacyTeamVideoReplay(t *testing.T) {
+	repo := newFakeVideoTaskRepository(nil)
+	key := videoTaskTestAPIKey()
+	key.TeamID = i64p(7)
+	body := []byte(`{"model":"video-ds-2.0-fast","prompt":"city"}`)
+	repo.seedTask(&VideoTask{
+		PublicTaskID: "task_old", UserID: key.UserID, APIKeyID: key.ID, RequestHash: HashUsageRequestPayload(body),
+		Status: VideoTaskStatusQueued, ResponseBody: []byte(`{"id":"upstream","status":"queued"}`),
+		Metadata: map[string]any{"idempotency_key": "order"},
+	})
+	svc := newVideoTaskServiceForTest(repo, nil, nil, nil, nil)
+	params := VideoTaskCreateParams{APIKey: key, User: &User{ID: key.UserID}, Body: body, IdempotencyKey: "order"}
+	old, err := svc.Create(t.Context(), params)
+	require.NoError(t, err)
+	require.Equal(t, "task_old", old.Task.PublicTaskID)
+	_, err = svc.Create(WithStudioChargeRef(t.Context(), "new"), params)
+	require.ErrorIs(t, err, ErrVideoTaskIdempotencyConflict)
+	params.Endpoint = VideoTaskEndpointVideoGenerations
+	_, err = svc.Create(WithStudioChargeRef(t.Context(), "new"), params)
+	require.ErrorIs(t, err, ErrVideoTaskIdempotencyConflict)
 }

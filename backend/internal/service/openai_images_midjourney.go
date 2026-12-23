@@ -85,6 +85,71 @@ func stripMidjourneyClientAsync(body []byte, contentType string) ([]byte, error)
 	return sjson.DeleteBytes(body, "async")
 }
 
+// stripMidjourneyWatermark removes the unsupported OpenAI watermark option
+// from Midjourney image requests.
+func stripMidjourneyWatermark(body []byte, contentType string) ([]byte, string, error) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err == nil && strings.EqualFold(mediaType, "multipart/form-data") {
+		boundary := strings.TrimSpace(params["boundary"])
+		if boundary == "" {
+			return nil, "", fmt.Errorf("multipart boundary is required")
+		}
+		probe := multipart.NewReader(bytes.NewReader(body), boundary)
+		found := false
+		for {
+			part, readErr := probe.NextPart()
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				return nil, "", fmt.Errorf("read multipart body: %w", readErr)
+			}
+			if strings.EqualFold(strings.TrimSpace(part.FormName()), "watermark") && part.FileName() == "" {
+				found = true
+				_ = part.Close()
+				break
+			}
+			_ = part.Close()
+		}
+		if !found {
+			return body, contentType, nil
+		}
+		reader := multipart.NewReader(bytes.NewReader(body), boundary)
+		var buffer bytes.Buffer
+		writer := multipart.NewWriter(&buffer)
+		for {
+			part, readErr := reader.NextPart()
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				return nil, "", fmt.Errorf("read multipart body: %w", readErr)
+			}
+			if strings.EqualFold(strings.TrimSpace(part.FormName()), "watermark") && part.FileName() == "" {
+				_ = part.Close()
+				continue
+			}
+			target, writeErr := writer.CreatePart(cloneMultipartHeader(part.Header))
+			if writeErr == nil {
+				_, writeErr = io.Copy(target, part)
+			}
+			_ = part.Close()
+			if writeErr != nil {
+				return nil, "", fmt.Errorf("copy multipart part: %w", writeErr)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			return nil, "", fmt.Errorf("finalize multipart body: %w", err)
+		}
+		return buffer.Bytes(), writer.FormDataContentType(), nil
+	}
+	if !gjson.ValidBytes(body) || !gjson.GetBytes(body, "watermark").Exists() {
+		return body, contentType, nil
+	}
+	stripped, err := sjson.DeleteBytes(body, "watermark")
+	return stripped, contentType, err
+}
+
 // resolveImageChannelTier 选第一个在渠道档位里有按次价的 MJ 候选；都没有时保持原尺寸档。
 func resolveImageChannelTier(resolved *ResolvedPricing, sizeTier string, candidates []string) string {
 	if resolved == nil {

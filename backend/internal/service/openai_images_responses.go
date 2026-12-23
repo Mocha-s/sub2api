@@ -1921,7 +1921,6 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		}
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}
-	ClearImageTaskLogUpstreamResponse(c)
 	defer func() { _ = resp.Body.Close() }()
 
 	var (

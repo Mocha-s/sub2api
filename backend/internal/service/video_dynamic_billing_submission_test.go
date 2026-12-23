@@ -80,7 +80,7 @@ func TestVideoDynamicRateFlowsIntoSubmissionReservation(t *testing.T) {
 				} else if route == "composite personal" {
 					rate = .8
 				} else if route == "team direct" {
-					rate = .151 * 1.51
+					rate = 1.51
 					require.Equal(t, int64(1), repo.gotUserID)
 					require.Equal(t, targetID, repo.gotGroupID)
 					require.Equal(t, targetID, ledger.reserveCommand.Admission.TeamSalesGroupID)

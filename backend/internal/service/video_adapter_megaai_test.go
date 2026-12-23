@@ -75,7 +75,39 @@ func TestMegaAiCreateBodyOmitsAudioToggleButPreservesAudioReferences(t *testing.
 	body, err := megaAiCreateBody([]byte(`{"model":"client-model","prompt":"waves","seconds":15,"generate_audio":true,"referenceAudios":["https://cdn.example/audio.mp3"],"images":["https://cdn.example/image.jpg"]}`), "new-model-added-by-mapping")
 
 	require.NoError(t, err)
-	require.JSONEq(t, `{"model":"new-model-added-by-mapping","prompt":"waves","duration":15,"referenceAudios":["https://cdn.example/audio.mp3"],"images":["https://cdn.example/image.jpg"]}`, string(body))
+	require.JSONEq(t, `{"model":"new-model-added-by-mapping","prompt":"waves","duration":15,"referenceAudios":["https://cdn.example/audio.mp3"],"referenceImages":["https://cdn.example/image.jpg"]}`, string(body))
+}
+
+func TestMegaAiCreateBodyMapsAndMergesReferenceImageAliases(t *testing.T) {
+	signed := "https://cdn.example/reference.jpg?X-Amz-Credential=key%2Fscope&X-Amz-Signature=abc123"
+	body := []byte(`{"model":"agmg-seedance-2.5-4","prompt":"人物@图片3\u00a0穿上@图片2\u00a0在大街@图片1\u00a0上@图片1\u00a0奔跑","duration":4,"size":"480x854","omni_reference_task_type":"reference","images":["` + signed + `","https://cdn.example/image-2.jpg","https://cdn.example/image-3.jpg"]}`)
+
+	forwarded, err := megaAiCreateBody(body, "T4-seedance-2.5")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"T4-seedance-2.5","prompt":"人物@图片3\u00a0穿上@图片2\u00a0在大街@图片1\u00a0上@图片1\u00a0奔跑","duration":4,"resolution":"480p","ratio":"9:16","referenceImages":["`+signed+`","https://cdn.example/image-2.jpg","https://cdn.example/image-3.jpg"]}`, string(forwarded))
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(forwarded, &payload))
+	require.NotContains(t, payload, "images")
+	require.NotContains(t, payload, "omni_reference_task_type")
+}
+
+func TestMegaAiCreateBodyMergesBothReferenceImageAliasesInStableOrder(t *testing.T) {
+	body := []byte(`{"referenceImages":["https://cdn.example/canonical.jpg"],"images":["https://cdn.example/canonical.jpg","https://cdn.example/alias.jpg"]}`)
+
+	forwarded, err := megaAiCreateBody(body, "T4-seedance-2.5")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"T4-seedance-2.5","referenceImages":["https://cdn.example/canonical.jpg","https://cdn.example/canonical.jpg","https://cdn.example/alias.jpg"]}`, string(forwarded))
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(forwarded, &payload))
+	require.NotContains(t, payload, "images")
+}
+
+func TestMegaAiCreateBodyKeepsReferenceImagesWhenImagesAbsent(t *testing.T) {
+	body, err := megaAiCreateBody([]byte(`{"referenceImages":["https://cdn.example/one.jpg","https://cdn.example/two.jpg"]}`), "T4-seedance-2.5")
+
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"T4-seedance-2.5","referenceImages":["https://cdn.example/one.jpg","https://cdn.example/two.jpg"]}`, string(body))
 }
 
 func TestMegaAiDurationAndSizeNormalization(t *testing.T) {

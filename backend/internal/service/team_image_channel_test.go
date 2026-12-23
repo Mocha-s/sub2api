@@ -47,11 +47,11 @@ func TestTeamImageChannelHoldAndSettlement(t *testing.T) {
 			gross, charge float64
 			hold          float64
 		}{
-			{"", "1152x2048", 1.5, 1.51755, 17.365},
-			{"2K", "1152x2048", 1.5, 1.51755, 2.265},
-			{"2K", "2160x3840", 11.5, 11.63455, 2.265},
-			{"1K", "1024x1024", .75, .758775, 1.1325},
-			{"4K", "2160x3840", 11.5, 11.63455, 17.365},
+			{"", "1152x2048", 1.5, 1.515, 11.615},
+			{"2K", "1152x2048", 1.5, 1.515, 1.515},
+			{"2K", "2160x3840", 11.5, 11.615, 1.515},
+			{"1K", "1024x1024", .75, .7575, .7575},
+			{"4K", "2160x3840", 11.5, 11.615, 11.615},
 		} {
 			req := InflightEstimateRequest{Kind: InflightEstimateImage, Model: model, Units: 1, ImageSizeTier: tc.request}
 			estimate, ok := svc.EstimateInflightReservation(c, k, req)

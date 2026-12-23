@@ -37,7 +37,7 @@ func TestBatchImageTeamWalletCancellationAndSettlement(t *testing.T) {
 	amount := 2.0
 	create := func() *service.BatchImageJob {
 		t.Helper()
-		job, err := repo.CreateBatchImageJob(ctx, service.CreateBatchImageJobParams{
+		job, err := repo.CreateBatchImageJob(service.WithStudioChargeRef(ctx, "batch.C"), service.CreateBatchImageJobParams{
 			BatchID: "batch_" + uuid.NewString(), UserID: f.userID, APIKeyID: &f.apiKeyID, GroupID: &f.groupID,
 			AccountID: &f.accountID, TeamID: &team.ID, TeamKeyHash: hash,
 			Provider: service.BatchImageProviderGeminiAPI, Model: "gemini-2.5-flash-image", Status: service.BatchImageJobStatusCreated,
@@ -71,6 +71,7 @@ func TestBatchImageTeamWalletCancellationAndSettlement(t *testing.T) {
 	require.NoError(t, repo.MarkBatchImageJobSettled(ctx, settle))
 	require.ErrorIs(t, repo.MarkBatchImageJobSettled(ctx, settle), service.ErrBatchImageAlreadySettled)
 	checkMoney(4, 0, 1)
+	require.Equal(t, 1.0, studioReceipts(t, team.ID, "batch.C", 1)[0].ActualCost)
 
 	refund := &service.MediaUsageRefundCommand{RequestID: service.BatchImageCaptureRequestID(job.BatchID), APIKeyID: f.apiKeyID, Scope: "image", RequestedUnits: 1}
 	result, err := NewUsageBillingRepository(client, integrationDB).RefundMediaUsage(ctx, refund)
@@ -78,4 +79,5 @@ func TestBatchImageTeamWalletCancellationAndSettlement(t *testing.T) {
 	require.True(t, result.Applied)
 	require.Equal(t, &team.ID, result.TeamID)
 	checkMoney(5, 0, 0)
+	require.Equal(t, 1.0, studioReceipts(t, team.ID, "batch.C", 1)[0].RefundedCost)
 }

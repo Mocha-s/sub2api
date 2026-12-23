@@ -21,16 +21,22 @@
       <Icon name="infoCircle" size="xs" class="h-3.5 w-3.5" />
       {{ t('modelPlaza.anonymousHint') }}
     </p>
+    <p v-else-if="pricingTeamName" class="text-sm text-gray-600 [overflow-wrap:anywhere] dark:text-dark-300">
+      {{ t('modelPlaza.teamRateHint', { name: pricingTeamName }) }}
+    </p>
 
     <!-- 加载/错误/空 -->
-    <div v-if="loading" class="flex min-h-[240px] items-center justify-center">
-      <div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-600/25 border-t-primary-600 dark:border-primary-400/25 dark:border-t-primary-400"></div>
+    <div v-if="loading" role="status" class="flex min-h-[240px] items-center justify-center">
+      <span class="sr-only motion-reduce:not-sr-only">{{ t('modelPlaza.loading') }}</span>
+      <div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-600/25 border-t-primary-600 motion-reduce:hidden dark:border-primary-400/25 dark:border-t-primary-400"></div>
     </div>
     <div
       v-else-if="error"
+      role="alert"
       class="rounded-2xl border border-red-200 bg-red-50 px-5 py-8 text-center text-sm text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
     >
       {{ t('modelPlaza.loadFailed') }}
+      <button type="button" class="btn btn-secondary btn-sm ml-2" @click="$emit('load')">{{ t('common.tryAgain') }}</button>
     </div>
     <template v-else>
       <!-- 筛选区:平台 → 分组 → 倍率 -->
@@ -80,15 +86,29 @@ const props = defineProps<{
   /** 后台内嵌形态(AppLayout 内):隐藏页头。 */
   embedded?: boolean
 }>()
+defineEmits<{ load: [] }>()
 
 const { t } = useI18n()
 const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
+const pricingTeamName = computed(() => {
+  const teams = props.response?.pricing_teams
+  if (!teams || teams.length < 2) return
+  return teams.find(team => team.id === props.response?.pricing_team_id)?.name
+})
 
 const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')
 const searchQuery = ref('')
+
+watch(() => props.loading, loading => {
+  if (!loading) return
+  selectedPlatform.value = 'all'
+  selectedGroupId.value = 'all'
+  selectedRate.value = 'all'
+  searchQuery.value = ''
+})
 
 const searchActive = computed(() => searchQuery.value.trim() !== '')
 

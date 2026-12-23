@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -766,6 +767,12 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 		return
 	}
 
+	query, queryErr := url.ParseQuery(c.Request.URL.RawQuery)
+	ref, valid := service.ParseStudioChargeRef(query["studio_charge_ref"])
+	if queryErr != nil || !valid {
+		response.BadRequest(c, "Check the query encoding and send studio_charge_ref at most once, using 1–128 ASCII letters, digits, dots, underscores or hyphens.")
+		return
+	}
 	var filterUserID int64
 	if rawUID := strings.TrimSpace(c.Query("user_id")); rawUID != "" {
 		uid, err := strconv.ParseInt(rawUID, 10, 64)
@@ -870,6 +877,7 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 		GroupID:           groupID,
 		ExcludeCanvasKeys: groupID > 0,
 		RequestID:         strings.TrimSpace(c.Query("request_id")),
+		StudioChargeRef:   ref,
 		Model:             strings.TrimSpace(c.Query("model")),
 		ModelFilterSource: usagestats.ModelSourceRequested,
 		RequestType:       requestType,
@@ -890,7 +898,17 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 			response.InternalError(c, "Invalid team usage scope")
 			return
 		}
-		out = append(out, teamUsageLogFromService(record, teamID, c.GetHeader("Accept-Language")))
+		if ref != "" && record.StudioChargeRef != ref {
+			response.InternalError(c, "Invalid team usage scope")
+			return
+		}
+		item := teamUsageLogFromService(record, teamID, c.GetHeader("Accept-Language"))
+		item.StudioChargeRef = ref
+		if ref != "" {
+			// Remove binary subtraction noise from the wallet's eight-place net.
+			item.NetActualCost = service.QuantizeUsageBillingAmount(item.NetActualCost)
+		}
+		out = append(out, item)
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
@@ -898,12 +916,13 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 // Shared usage DTO associations may contain account credentials and personal billing data.
 type teamUsageLog struct {
 	dto.UsageLog
-	TeamID         int64             `json:"team_id"`
-	AccountID      *int64            `json:"account_id,omitempty"`
-	SubscriptionID *int64            `json:"subscription_id,omitempty"`
-	User           *teamUsageUser    `json:"user,omitempty"`
-	APIKey         *teamUsageNamedID `json:"api_key,omitempty"`
-	Group          *teamUsageNamedID `json:"group,omitempty"`
+	StudioChargeRef string            `json:"studio_charge_ref,omitempty"`
+	TeamID          int64             `json:"team_id"`
+	AccountID       *int64            `json:"account_id,omitempty"`
+	SubscriptionID  *int64            `json:"subscription_id,omitempty"`
+	User            *teamUsageUser    `json:"user,omitempty"`
+	APIKey          *teamUsageNamedID `json:"api_key,omitempty"`
+	Group           *teamUsageNamedID `json:"group,omitempty"`
 }
 
 type teamUsageUser struct {

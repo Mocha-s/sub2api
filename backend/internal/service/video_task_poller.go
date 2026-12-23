@@ -469,7 +469,7 @@ func (p *VideoTaskPoller) pollClaimedTask(ctx context.Context, task *VideoTask, 
 	// issue (e.g. internal connection failure on the provider side), treat it as a poll
 	// error and reschedule rather than permanently terminating the task. The 24h
 	// poll deadline is the backstop if the issue never resolves.
-	if status == VideoTaskStatusFailed && isTransientVideoProviderPollError(result.ErrorMessage) {
+	if status == VideoTaskStatusFailed && result.RetryPoll {
 		return p.rescheduleAfterPollError(ctx, task, leaseToken, completedAt,
 			fmt.Errorf("transient provider error: %s", result.ErrorMessage))
 	}
@@ -628,6 +628,14 @@ func defaultVideoTaskPollerWorkerID() string {
 		hostname = "unknown-host"
 	}
 	return fmt.Sprintf("video-task-poller-%s-%d-%d", hostname, os.Getpid(), time.Now().UnixNano())
+}
+
+// Keep the existing direct-message retry decision independent of any text
+// recovered from embedded JSON. A terminal failure must still reach settlement.
+func videoFetchFailure(field, token string) (string, bool) {
+	direct := redactOpenAIVideoToken(sanitizeVideoFailureText(field), token)
+	retry := isTransientVideoProviderPollError(direct)
+	return redactOpenAIVideoToken(videoFailureText(field), token), retry
 }
 
 // isTransientVideoProviderPollError reports whether a provider-reported failure message

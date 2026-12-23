@@ -136,6 +136,7 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 	fields := make(map[string]string)
 	images := make([]string, 0, 4)
 	var videos []string
+	var audios []string
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -181,6 +182,9 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 			}
 			continue
 		}
+		if appendMultipartVideoReference(&images, &videos, &audios, name, string(data)) {
+			continue
+		}
 		if name != "" {
 			fields[name] = string(data)
 		}
@@ -215,11 +219,36 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 	if len(videos) > 0 {
 		payload["videos"] = videos
 	}
+	if len(audios) > 0 {
+		payload["audios"] = audios
+	}
 	normalized, err := json.Marshal(payload)
 	if err != nil {
 		return nil, "", fmt.Errorf("encode normalized video request: %w", err)
 	}
 	return normalized, "application/json", nil
+}
+
+// appendMultipartVideoReference preserves URL-valued reference fields from
+// modern /videos multipart requests. File parts are converted to data URIs
+// above, while public URL fields arrive as ordinary text parts and must remain
+// URL-valued when the request is normalized to JSON.
+func appendMultipartVideoReference(images, videos, audios *[]string, name, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "images", "referenceimages", "reference_images":
+		*images = append(*images, value)
+	case "videos", "video[]", "referencevideos", "reference_videos":
+		*videos = append(*videos, value)
+	case "audios", "audio[]", "referenceaudios", "reference_audios":
+		*audios = append(*audios, value)
+	default:
+		return false
+	}
+	return true
 }
 
 func videoAspectRatioFromSize(size string) string {
@@ -691,7 +720,8 @@ type VideoProviderCreateResult struct {
 
 type VideoProviderFetchResult struct {
 	ProviderTaskID string
-	HTTPStatusCode int // Status query response, independent of the task outcome.
+	HTTPStatusCode int  // Status query response, independent of the task outcome.
+	RetryPoll      bool // Only direct provider errors can request a retry.
 	Status         VideoTaskStatus
 	ProviderStatus string
 	RawBody        []byte

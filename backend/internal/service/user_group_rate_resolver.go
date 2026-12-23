@@ -232,9 +232,37 @@ func CopyRequestUserGroupRateState(parent, base context.Context) context.Context
 	return base
 }
 
+func (lookup userGroupRateLookup) teamDynamicRateOverride(ctx context.Context, userID int64, group, target *Group) (float64, bool) {
+	if group == nil || group.Platform != PlatformComposite || !group.DynamicRateBillingEnabled || lookup == nil || userID <= 0 {
+		return 0, false
+	}
+	if target != nil {
+		if rate := lookup(ctx, userID, target.ID, -1); rate >= 0 {
+			return rate, true
+		}
+	}
+	if rate := lookup(ctx, userID, group.ID, -1); rate >= 0 {
+		return rate, true
+	}
+	return 0, false
+}
+
 // 动态聚合组将目标组绝对专属倍率换算为相对因子；非动态团队 Key 保留因子语义。
 func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64, group, target *Group, groupID *int64, fallback float64, teamKey bool) (base, factor float64) {
 	if group == nil || groupID == nil || lookup == nil || userID <= 0 {
+		return fallback, 1
+	}
+	if teamKey {
+		if group.Platform == PlatformComposite && group.DynamicRateBillingEnabled {
+			if rate, ok := lookup.teamDynamicRateOverride(ctx, userID, group, target); ok {
+				return rate, 1
+			}
+			return fallback, 1
+		}
+		rate := lookup(ctx, userID, *groupID, -1)
+		if rate >= 0 {
+			return rate, 1
+		}
 		return fallback, 1
 	}
 	if group.Platform == PlatformComposite && group.DynamicRateBillingEnabled {
@@ -245,9 +273,6 @@ func (lookup userGroupRateLookup) billingRates(ctx context.Context, userID int64
 			}
 		}
 		return fallback, lookup(ctx, userID, group.ID, 1)
-	}
-	if teamKey {
-		return fallback, lookup(ctx, userID, *groupID, 1)
 	}
 	return lookup(ctx, userID, *groupID, fallback), 1
 }

@@ -62,8 +62,16 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, err
 	}
+	// Use the same eight-place debit for the wallet, its usage receipt and its
+	// refund basis. Rounding the quote to ten places first can change that debit.
+	teamWallet := cmd.TeamID != nil && result.PayerUserID == nil
 	if cmd.MediaRefundSnapshot != nil {
-		if err := persistMediaRefundSnapshot(ctx, tx, cmd.MediaRefundSnapshot); err != nil {
+		snapshot := *cmd.MediaRefundSnapshot
+		if teamWallet {
+			snapshot.ActualCost = cmd.BalanceCost
+			snapshot.BalanceCost = cmd.BalanceCost
+		}
+		if err := persistMediaRefundSnapshot(ctx, tx, &snapshot); err != nil {
 			return nil, err
 		}
 	}
@@ -71,6 +79,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		row := *cmd.TeamUsageLog
 		if row.TeamID == nil || *row.TeamID != *cmd.TeamID || row.UserID != cmd.UserID || row.APIKeyID != cmd.APIKeyID || row.AccountID != cmd.AccountID || row.RequestID != cmd.RequestID {
 			return nil, service.ErrTeamUsageBillingUnavailable
+		}
+		if teamWallet {
+			row.ActualCost = cmd.BalanceCost
 		}
 		inserted, err := (&usageLogRepository{}).createSingle(ctx, tx, &row)
 		if err != nil {
@@ -169,7 +180,12 @@ func persistMediaRefundSnapshot(ctx context.Context, tx *sql.Tx, snapshot *servi
 }
 
 func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) (bool, error) {
-	return r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+	fingerprint := cmd.RequestFingerprint
+	// Bind the reference to the retry fingerprint, never to the dedup key.
+	if cmd.TeamID != nil && cmd.TeamUsageLog != nil && cmd.TeamUsageLog.StudioChargeRef != "" {
+		fingerprint = service.HashUsageRequestPayload([]byte(fingerprint + "|studio:" + cmd.TeamUsageLog.StudioChargeRef))
+	}
+	return r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, fingerprint)
 }
 
 func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64, requestFingerprint string) (bool, error) {

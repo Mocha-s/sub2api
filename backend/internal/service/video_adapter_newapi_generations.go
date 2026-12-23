@@ -122,12 +122,14 @@ func (a *newAPIVideoGenerationsAdapter) Fetch(ctx context.Context, account *Acco
 	if err != nil {
 		return nil, err
 	}
+	message, retry := videoFetchFailure(result.failureField, token)
 	return &VideoProviderFetchResult{
 		ProviderTaskID: result.providerTaskID,
 		HTTPStatusCode: resp.StatusCode,
 		Status:         result.status,
 		ProviderStatus: result.providerStatus,
-		ErrorMessage:   redactOpenAIVideoToken(result.errorMessage, token),
+		ErrorMessage:   message,
+		RetryPoll:      retry,
 		RawBody:        raw,
 		Metadata:       result.metadata,
 	}, nil

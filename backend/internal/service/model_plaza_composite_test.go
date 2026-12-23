@@ -60,6 +60,32 @@ func TestListPlazaGroups_CompositeExpandsTargetsWithTheirRates(t *testing.T) {
 	require.Nil(t, target.Models[0].RateMultiplier)
 }
 
+func TestListPlazaGroups_CompositeSourceIndependentMediaRateOverridesTargetRate(t *testing.T) {
+	imagePrice := 1.5
+	groups := []Group{
+		{ID: 10, Name: "composite", Platform: PlatformComposite, RateMultiplier: 1, Status: StatusActive,
+			DynamicRateBillingEnabled: true, ImageRateIndependent: true, ImageRateMultiplier: .4},
+		{ID: 20, Name: "image-target", Platform: PlatformOpenAI, RateMultiplier: 2, Status: StatusActive},
+	}
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{20}, ModelPricing: []ChannelModelPricing{{
+		Platform: PlatformOpenAI, Models: []string{"gpt-image-2"}, BillingMode: BillingModeImage, PerRequestPrice: &imagePrice,
+	}}}
+	resolver := NewCompositeRouteResolver(compositeRouteRepoStub{})
+	resolver.SetTargetRepository(compositeTargetRepoStub{targets: []CompositeGroupTarget{{
+		ID: 1, CompositeGroupID: 10, TargetGroupID: 20, Enabled: true, TargetGroup: &groups[1],
+	}}})
+	svc := newPlazaService([]Channel{channel}, groups, nil)
+	svc.SetCompositeSupport(resolver)
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	model := plazaModelsByName(plazaGroupByID(t, out, 10).Models)["gpt-image-2"]
+	require.Equal(t, testPtrFloat64(.4), model.RateMultiplier,
+		"source independent image rate must take precedence over the target group's 2x default")
+	require.Equal(t, int64(20), model.RateGroupID)
+	require.InDelta(t, 2, model.RateGroupDefault, 1e-12)
+}
+
 func TestListPlazaGroups_CompositeGeminiQuoteFollowsGroupSwitch(t *testing.T) {
 	const banana, banana8K = "gemini-nano-banana-3", "gemini-nano-banana-3-8K"
 	groups := []Group{

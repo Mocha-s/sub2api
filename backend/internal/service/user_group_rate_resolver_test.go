@@ -16,6 +16,7 @@ type userGroupRateResolverRepoStub struct {
 
 	rate                  *float64
 	rates                 map[int64]*float64
+	ratesByUser           map[int64]map[int64]*float64
 	groupIDs              []int64
 	err                   error
 	calls                 int
@@ -31,6 +32,9 @@ func (s *userGroupRateResolverRepoStub) GetByUserAndGroup(ctx context.Context, u
 	}
 	if s.rates != nil {
 		return s.rates[groupID], nil
+	}
+	if s.ratesByUser != nil {
+		return s.ratesByUser[userID][groupID], nil
 	}
 	return s.rate, nil
 }
@@ -213,4 +217,83 @@ func TestResolveUsageRates_CanvasHiddenCompositeInheritsTargetRatePolicy(t *test
 	require.InDelta(t, 1.0, overridden.video, 1e-12)
 	overriddenManaged := resolveUsageRates(ctx, resolver.Resolve, key, key.UserID, managed, 1.0, at)
 	require.InDelta(t, 0.302, overriddenManaged.text, 1e-12)
+}
+
+func TestTeamDynamicRateOverrideUsesFirstConfiguredAbsoluteRate(t *testing.T) {
+	target := &Group{ID: 19, Platform: PlatformOpenAI, RateMultiplier: .151}
+	source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true, RateMultiplier: 1}
+	key := &APIKey{UserID: 12, TeamID: i64p(7), Team: &Team{ID: 7, OwnerUserID: 31}, GroupID: &target.ID, Group: target}
+	ctx := WithCompositeBillingGroup(context.Background(), source)
+	ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID, TargetPlatform: target.Platform})
+	ctx = context.WithValue(ctx, ctxkey.TeamID, *key.TeamID)
+	ctx = context.WithValue(ctx, ctxkey.TeamOwnerID, key.Team.OwnerUserID)
+
+	for _, tc := range []struct {
+		name  string
+		rates map[int64]*float64
+		want  float64
+	}{
+		{name: "target only", rates: map[int64]*float64{target.ID: testPtrFloat64(10)}, want: 10},
+		{name: "explicit one", rates: map[int64]*float64{target.ID: testPtrFloat64(1)}, want: 1},
+		{name: "source only", rates: map[int64]*float64{source.ID: testPtrFloat64(10)}, want: 10},
+		{name: "target before source", rates: map[int64]*float64{target.ID: testPtrFloat64(10), source.ID: testPtrFloat64(5)}, want: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := newUserGroupRateResolver(&userGroupRateResolverRepoStub{rates: tc.rates}, nil, time.Minute, nil, "").Resolve
+			request, err := WithRequestUserRate(ctx, key, lookup)
+			require.NoError(t, err)
+			for _, managedRate := range []float64{.151, .4} {
+				account := &Account{RateMultiplier: &managedRate, Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync"}}
+				resolved := resolveUsageRates(request, lookup, key, key.UserID, account, 1, time.Now())
+				require.Equal(t, tc.want, resolved.text)
+				require.Equal(t, tc.want, resolved.image)
+				require.Equal(t, tc.want, resolved.video)
+			}
+		})
+	}
+}
+
+func TestTeamDynamicRateWithoutOverrideKeepsManagedAccountRate(t *testing.T) {
+	target := &Group{ID: 19, Platform: PlatformOpenAI, RateMultiplier: .151}
+	source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true, RateMultiplier: 1}
+	key := &APIKey{UserID: 12, TeamID: i64p(7), Team: &Team{ID: 7, OwnerUserID: 31}, GroupID: &target.ID, Group: target}
+	ctx := WithCompositeBillingGroup(context.Background(), source)
+	ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID, TargetPlatform: target.Platform})
+	lookup := newUserGroupRateResolver(&userGroupRateResolverRepoStub{}, nil, time.Minute, nil, "").Resolve
+	request, err := WithRequestUserRate(ctx, key, lookup)
+	require.NoError(t, err)
+	account := &Account{RateMultiplier: testPtrFloat64(.4), Credentials: map[string]any{
+		"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.5,
+	}}
+	rates := resolveUsageRates(request, lookup, key, key.UserID, account, 1, time.Now())
+	require.InDelta(t, .6, rates.text, 1e-12)
+	require.InDelta(t, .6, rates.image, 1e-12)
+	require.InDelta(t, .6, rates.video, 1e-12)
+}
+
+func TestPersonalKeyUsesPersonalDynamicRateAlongsideTeamOverride(t *testing.T) {
+	target := &Group{ID: 19, Platform: PlatformOpenAI, RateMultiplier: 3}
+	source := &Group{ID: 41, Platform: PlatformComposite, Hydrated: true, Status: StatusActive, DynamicRateBillingEnabled: true, RateMultiplier: 1}
+	repo := &userGroupRateResolverRepoStub{ratesByUser: map[int64]map[int64]*float64{
+		12: {target.ID: testPtrFloat64(2)},
+		31: {target.ID: testPtrFloat64(10)},
+	}}
+	lookup := newUserGroupRateResolver(repo, nil, time.Minute, nil, "").Resolve
+	decision := CompositeRouteDecision{Matched: true, TargetGroupID: &target.ID, TargetPlatform: target.Platform}
+
+	teamKey := &APIKey{UserID: 12, TeamID: i64p(5), Team: &Team{ID: 5, OwnerUserID: 31}, GroupID: &target.ID, Group: target}
+	teamCtx := WithCompositeRouteDecision(WithCompositeBillingGroup(context.Background(), source), decision)
+	teamCtx = context.WithValue(teamCtx, ctxkey.TeamID, *teamKey.TeamID)
+	teamCtx = context.WithValue(teamCtx, ctxkey.TeamOwnerID, teamKey.Team.OwnerUserID)
+	teamCtx, err := WithRequestUserRate(teamCtx, teamKey, lookup)
+	require.NoError(t, err)
+	teamRates := resolveUsageRates(teamCtx, lookup, teamKey, teamKey.UserID, nil, 1, time.Now())
+	require.Equal(t, 10., teamRates.text)
+
+	personalKey := &APIKey{UserID: 12, GroupID: &target.ID, Group: target}
+	personalCtx := WithCompositeRouteDecision(WithCompositeBillingGroup(context.Background(), source), decision)
+	personalCtx, err = WithRequestUserRate(personalCtx, personalKey, lookup)
+	require.NoError(t, err)
+	personalRates := resolveUsageRates(personalCtx, lookup, personalKey, personalKey.UserID, nil, 1, time.Now())
+	require.InDelta(t, 2.0/3.0, personalRates.text, 1e-12)
 }

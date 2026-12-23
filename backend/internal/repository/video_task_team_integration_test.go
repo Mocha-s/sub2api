@@ -40,7 +40,7 @@ func TestVideoTaskTeamWalletLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			group := &service.Group{ID: f.groupID, Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard}
 			key := &service.APIKey{ID: f.apiKeyID, UserID: f.userID, TeamID: &team.ID, TeamKeyHash: digest, GroupID: &f.groupID, Group: group, Quota: 2, RateLimit5h: 2}
-			cmd, err := settlements.Prepare(ctx, service.VideoTaskSettlementCreateInput{
+			cmd, err := settlements.Prepare(service.WithStudioChargeRef(ctx, "video.A"), service.VideoTaskSettlementCreateInput{
 				PublicTaskID: f.publicID, RequestedModel: "video", UpstreamModel: "video",
 				Params:  service.VideoTaskCreateParams{APIKey: key, User: &service.User{ID: f.userID}},
 				Account: &service.Account{ID: f.accountID, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey},
@@ -65,6 +65,11 @@ func TestVideoTaskTeamWalletLifecycle(t *testing.T) {
 			require.True(t, result.Applied)
 			require.Equal(t, &team.ID, result.Settlement.TeamID)
 			checkMoney(4, 1, 1)
+			studioReceipts(t, team.ID, "video.A", 0)
+			cmd.Admission.StudioChargeRef = "changed"
+			_, err = repo.Reserve(ctx, cmd)
+			require.ErrorIs(t, err, service.ErrVideoTaskSettlementIntegrity)
+			cmd.Admission.StudioChargeRef = "video.A"
 			result, err = repo.Reserve(ctx, cmd)
 			require.NoError(t, err)
 			require.False(t, result.Applied)
@@ -85,6 +90,7 @@ func TestVideoTaskTeamWalletLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, result.Applied)
 			checkMoney(4, 0, 1)
+			require.Equal(t, 1.0, studioReceipts(t, team.ID, "video.A", 1)[0].ActualCost)
 			_, err = teams.DissolveTeamAtomic(ctx, team.ID, f.userID, "before-provider-completion", nil)
 			require.ErrorIs(t, err, service.ErrTeamFrozenBalanceNonZero)
 
@@ -100,6 +106,7 @@ func TestVideoTaskTeamWalletLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, result.Applied)
 			checkMoney(5, 0, 0)
+			require.Equal(t, 1.0, studioReceipts(t, team.ID, "video.A", 1)[0].RefundedCost)
 		})
 	}
 }

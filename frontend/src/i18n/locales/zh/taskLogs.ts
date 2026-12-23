@@ -24,6 +24,7 @@ export default {
     requestMode: "提交方式",
     itemCount: "任务数量",
     successCount: "成功数量",
+    batchFailedCount: '{count} 张失败',
     failCount: "失败数量",
     billingMode: "计费方式",
     modes: {

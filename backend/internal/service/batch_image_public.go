@@ -213,7 +213,7 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	if err := s.ensureGroupAllowsBatchImage(ctx, owner.GroupID); err != nil {
 		return nil, err
 	}
-	requestHash := HashBatchImageSubmitRequest(normalized)
+	requestHash := studioRequestHash(ctx, owner.TeamID, HashBatchImageSubmitRequest(normalized))
 	idempotencyKey = strings.TrimSpace(idempotencyKey)
 	if idempotencyKey != "" {
 		existing, err := s.Repo.GetBatchImageJobByIdempotencyKey(ctx, owner.UserID, owner.APIKeyID, idempotencyKey)
@@ -1022,6 +1022,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	groupMultiplier := 1.0
 	discountMultiplier := defaultBatchImageDiscountMultiplier
 	holdMultiplier := defaultBatchImageHoldMultiplier
+	teamRateOverrideApplied := false
 	if owner.GroupID != nil && *owner.GroupID > 0 {
 		if s.GroupRepo == nil {
 			return nil, ErrBatchImageSettlementPricingMissing
@@ -1054,7 +1055,14 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 					return nil, ErrBatchImageSettlementPricingMissing
 				}
 				if rate != nil {
-					groupMultiplier *= *rate / target.RateMultiplier
+					if owner.TeamID != nil {
+						if !group.ImageRateIndependent {
+							groupMultiplier = *rate
+							teamRateOverrideApplied = true
+						}
+					} else {
+						groupMultiplier *= *rate / target.RateMultiplier
+					}
 				}
 			}
 			if rate == nil {
@@ -1063,7 +1071,12 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 					return nil, ErrBatchImageSettlementPricingMissing
 				}
 				if rate != nil {
-					if owner.TeamID != nil || composite && source.DynamicRateBillingEnabled {
+					if owner.TeamID != nil {
+						if !group.ImageRateIndependent {
+							groupMultiplier = *rate
+							teamRateOverrideApplied = true
+						}
+					} else if composite && source.DynamicRateBillingEnabled {
 						groupMultiplier *= *rate
 					} else if !group.ImageRateIndependent {
 						groupMultiplier = *rate
@@ -1112,7 +1125,11 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 	if accountMultiplier < 0 {
 		accountMultiplier = 0
 	}
-	standardUnitPrice := unit * groupMultiplier * accountMultiplier
+	pricingAccountMultiplier := accountMultiplier
+	if teamRateOverrideApplied {
+		pricingAccountMultiplier = 1
+	}
+	standardUnitPrice := unit * groupMultiplier * pricingAccountMultiplier
 	billableUnitPrice := standardUnitPrice * discountMultiplier
 	holdUnitPrice := standardUnitPrice * holdMultiplier
 	return &BatchImagePricingSnapshot{
@@ -1242,7 +1259,7 @@ func BatchImageItemToPublic(item *BatchImageItem) BatchImagePublicItem {
 		return out
 	}
 	out.Error = &BatchImagePublicError{
-		Code:    batchImageDerefString(item.ErrorCode),
+		Code:    sanitizeVideoFailureText(batchImageDerefString(item.ErrorCode)),
 		Message: sanitizeBatchImagePublicMessage(batchImageDerefString(item.ErrorMessage)),
 		Source:  batchImageItemErrorSource(item),
 	}
@@ -1451,17 +1468,13 @@ func sanitizeBatchImageMetadata(in map[string]string) map[string]string {
 }
 
 func sanitizeBatchImagePublicMessage(message string) string {
-	message = strings.TrimSpace(message)
+	lower := strings.ToLower(message)
 	for _, marker := range []string{"gs://", "files/", "projects/"} {
-		if strings.Contains(message, marker) {
-			message = "upstream provider operation failed"
-			break
+		if strings.Contains(lower, marker) {
+			return "upstream provider operation failed"
 		}
 	}
-	if len(message) > maxBatchImagePublicErrorChars {
-		message = message[:maxBatchImagePublicErrorChars]
-	}
-	return message
+	return boundedImageLogText(ImageTaskFailureMessage(message, nil), maxBatchImagePublicErrorChars)
 }
 
 func batchImageUnixPtr(t *time.Time) *int64 {

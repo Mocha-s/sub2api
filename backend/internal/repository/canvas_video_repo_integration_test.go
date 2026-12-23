@@ -68,7 +68,7 @@ func TestCanvasVideoTeamFundingAndRefundAfterKeyRevocation(t *testing.T) {
 	r := &canvasVideoRepository{db: integrationDB, exposure: billingCache}
 	q.Candidates = append(q.Candidates, q.Candidates[0])
 	require.NoError(t, r.SaveQuote(ctx, q))
-	j, err := r.CreateJob(ctx, q.Scope, q.ID, "team-order", q.Fingerprint)
+	j, err := r.CreateJob(service.WithStudioChargeRef(ctx, "canvas.B"), q.Scope, q.ID, "team-order", q.Fingerprint)
 	require.NoError(t, err)
 	assertUserMoney(t, q.Scope.UserID, 20, 0)
 	balance := func(want, frozen float64) {
@@ -79,6 +79,11 @@ func TestCanvasVideoTeamFundingAndRefundAfterKeyRevocation(t *testing.T) {
 		require.Equal(t, frozen, f)
 	}
 	balance(2.75, 1.25)
+	_, err = r.CreateJob(service.WithStudioChargeRef(ctx, "changed"), q.Scope, q.ID, "team-order", q.Fingerprint)
+	require.ErrorIs(t, err, service.ErrCanvasVideoConflict)
+	_, err = r.ReplayJob(service.WithStudioChargeRef(ctx, "changed"), q.Scope, q.ID, "team-order", q.Fingerprint)
+	require.ErrorIs(t, err, service.ErrCanvasVideoConflict)
+	studioReceipts(t, team.ID, "canvas.B", 0)
 	logs := NewTaskLogRepository(integrationDB)
 	list := func(status string) []service.TaskLog {
 		t.Helper()
@@ -129,6 +134,9 @@ func TestCanvasVideoTeamFundingAndRefundAfterKeyRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, result.Applied)
 	balance(3.375, 0)
+	receipt := studioReceipts(t, team.ID, "canvas.B", 1)[0]
+	require.Equal(t, 1.25, receipt.ActualCost)
+	require.Equal(t, .625, receipt.RefundedCost)
 	assertUserMoney(t, q.Scope.UserID, 20, 0)
 	rows = list(service.TaskLogStatusSucceeded)
 	require.Len(t, rows, 1)

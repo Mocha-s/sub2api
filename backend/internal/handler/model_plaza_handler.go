@@ -3,6 +3,7 @@ package handler
 import (
 	"log/slog"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -77,7 +78,7 @@ type modelPlazaModel struct {
 	// TimePricing 分时倍率时段，落在时段内的请求整单乘倍率；无分时省略。
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
 	Status      *modelPlazaModelStatus `json:"status,omitempty"`
-	// RateMultiplier 为已含专属倍率的动态报价倍率；省略时使用当前分组规则。
+	// RateMultiplier 为已含专属倍率的模型报价倍率；省略时使用当前分组规则。
 	RateMultiplier *float64 `json:"rate_multiplier,omitempty"`
 	Recommended    bool     `json:"recommended,omitempty"`
 	BestValue      bool     `json:"best_value,omitempty"`
@@ -140,8 +141,46 @@ type modelPlazaGroup struct {
 
 // modelPlazaResponse 广场页响应。
 type modelPlazaResponse struct {
-	Description string            `json:"description"`
-	Groups      []modelPlazaGroup `json:"groups"`
+	Description   string                  `json:"description"`
+	Groups        []modelPlazaGroup       `json:"groups"`
+	PricingTeams  []modelPlazaPricingTeam `json:"pricing_teams,omitempty"`
+	PricingTeamID int64                   `json:"pricing_team_id,omitempty"`
+}
+
+type modelPlazaPricingTeam struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// 仅网页登录可选报价团队。未选择时仅在唯一可用团队下自动匹配，0 始终表示个人价。
+func (h *ModelPlazaHandler) webPricingUser(c *gin.Context, userID int64, out *modelPlazaResponse) (int64, error) {
+	raw, explicit := c.GetQueryArray("team_id")
+	var selected int64
+	if explicit {
+		id, err := strconv.ParseInt(raw[0], 10, 64)
+		if err != nil || id < 0 || len(raw) != 1 {
+			return 0, service.ErrTeamInvalidInput
+		}
+		selected = id
+	}
+	teams, err := h.apiKeyService.ListPlazaPricingTeams(c.Request.Context(), userID)
+	if err != nil {
+		return 0, err
+	}
+	if !explicit && len(teams) > 0 {
+		selected = teams[0].ID
+	}
+	for _, team := range teams {
+		out.PricingTeams = append(out.PricingTeams, modelPlazaPricingTeam{ID: team.ID, Name: team.Name})
+		if team.ID == selected {
+			out.PricingTeamID = team.ID
+			userID = team.OwnerUserID
+		}
+	}
+	if selected != out.PricingTeamID {
+		return 0, service.ErrTeamForbidden
+	}
+	return userID, nil
 }
 
 // Get 返回模型广场数据。
@@ -163,6 +202,11 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		response.Unauthorized(c, "Authentication required")
 		return
 	}
+	interactive := authed && !isTeamMachineAuth(c)
+	if _, explicit := c.GetQuery("team_id"); explicit && !interactive {
+		response.ErrorFrom(c, service.ErrTeamForbidden)
+		return
+	}
 
 	groups, err := h.plazaService.ListGroups(c.Request.Context())
 	if err != nil {
@@ -174,6 +218,8 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	var allowedGroups map[int64]struct{}
 	var restrictPublicGroups bool
 	var userRates map[int64]float64
+	var personalRates map[int64]float64
+	out := modelPlazaResponse{Description: rt.Description}
 	apiKey, _ := middleware.GetAPIKeyFromContext(c)
 	canvasKey := authed && apiKey != nil && apiKey.Source == service.APIKeySourceCanvas
 	if authed && !canvasKey {
@@ -185,18 +231,36 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		}
 	}
 	if authed {
-		if rateUserID := apiKey.RateUserID(subject.UserID); rateUserID > 0 {
+		rateUserID := apiKey.RateUserID(subject.UserID)
+		if interactive {
+			rateUserID, err = h.webPricingUser(c, subject.UserID, &out)
+			if response.ErrorFrom(c, err) {
+				return
+			}
+		}
+		if rateUserID > 0 {
 			userRates, err = h.apiKeyService.PlazaGroupRates(c.Request.Context(), rateUserID)
 			if err != nil {
-				// 专属倍率仅是展示增强，失败降级为分组默认倍率。
 				slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", rateUserID)
+				if out.PricingTeamID != 0 || (apiKey != nil && apiKey.TeamID != nil) {
+					response.ErrorFrom(c, service.ErrServiceUnavailable)
+					return
+				}
 				userRates = nil
+			}
+		}
+		if interactive && out.PricingTeamID != 0 {
+			personalRates, err = h.apiKeyService.GetUserGroupRates(c.Request.Context(), subject.UserID)
+			if err != nil {
+				slog.Warn("model_plaza_personal_rates_failed", "error", err, "user_id", subject.UserID)
+				response.ErrorFrom(c, service.ErrServiceUnavailable)
+				return
 			}
 		}
 	}
 
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
-	if apiKey != nil {
+	if out.PricingTeamID == 0 && apiKey != nil {
 		switch {
 		case canvasKey:
 			visible = nil
@@ -232,11 +296,15 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
 	c.Writer.Header().Add("Vary", "Accept-Language")
-	out := toLocalizedModelPlazaGroups(visible, userRates, c.GetHeader("Accept-Language"))
-	response.Success(c, modelPlazaResponse{
-		Description: rt.Description,
-		Groups:      out,
-	})
+	teamPricing := out.PricingTeamID != 0 || (apiKey != nil && apiKey.TeamID != nil)
+	if teamPricing {
+		if err := h.plazaService.ApplyTeamAccountRates(c.Request.Context(), visible); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	out.Groups = toLocalizedModelPlazaGroups(visible, userRates, personalRates, c.GetHeader("Accept-Language"), teamPricing)
+	response.Success(c, out)
 }
 
 // filterPlazaVisibleGroups 按登录态裁剪分组可见性。
@@ -289,10 +357,15 @@ func filterPlazaTeamKeyGroups(groups []service.PlazaGroup, groupID *int64) []ser
 }
 
 // toLocalizedModelPlazaGroups 转换可见分组，并把名称与描述换成请求首选语言的版本。
-func toLocalizedModelPlazaGroups(visible []service.PlazaGroup, userRates map[int64]float64, acceptLanguage string) []modelPlazaGroup {
+func toLocalizedModelPlazaGroups(visible []service.PlazaGroup, userRates, personalRates map[int64]float64, acceptLanguage string, teamPricing bool) []modelPlazaGroup {
 	out := make([]modelPlazaGroup, 0, len(visible))
 	for i := range visible {
-		group := toModelPlazaGroupDTO(&visible[i], userRates)
+		rates := userRates
+		groupTeamPricing := teamPricing && visible[i].SubscriptionType == service.SubscriptionTypeStandard
+		if teamPricing && !groupTeamPricing {
+			rates = personalRates
+		}
+		group := toModelPlazaGroupDTO(&visible[i], rates, groupTeamPricing)
 		group.Name, group.Description = visible[i].I18n.Localize(acceptLanguage, group.Name, group.Description)
 		out = append(out, group)
 	}
@@ -300,7 +373,7 @@ func toLocalizedModelPlazaGroups(visible []service.PlazaGroup, userRates map[int
 }
 
 // toModelPlazaGroupDTO 将 service 层广场分组映射为白名单 DTO,并合并用户专属倍率。
-func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) modelPlazaGroup {
+func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, teamPricing bool) modelPlazaGroup {
 	models := make([]modelPlazaModel, 0, len(g.Models))
 	for i := range g.Models {
 		m := &g.Models[i]
@@ -347,24 +420,50 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 			if targetRate, ok := userRates[g.ProjectedTargetGroupID]; ok {
 				dto.UserRateMultiplier = new(targetRate)
 			} else if hasGroupRate {
-				dto.UserRateMultiplier = new(g.RateMultiplier * groupRate)
+				if teamPricing {
+					dto.UserRateMultiplier = new(groupRate)
+				} else {
+					dto.UserRateMultiplier = new(g.RateMultiplier * groupRate)
+				}
 			}
 		} else if hasGroupRate {
 			dto.UserRateMultiplier = new(groupRate)
 		}
 		for i, model := range g.Models {
-			if model.RateMultiplier == nil {
+			if model.RateMultiplier == nil || plazaModelUsesIndependentMediaRate(g, model.Pricing) {
 				continue
 			}
 			if rate, ok := userRates[model.RateGroupID]; ok && model.RateGroupDefault > 0 {
-				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * (rate / model.RateGroupDefault))
+				if teamPricing {
+					dto.Models[i].RateMultiplier = new(rate)
+				} else {
+					dto.Models[i].RateMultiplier = new(*model.RateMultiplier * (rate / model.RateGroupDefault))
+				}
 			} else if hasGroupRate {
-				dto.Models[i].RateMultiplier = new(*model.RateMultiplier * groupRate)
+				if teamPricing {
+					dto.Models[i].RateMultiplier = new(groupRate)
+				} else {
+					dto.Models[i].RateMultiplier = new(*model.RateMultiplier * groupRate)
+				}
 			}
 		}
 	}
 	rankPlazaModels(&dto)
 	return dto
+}
+
+func plazaModelUsesIndependentMediaRate(group *service.PlazaGroup, pricing *service.ChannelModelPricing) bool {
+	if group == nil || pricing == nil {
+		return false
+	}
+	switch pricing.BillingMode {
+	case service.BillingModeImage:
+		return group.ImageRateIndependent
+	case service.BillingModeVideo, service.BillingModeVideoReference:
+		return group.VideoRateIndependent
+	default:
+		return false
+	}
 }
 
 // toModelPlazaTimePricing 转换分时倍率；nil 透传（JSON 省略）。

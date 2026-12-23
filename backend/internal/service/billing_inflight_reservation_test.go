@@ -653,7 +653,7 @@ func TestInflightEstimate_TeamRoutedGeminiImage(t *testing.T) {
 				}
 				token, ok := gateway.estimate(ctx, key, InflightEstimateRequest{Model: model, Kind: InflightEstimateToken})
 				require.True(t, ok)
-				require.InDelta(t, 28, token, 1e-12, "non-image requests keep the source floor")
+				require.InDelta(t, 4.228, token, 1e-12, "non-image requests use the absolute team override")
 			})
 		}
 	}
@@ -750,14 +750,14 @@ func TestInflightEstimate_DynamicGrokVideoMatchesCharge(t *testing.T) {
 	}
 }
 
-func TestTeamOwnerRateMultipliesManagedFallback(t *testing.T) {
+func TestTeamOwnerRateOverridesManagedFallback(t *testing.T) {
 	group := &Group{ID: 28, Platform: PlatformOpenAI, RateMultiplier: .151}
 	key := &APIKey{UserID: 12, TeamID: i64p(7), Team: &Team{ID: 7, OwnerUserID: 31}, Group: group, GroupID: &group.ID}
 	account := &Account{RateMultiplier: testPtrFloat64(.4), Credentials: map[string]any{"pricing_managed_by": "api-pricing-sync"}}
 	for _, tc := range []struct {
 		rate *float64
 		want float64
-	}{{nil, .4}, {testPtrFloat64(.151), .4 * .151}, {testPtrFloat64(1.51), .4 * 1.51}} {
+	}{{nil, .4}, {testPtrFloat64(.151), .151}, {testPtrFloat64(1.51), 1.51}} {
 		repo := &userGroupRateResolverRepoStub{rate: tc.rate}
 		deps := inflightEstimateDeps{
 			userGroupRate:      newUserGroupRateResolver(repo, nil, time.Minute, nil, "").Resolve,
@@ -772,10 +772,10 @@ func TestTeamOwnerRateMultipliesManagedFallback(t *testing.T) {
 	}
 }
 
-func TestTeamFixedRateMultipliesCurrentBillingBase(t *testing.T) {
+func TestTeamFixedRateOverridesCurrentBillingBase(t *testing.T) {
 	group := &Group{ID: 28, Platform: PlatformOpenAI, RateMultiplier: 2}
 	key := &APIKey{UserID: 12, TeamID: i64p(7), Team: &Team{ID: 7, OwnerUserID: 31}, Group: group, GroupID: &group.ID}
-	repo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}
+	repo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(10)}
 	lookup := newUserGroupRateResolver(repo, nil, time.Minute, nil, "").Resolve
 	ctx, err := WithRequestUserRate(context.Background(), key, lookup)
 	require.NoError(t, err)
@@ -784,23 +784,23 @@ func TestTeamFixedRateMultipliesCurrentBillingBase(t *testing.T) {
 
 	deps := inflightEstimateDeps{userGroupRate: lookup}
 	text, image, video := deps.rates(ctx, key, InflightEstimateRequest{Model: "model"})
-	require.Equal(t, 1., text)
-	require.Equal(t, 1., image)
-	require.Equal(t, 1., video)
+	require.Equal(t, 10., text)
+	require.Equal(t, 10., image)
+	require.Equal(t, 10., video)
 	require.Equal(t, int64(31), repo.gotUserID)
 	key.User = nil
 	text, image, video = deps.rates(ctx, key, InflightEstimateRequest{Model: "model"})
-	require.Equal(t, 1., text)
-	require.Equal(t, 1., image)
-	require.Equal(t, 1., video)
+	require.Equal(t, 10., text)
+	require.Equal(t, 10., image)
+	require.Equal(t, 10., video)
 	require.Equal(t, int64(31), repo.gotUserID)
 	gate := newProfitControlGate(ctx, group, group, time.Now(), lookup)
-	require.Equal(t, clampProfitControlThreshold(1), gate.threshold)
+	require.Equal(t, clampProfitControlThreshold(10), gate.threshold)
 
 	settled := resolveUsageRates(ctx, lookup, key, key.UserID, nil, 1, time.Now())
-	require.Equal(t, 1., settled.text)
-	require.Equal(t, 1., settled.image)
-	require.Equal(t, 1., settled.video)
+	require.Equal(t, 10., settled.text)
+	require.Equal(t, 10., settled.image)
+	require.Equal(t, 10., settled.video)
 
 	personal := &APIKey{UserID: 12, User: &User{ID: 12}, GroupID: &group.ID, Group: group}
 	personalRepo := &userGroupRateResolverRepoStub{rate: testPtrFloat64(.5)}

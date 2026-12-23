@@ -72,6 +72,29 @@ func (s *APIKeyService) SetTeamAuthDependencies(repo TeamRepository, settings *S
 	s.teamRepo, s.teamSettings = repo, settings
 }
 
+// ListPlazaPricingTeams 仅列出当前成员可查看团队付款报价的团队。
+func (s *APIKeyService) ListPlazaPricingTeams(ctx context.Context, userID int64) ([]TeamSummary, error) {
+	if userID <= 0 || s.teamRepo == nil || s.teamSettings == nil || (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) {
+		return nil, nil
+	}
+	enabled, err := s.teamSettings.IsTeamsEnabled(ctx)
+	if err != nil || !enabled {
+		return nil, err
+	}
+	teams, err := s.teamRepo.ListTeamsByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var eligible []TeamSummary
+	for _, team := range teams {
+		if team.ID > 0 && team.OwnerUserID > 0 && team.TeamPaymentEnabled &&
+			team.Status == TeamStatusActive && team.MyStatus == TeamMemberStatusActive {
+			eligible = append(eligible, team)
+		}
+	}
+	return eligible, nil
+}
+
 func (s *APIKeyService) authenticateTeamCredential(ctx context.Context, raw string) (*APIKey, error) {
 	repo, ok := s.apiKeyRepo.(interface {
 		GetByTeamHashForAuth(context.Context, string) (*APIKey, error)

@@ -75,7 +75,7 @@ export interface PlazaModel {
   /** 仅配置了分时倍率的模型返回。 */
   time_pricing?: PlazaTimePricing
   status?: PlazaModelStatus
-  /** 动态聚合报价已含适用的用户专属倍率，省略时使用当前分组规则。 */
+  /** 逐模型报价已含适用的用户专属倍率，省略时使用当前分组规则。 */
   rate_multiplier?: number
   recommended?: boolean
   best_value?: boolean
@@ -111,9 +111,11 @@ export interface ModelPlazaResponse {
   /** 管理员配置的全局价格说明（Markdown）。 */
   description: string
   groups: ModelPlazaGroup[]
+  pricing_teams?: Array<{ id: number; name: string }>
+  pricing_team_id?: number
 }
 
-/** 获取模型广场数据。开关未启用时后端返回 404。 */
+/** 服务端按当前登录身份返回标准分组和个人订阅分组的报价。 */
 export async function getModelPlaza(options?: { signal?: AbortSignal }): Promise<ModelPlazaResponse> {
   const { data } = await apiClient.get<ModelPlazaResponse>('/model-plaza', {
     signal: options?.signal

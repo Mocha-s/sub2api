@@ -585,7 +585,22 @@ func (s *CanvasVideoPolicyService) candidate(ctx context.Context, cat *canvasVid
 		pricingBody, _ = sjson.SetRawBytes(pricingBody, "referenceVideos", []byte(refs.Raw))
 	}
 	if c.Adapter == VideoAdapterMegaAi {
-		for _, field := range []struct{ from, to string }{{"images", "referenceImages"}, {"videos", "referenceVideos"}, {"audios", "referenceAudios"}} {
+		if rawPayload, err := seedanceRawPayload(payload); err != nil {
+			return c, false
+		} else if references, present, err := megaAiReferenceImages(rawPayload); err != nil {
+			return c, false
+		} else if present {
+			encoded, err := json.Marshal(references)
+			if err != nil {
+				return c, false
+			}
+			payload, err = sjson.SetRawBytes(payload, "referenceImages", encoded)
+			if err != nil {
+				return c, false
+			}
+		}
+		payload, _ = sjson.DeleteBytes(payload, "images")
+		for _, field := range []struct{ from, to string }{{"videos", "referenceVideos"}, {"audios", "referenceAudios"}} {
 			if refs := gjson.GetBytes(payload, field.from); refs.Exists() {
 				payload, _ = sjson.SetRawBytes(payload, field.to, []byte(refs.Raw))
 				payload, _ = sjson.DeleteBytes(payload, field.from)

@@ -47,6 +47,20 @@ func (_c *UsageLogCreate) SetNillableTeamID(v *int64) *UsageLogCreate {
 	return _c
 }
 
+// SetStudioChargeRef sets the "studio_charge_ref" field.
+func (_c *UsageLogCreate) SetStudioChargeRef(v string) *UsageLogCreate {
+	_c.mutation.SetStudioChargeRef(v)
+	return _c
+}
+
+// SetNillableStudioChargeRef sets the "studio_charge_ref" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableStudioChargeRef(v *string) *UsageLogCreate {
+	if v != nil {
+		_c.SetStudioChargeRef(*v)
+	}
+	return _c
+}
+
 // SetAPIKeyID sets the "api_key_id" field.
 func (_c *UsageLogCreate) SetAPIKeyID(v int64) *UsageLogCreate {
 	_c.mutation.SetAPIKeyID(v)
@@ -898,6 +912,11 @@ func (_c *UsageLogCreate) check() error {
 	if _, ok := _c.mutation.UserID(); !ok {
 		return &ValidationError{Name: "user_id", err: errors.New(`ent: missing required field "UsageLog.user_id"`)}
 	}
+	if v, ok := _c.mutation.StudioChargeRef(); ok {
+		if err := usagelog.StudioChargeRefValidator(v); err != nil {
+			return &ValidationError{Name: "studio_charge_ref", err: fmt.Errorf(`ent: validator failed for field "UsageLog.studio_charge_ref": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.APIKeyID(); !ok {
 		return &ValidationError{Name: "api_key_id", err: errors.New(`ent: missing required field "UsageLog.api_key_id"`)}
 	}
@@ -1101,6 +1120,10 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.TeamID(); ok {
 		_spec.SetField(usagelog.FieldTeamID, field.TypeInt64, value)
 		_node.TeamID = &value
+	}
+	if value, ok := _c.mutation.StudioChargeRef(); ok {
+		_spec.SetField(usagelog.FieldStudioChargeRef, field.TypeString, value)
+		_node.StudioChargeRef = &value
 	}
 	if value, ok := _c.mutation.RequestID(); ok {
 		_spec.SetField(usagelog.FieldRequestID, field.TypeString, value)
@@ -1464,6 +1487,24 @@ func (u *UsageLogUpsert) AddTeamID(v int64) *UsageLogUpsert {
 // ClearTeamID clears the value of the "team_id" field.
 func (u *UsageLogUpsert) ClearTeamID() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldTeamID)
+	return u
+}
+
+// SetStudioChargeRef sets the "studio_charge_ref" field.
+func (u *UsageLogUpsert) SetStudioChargeRef(v string) *UsageLogUpsert {
+	u.Set(usagelog.FieldStudioChargeRef, v)
+	return u
+}
+
+// UpdateStudioChargeRef sets the "studio_charge_ref" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateStudioChargeRef() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldStudioChargeRef)
+	return u
+}
+
+// ClearStudioChargeRef clears the value of the "studio_charge_ref" field.
+func (u *UsageLogUpsert) ClearStudioChargeRef() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldStudioChargeRef)
 	return u
 }
 
@@ -2451,6 +2492,27 @@ func (u *UsageLogUpsertOne) UpdateTeamID() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearTeamID() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearTeamID()
+	})
+}
+
+// SetStudioChargeRef sets the "studio_charge_ref" field.
+func (u *UsageLogUpsertOne) SetStudioChargeRef(v string) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetStudioChargeRef(v)
+	})
+}
+
+// UpdateStudioChargeRef sets the "studio_charge_ref" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateStudioChargeRef() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateStudioChargeRef()
+	})
+}
+
+// ClearStudioChargeRef clears the value of the "studio_charge_ref" field.
+func (u *UsageLogUpsertOne) ClearStudioChargeRef() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearStudioChargeRef()
 	})
 }
 
@@ -3754,6 +3816,27 @@ func (u *UsageLogUpsertBulk) UpdateTeamID() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearTeamID() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearTeamID()
+	})
+}
+
+// SetStudioChargeRef sets the "studio_charge_ref" field.
+func (u *UsageLogUpsertBulk) SetStudioChargeRef(v string) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetStudioChargeRef(v)
+	})
+}
+
+// UpdateStudioChargeRef sets the "studio_charge_ref" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateStudioChargeRef() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateStudioChargeRef()
+	})
+}
+
+// ClearStudioChargeRef clears the value of the "studio_charge_ref" field.
+func (u *UsageLogUpsertBulk) ClearStudioChargeRef() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearStudioChargeRef()
 	})
 }
 

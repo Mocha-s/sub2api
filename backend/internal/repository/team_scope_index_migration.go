@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	studioChargeIndexMigration    = "271_studio_charge_ref_indexes_notx.sql"
 	teamScopeIndexMigration       = "258_team_scope_indexes_notx.sql"
 	teamScopeIndexRepairMigration = "264_repair_team_scope_indexes_notx.sql"
 )
@@ -26,7 +27,16 @@ var teamScopeIndexes = []teamScopeIndex{
 	{"usage_logs_team_created_idx", "usage_logs", "(team_id, created_at DESC, id DESC) WHERE team_id IS NOT NULL", false},
 }
 
-func applyTeamScopeIndexes(ctx context.Context, db *sql.Conn) (err error) {
+var studioChargeIndexes = []teamScopeIndex{
+	{"idx_usage_logs_team_studio_charge_ref", "usage_logs", "(team_id, studio_charge_ref) WHERE studio_charge_ref IS NOT NULL", false},
+	{"idx_team_wallet_usage_charge", "team_wallet_ledger", "(team_id, api_key_id, request_id) WHERE action::text = 'usage_charge'::text AND payer_user_id IS NULL", false},
+}
+
+func applyTeamScopeIndexes(ctx context.Context, db *sql.Conn, migration string) (err error) {
+	indexes, version := teamScopeIndexes, "258"
+	if migration == studioChargeIndexMigration {
+		indexes, version = studioChargeIndexes, "271"
+	}
 	// 并发建索引需要自动提交。只给迁移持有的连接设置锁等待上限，用完恢复原值。
 	var previous string
 	if err := db.QueryRowContext(ctx, `SHOW lock_timeout`).Scan(&previous); err != nil {
@@ -41,8 +51,8 @@ func applyTeamScopeIndexes(ctx context.Context, db *sql.Conn) (err error) {
 		_, restoreErr := db.ExecContext(restoreCtx, `SELECT set_config('lock_timeout', $1, false)`, previous)
 		err = errors.Join(err, restoreErr)
 	}()
-	for _, idx := range teamScopeIndexes {
-		if err := idx.ensure(ctx, db, idx.table, ""); err != nil {
+	for _, idx := range indexes {
+		if err := idx.ensure(ctx, db, idx.table, "", version); err != nil {
 			return fmt.Errorf("index %s: %w", idx.name, err)
 		}
 	}
@@ -50,7 +60,7 @@ func applyTeamScopeIndexes(ctx context.Context, db *sql.Conn) (err error) {
 }
 
 // table 和 parent 使用 regclass，目录中取得的标识符由 PostgreSQL 转义。
-func (idx teamScopeIndex) ensure(ctx context.Context, db *sql.Conn, table, parent string) error {
+func (idx teamScopeIndex) ensure(ctx context.Context, db *sql.Conn, table, parent, version string) error {
 	var qualifiedTable, qualifiedIndex, kind string
 	err := db.QueryRowContext(ctx, `SELECT format('%I.%I', n.nspname, c.relname), format('%I.%I', n.nspname, $2::text), c.relkind
 		FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid=$1::regclass`, table, idx.name).Scan(&qualifiedTable, &qualifiedIndex, &kind)
@@ -80,7 +90,7 @@ func (idx teamScopeIndex) ensure(ctx context.Context, db *sql.Conn, table, paren
 	}
 	if !missing {
 		if !matches {
-			return fmt.Errorf("existing index %s does not match migration 258 on %s", qualifiedIndex, qualifiedTable)
+			return fmt.Errorf("existing index %s does not match migration %s on %s", qualifiedIndex, version, qualifiedTable)
 		}
 		if valid {
 			return attachTeamScopeIndex(ctx, db, parent, qualifiedIndex)
@@ -101,11 +111,11 @@ func (idx teamScopeIndex) ensure(ctx context.Context, db *sql.Conn, table, paren
 
 	if kind == "p" {
 		rows, err := db.QueryContext(ctx, `SELECT format('%I.%I', n.nspname, c.relname),
-			COALESCE(attached.relname::text, 'team_scope_258_' || c.oid::text)
+			COALESCE(attached.relname::text, 'team_scope_' || $3::text || '_' || c.oid::text)
 			FROM pg_inherits h JOIN pg_class c ON c.oid=h.inhrelid JOIN pg_namespace n ON n.oid=c.relnamespace
 			LEFT JOIN (SELECT i.indrelid, idx.relname FROM pg_inherits ih JOIN pg_index i ON i.indexrelid=ih.inhrelid
 				JOIN pg_class idx ON idx.oid=i.indexrelid WHERE ih.inhparent=$2::regclass) attached ON attached.indrelid=c.oid
-			WHERE h.inhparent=$1::regclass ORDER BY c.oid`, qualifiedTable, qualifiedIndex)
+			WHERE h.inhparent=$1::regclass ORDER BY c.oid`, qualifiedTable, qualifiedIndex, version)
 		if err != nil {
 			return err
 		}
@@ -124,7 +134,7 @@ func (idx teamScopeIndex) ensure(ctx context.Context, db *sql.Conn, table, paren
 		for _, child := range children {
 			childIndex := idx
 			childIndex.name = child.index
-			if err := childIndex.ensure(ctx, db, child.table, qualifiedIndex); err != nil {
+			if err := childIndex.ensure(ctx, db, child.table, qualifiedIndex, version); err != nil {
 				return err
 			}
 		}
