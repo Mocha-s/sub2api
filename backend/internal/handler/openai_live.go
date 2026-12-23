@@ -171,13 +171,14 @@ func liveCallIdentity(
 		subscriptionID = &value
 	}
 	return service.LiveCallIdentity{
-		APIKeyID:        apiKey.ID,
-		UserID:          userID,
-		GroupID:         apiKey.GroupID,
-		SubscriptionID:  subscriptionID,
-		UserAgent:       c.GetHeader("User-Agent"),
-		IPAddress:       ip.GetClientIP(c),
-		InboundEndpoint: GetInboundEndpoint(c),
+		APIKeyID:          apiKey.ID,
+		UserID:            userID,
+		GroupID:           service.UsageLogGroupID(c.Request.Context(), apiKey.GroupID),
+		SchedulingGroupID: apiKey.GroupID,
+		SubscriptionID:    subscriptionID,
+		UserAgent:         c.GetHeader("User-Agent"),
+		IPAddress:         ip.GetClientIP(c),
+		InboundEndpoint:   GetInboundEndpoint(c),
 	}
 }
 
@@ -224,7 +225,7 @@ func (h *OpenAIGatewayHandler) LiveSideband(c *gin.Context) {
 	identity := service.LiveCallIdentity{
 		APIKeyID: apiKey.ID,
 		UserID:   subject.UserID,
-		GroupID:  apiKey.GroupID,
+		GroupID:  service.UsageLogGroupID(c.Request.Context(), apiKey.GroupID),
 	}
 	record, err := h.gatewayService.GetLiveCallForIdentity(c.Request.Context(), c.Param("call_id"), identity)
 	if err != nil {

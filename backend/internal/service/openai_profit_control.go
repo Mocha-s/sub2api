@@ -276,8 +276,12 @@ func newProfitControlGate(ctx context.Context, group, billingGroup *Group, prici
 		billingGroup = source
 	}
 	teamID, _ := ctx.Value(ctxkey.TeamID).(int64)
-	base, factor := lookup.billingRates(ctx, userID, billingGroup, target, &billingGroup.ID, billingGroup.RateMultiplier, teamID > 0)
-	factor *= billingGroup.PeakMultiplierAt(pricingAt) * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer)
+	policyGroup := billingGroup
+	if billingGroup.IsCanvasManaged() && billingGroup.DynamicRateBillingEnabled && target != nil {
+		policyGroup = target
+	}
+	base, factor := lookup.billingRates(ctx, userID, billingGroup, target, &billingGroup.ID, policyGroup.RateMultiplier, teamID > 0)
+	factor *= policyGroup.PeakMultiplierAt(pricingAt) * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer)
 	gate := &openAIProfitControlGate{
 		groupID:   group.ID,
 		platform:  group.Platform,

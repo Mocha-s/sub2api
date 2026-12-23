@@ -480,7 +480,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				if refundErr != nil {
 					logger.L().With(zap.String("component", "handler.openai_gateway.images"), zap.Int64("api_key_id", apiKey.ID), zap.String("model", clientRequestModel)).Error("openai.images.auto_refund_failed", zap.Error(refundErr))
 				}
-				recordImageOutputMissing(h.opsService, requestID, apiKey, account, clientRequestModel, result.UpstreamModel, result.RequestedImageCount, result.DeliveredImageCount, refund, refundErr)
+				recordImageOutputMissing(ctx, h.opsService, requestID, apiKey, account, clientRequestModel, result.UpstreamModel, result.RequestedImageCount, result.DeliveredImageCount, refund, refundErr)
 			}
 		}
 		if c.GetBool(asyncImageExecutionKey) {

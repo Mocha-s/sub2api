@@ -40,13 +40,14 @@ type LiveCallRequest struct {
 }
 
 type LiveCallIdentity struct {
-	APIKeyID        int64
-	UserID          int64
-	GroupID         *int64
-	SubscriptionID  *int64
-	UserAgent       string
-	IPAddress       string
-	InboundEndpoint string
+	APIKeyID          int64
+	UserID            int64
+	GroupID           *int64
+	SchedulingGroupID *int64
+	SubscriptionID    *int64
+	UserAgent         string
+	IPAddress         string
+	InboundEndpoint   string
 }
 
 type LiveCallRecord struct {

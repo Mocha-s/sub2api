@@ -124,6 +124,54 @@ func (_u *GroupUpdate) AddRateMultiplier(v float64) *GroupUpdate {
 	return _u
 }
 
+// SetHiddenFromUsers sets the "hidden_from_users" field.
+func (_u *GroupUpdate) SetHiddenFromUsers(v bool) *GroupUpdate {
+	_u.mutation.SetHiddenFromUsers(v)
+	return _u
+}
+
+// SetNillableHiddenFromUsers sets the "hidden_from_users" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableHiddenFromUsers(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetHiddenFromUsers(*v)
+	}
+	return _u
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (_u *GroupUpdate) SetManagedBy(v string) *GroupUpdate {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableManagedBy(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// SetExternalKey sets the "external_key" field.
+func (_u *GroupUpdate) SetExternalKey(v string) *GroupUpdate {
+	_u.mutation.SetExternalKey(v)
+	return _u
+}
+
+// SetNillableExternalKey sets the "external_key" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableExternalKey(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetExternalKey(*v)
+	}
+	return _u
+}
+
+// ClearExternalKey clears the value of the "external_key" field.
+func (_u *GroupUpdate) ClearExternalKey() *GroupUpdate {
+	_u.mutation.ClearExternalKey()
+	return _u
+}
+
 // SetDynamicRateBillingEnabled sets the "dynamic_rate_billing_enabled" field.
 func (_u *GroupUpdate) SetDynamicRateBillingEnabled(v bool) *GroupUpdate {
 	_u.mutation.SetDynamicRateBillingEnabled(v)
@@ -1522,6 +1570,16 @@ func (_u *GroupUpdate) check() error {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "Group.name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.ManagedBy(); ok {
+		if err := group.ManagedByValidator(v); err != nil {
+			return &ValidationError{Name: "managed_by", err: fmt.Errorf(`ent: validator failed for field "Group.managed_by": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.ExternalKey(); ok {
+		if err := group.ExternalKeyValidator(v); err != nil {
+			return &ValidationError{Name: "external_key", err: fmt.Errorf(`ent: validator failed for field "Group.external_key": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.PeakStart(); ok {
 		if err := group.PeakStartValidator(v); err != nil {
 			return &ValidationError{Name: "peak_start", err: fmt.Errorf(`ent: validator failed for field "Group.peak_start": %w`, err)}
@@ -1623,6 +1681,18 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedRateMultiplier(); ok {
 		_spec.AddField(group.FieldRateMultiplier, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.HiddenFromUsers(); ok {
+		_spec.SetField(group.FieldHiddenFromUsers, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(group.FieldManagedBy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ExternalKey(); ok {
+		_spec.SetField(group.FieldExternalKey, field.TypeString, value)
+	}
+	if _u.mutation.ExternalKeyCleared() {
+		_spec.ClearField(group.FieldExternalKey, field.TypeString)
 	}
 	if value, ok := _u.mutation.DynamicRateBillingEnabled(); ok {
 		_spec.SetField(group.FieldDynamicRateBillingEnabled, field.TypeBool, value)
@@ -2358,6 +2428,54 @@ func (_u *GroupUpdateOne) SetNillableRateMultiplier(v *float64) *GroupUpdateOne 
 // AddRateMultiplier adds value to the "rate_multiplier" field.
 func (_u *GroupUpdateOne) AddRateMultiplier(v float64) *GroupUpdateOne {
 	_u.mutation.AddRateMultiplier(v)
+	return _u
+}
+
+// SetHiddenFromUsers sets the "hidden_from_users" field.
+func (_u *GroupUpdateOne) SetHiddenFromUsers(v bool) *GroupUpdateOne {
+	_u.mutation.SetHiddenFromUsers(v)
+	return _u
+}
+
+// SetNillableHiddenFromUsers sets the "hidden_from_users" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableHiddenFromUsers(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetHiddenFromUsers(*v)
+	}
+	return _u
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (_u *GroupUpdateOne) SetManagedBy(v string) *GroupUpdateOne {
+	_u.mutation.SetManagedBy(v)
+	return _u
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableManagedBy(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetManagedBy(*v)
+	}
+	return _u
+}
+
+// SetExternalKey sets the "external_key" field.
+func (_u *GroupUpdateOne) SetExternalKey(v string) *GroupUpdateOne {
+	_u.mutation.SetExternalKey(v)
+	return _u
+}
+
+// SetNillableExternalKey sets the "external_key" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableExternalKey(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetExternalKey(*v)
+	}
+	return _u
+}
+
+// ClearExternalKey clears the value of the "external_key" field.
+func (_u *GroupUpdateOne) ClearExternalKey() *GroupUpdateOne {
+	_u.mutation.ClearExternalKey()
 	return _u
 }
 
@@ -3772,6 +3890,16 @@ func (_u *GroupUpdateOne) check() error {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`ent: validator failed for field "Group.name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.ManagedBy(); ok {
+		if err := group.ManagedByValidator(v); err != nil {
+			return &ValidationError{Name: "managed_by", err: fmt.Errorf(`ent: validator failed for field "Group.managed_by": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.ExternalKey(); ok {
+		if err := group.ExternalKeyValidator(v); err != nil {
+			return &ValidationError{Name: "external_key", err: fmt.Errorf(`ent: validator failed for field "Group.external_key": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.PeakStart(); ok {
 		if err := group.PeakStartValidator(v); err != nil {
 			return &ValidationError{Name: "peak_start", err: fmt.Errorf(`ent: validator failed for field "Group.peak_start": %w`, err)}
@@ -3890,6 +4018,18 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.AddedRateMultiplier(); ok {
 		_spec.AddField(group.FieldRateMultiplier, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.HiddenFromUsers(); ok {
+		_spec.SetField(group.FieldHiddenFromUsers, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ManagedBy(); ok {
+		_spec.SetField(group.FieldManagedBy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ExternalKey(); ok {
+		_spec.SetField(group.FieldExternalKey, field.TypeString, value)
+	}
+	if _u.mutation.ExternalKeyCleared() {
+		_spec.ClearField(group.FieldExternalKey, field.TypeString)
 	}
 	if value, ok := _u.mutation.DynamicRateBillingEnabled(); ok {
 		_spec.SetField(group.FieldDynamicRateBillingEnabled, field.TypeBool, value)

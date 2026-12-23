@@ -10,9 +10,13 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-func UserFromServiceShallow(u *service.User) *User {
+func userFromServiceShallow(u *service.User, admin bool) *User {
 	if u == nil {
 		return nil
+	}
+	allowedGroups := u.AllowedGroups
+	if !admin && u.VisibleAllowedGroups != nil {
+		allowedGroups = u.VisibleAllowedGroups
 	}
 	return &User{
 		ID:                         u.ID,
@@ -23,7 +27,7 @@ func UserFromServiceShallow(u *service.User) *User {
 		FrozenBalance:              u.FrozenBalance,
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
-		AllowedGroups:              u.AllowedGroups,
+		AllowedGroups:              allowedGroups,
 		LastActiveAt:               u.LastActiveAt,
 		CreatedAt:                  u.CreatedAt,
 		UpdatedAt:                  u.UpdatedAt,
@@ -37,15 +41,26 @@ func UserFromServiceShallow(u *service.User) *User {
 	}
 }
 
+func UserFromServiceShallow(u *service.User) *User {
+	return userFromServiceShallow(u, false)
+}
+
 func UserFromService(u *service.User) *User {
+	return userFromService(u, false)
+}
+
+func userFromService(u *service.User, admin bool) *User {
 	if u == nil {
 		return nil
 	}
-	out := UserFromServiceShallow(u)
+	out := userFromServiceShallow(u, admin)
 	if len(u.APIKeys) > 0 {
 		out.APIKeys = make([]APIKey, 0, len(u.APIKeys))
 		for i := range u.APIKeys {
 			k := u.APIKeys[i]
+			if !admin && k.Source == service.APIKeySourceCanvas {
+				continue
+			}
 			out.APIKeys = append(out.APIKeys, *APIKeyFromService(&k))
 		}
 	}
@@ -65,7 +80,7 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 	if u == nil {
 		return nil
 	}
-	base := UserFromService(u)
+	base := userFromService(u, true)
 	if base == nil {
 		return nil
 	}
@@ -79,12 +94,21 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 }
 
 func APIKeyFromService(k *service.APIKey) *APIKey {
+	return apiKeyFromService(k, false)
+}
+
+func APIKeyFromServiceAdmin(k *service.APIKey) *APIKey {
+	return apiKeyFromService(k, true)
+}
+
+func apiKeyFromService(k *service.APIKey, admin bool) *APIKey {
 	if k == nil {
 		return nil
 	}
 	out := &APIKey{
 		ID:                 k.ID,
 		UserID:             k.UserID,
+		Source:             k.Source,
 		Key:                k.Key,
 		Name:               k.Name,
 		GroupID:            k.GroupID,
@@ -108,7 +132,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		Window5hStart:      k.Window5hStart,
 		Window1dStart:      k.Window1dStart,
 		Window7dStart:      k.Window7dStart,
-		User:               UserFromServiceShallow(k.User),
+		User:               userFromServiceShallow(k.User, admin),
 		Group:              GroupFromServiceShallow(k.Group),
 	}
 	if k.Window5hStart != nil && !service.IsWindowExpired(k.Window5hStart, service.RateLimitWindow5h) {
@@ -150,6 +174,9 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 	out := &AdminGroup{
 		Group:                       groupFromServiceBase(g),
 		DynamicRateBillingEnabled:   g.DynamicRateBillingEnabled,
+		HiddenFromUsers:             g.HiddenFromUsers,
+		ManagedBy:                   g.ManagedBy,
+		ExternalKey:                 g.ExternalKey,
 		ForceOpenAIFast:             g.ForceOpenAIFast,
 		FreeOpenAIFast:              g.FreeOpenAIFast,
 		ProfitControlEnabled:        g.ProfitControlEnabled,
@@ -767,6 +794,23 @@ func UsageLogFromService(l *service.UsageLog) *UsageLog {
 		return nil
 	}
 	u := usageLogFromServiceUser(l)
+	canvasManaged := l.APIKey != nil && l.APIKey.Source == service.APIKeySourceCanvas
+	if canvasManaged {
+		u.APIKey = nil
+		u.APIKeyID = 0
+	}
+	if canvasManaged || (l.Group != nil && l.Group.HiddenFromUsers) {
+		u.GroupID = nil
+		u.Group = &Group{Name: "Studio"}
+		if u.APIKey != nil {
+			u.APIKey.GroupID = nil
+			u.APIKey.Group = nil
+		}
+		if u.Subscription != nil {
+			u.Subscription.GroupID = 0
+			u.Subscription.Group = nil
+		}
+	}
 	if service.IsCanvasVideoStrategyID(u.Model) {
 		u.AccountID = 0
 	}
@@ -780,6 +824,7 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 		return nil
 	}
 	usageLog := usageLogFromServiceUser(l)
+	usageLog.User = userFromServiceShallow(l.User, true)
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
 	return &AdminUsageLog{
 		UsageLog:                usageLog,

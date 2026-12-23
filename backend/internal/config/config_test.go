@@ -2740,3 +2740,11 @@ func TestLoadSimpleModeAutoCreateDefaultGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadCanvasServiceKey(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("CANVAS_SERVICE_KEY", "isolated-service")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, "isolated-service", cfg.Canvas.ServiceKey)
+}

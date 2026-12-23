@@ -327,6 +327,11 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 		routingGroupID, routingChannelID = &groupID, &offer.SourceChannelID
 		salesGroupID = offer.SalesGroup.ID
 	}
+	if routingGroupID == nil {
+		if usageGroupID := UsageLogGroupID(ctx, &salesGroupID); usageGroupID != nil && *usageGroupID != salesGroupID {
+			metadata["usage_log_group_id"] = *usageGroupID
+		}
+	}
 	if params.APIKey.TeamID != nil && (quote == nil || s.settlement == nil) {
 		return nil, ErrVideoTaskTeamSettlementRequired
 	}

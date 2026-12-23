@@ -50,7 +50,7 @@ func validateTeamKeyGroup(ctx context.Context, tx *dbent.Tx, k *service.APIKey) 
 	var allowed bool
 	err := scanSingleRow(ctx, tx.Client(), `SELECT EXISTS (
 		SELECT 1 FROM users u CROSS JOIN groups g WHERE u.id=$1 AND g.id=$2
-		AND u.deleted_at IS NULL AND u.status='active' AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type=$3
+		AND u.deleted_at IS NULL AND u.status='active' AND g.deleted_at IS NULL AND g.status='active' AND NOT g.hidden_from_users AND g.subscription_type=$3
 		AND ((NOT g.is_exclusive AND NOT u.restrict_public_groups) OR EXISTS (SELECT 1 FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id))
 	)`, []any{k.UserID, *k.GroupID, service.SubscriptionTypeStandard}, &allowed)
 	if err != nil {
@@ -79,7 +79,7 @@ func (r *apiKeyRepository) CreateTeamKey(ctx context.Context, k *service.APIKey)
 		if err := validateTeamKeyGroup(ctx, tx, k); err != nil {
 			return err
 		}
-		count, err := tx.APIKey.Query().Where(apikey.TeamIDEQ(team.ID), apikey.DeletedAtIsNil()).Count(ctx)
+		count, err := tx.APIKey.Query().Where(apikey.TeamIDEQ(team.ID), apikey.SourceNEQ(service.APIKeySourceCanvas), apikey.DeletedAtIsNil()).Count(ctx)
 		if err != nil {
 			return err
 		}
@@ -92,7 +92,7 @@ func (r *apiKeyRepository) CreateTeamKey(ctx context.Context, k *service.APIKey)
 
 func (r *apiKeyRepository) MutateTeamKey(ctx context.Context, teamID, keyID, callerID int64, remove bool, edit func(*service.APIKey) (service.APIKeyUpdateFields, error)) error {
 	return r.withTeamKeyWrite(ctx, teamID, callerID, func(ctx context.Context, tx *dbent.Tx, team *service.Team, role string) error {
-		entity, err := tx.APIKey.Query().Where(apikey.IDEQ(keyID), apikey.TeamIDEQ(teamID), apikey.DeletedAtIsNil()).ForUpdate().Only(ctx)
+		entity, err := tx.APIKey.Query().Where(apikey.IDEQ(keyID), apikey.TeamIDEQ(teamID), apikey.SourceNEQ(service.APIKeySourceCanvas), apikey.DeletedAtIsNil()).ForUpdate().Only(ctx)
 		if err != nil {
 			return translatePersistenceError(err, service.ErrAPIKeyNotFound, nil)
 		}

@@ -1,5 +1,11 @@
 package domain
 
+const (
+	APIKeySourceUser     = "user"
+	APIKeySourceCanvas   = "canvas"
+	GroupManagedByCanvas = "canvas"
+)
+
 // Status constants
 const (
 	StatusActive   = "active"

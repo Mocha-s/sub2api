@@ -283,16 +283,22 @@ type usageRates struct {
 
 func resolveUsageRates(ctx context.Context, lookup userGroupRateLookup, key *APIKey, userID int64, account *Account, fallback float64, at time.Time) usageRates {
 	group, groupID, dynamic := customerBillingGroup(ctx, key)
-	if group != nil && groupID != nil {
-		fallback = group.RateMultiplier
+	target := dynamicRateTarget(ctx, group, key)
+	policyGroup, policyGroupID := group, groupID
+	if group != nil && group.IsCanvasManaged() && dynamic && target != nil {
+		policyGroup = target
+		id := target.ID
+		policyGroupID = &id
+	}
+	if policyGroup != nil && policyGroupID != nil {
+		fallback = policyGroup.RateMultiplier
 	}
 	if dynamic {
 		fallback = effectiveRequestRateMultiplier(account, fallback)
 	}
 	teamKey := key != nil && key.TeamID != nil
-	target := dynamicRateTarget(ctx, group, key)
 	base, factor := lookup.billingRates(ctx, key.RateUserID(userID), group, target, groupID, fallback, teamKey)
-	billingKey := apiKeyWithBillingGroup(key, group, groupID)
+	billingKey := apiKeyWithBillingGroup(key, policyGroup, policyGroupID)
 	text, image := computePeakAwareMultipliers(billingKey, base, at)
 	video := resolveVideoRateMultiplier(billingKey, base)
 	return usageRates{base: base * factor, text: text * factor, image: image * factor, video: video * factor}

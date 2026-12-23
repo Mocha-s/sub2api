@@ -75,6 +75,17 @@ func CompositeBillingGroupFromContext(ctx context.Context) (*Group, bool) {
 	return group, ok && IsGroupContextValid(group)
 }
 
+// UsageLogGroupID returns the group ID to persist on usage_logs and ops_error_logs.
+// For canvas-managed hidden composite groups, keep the composite group ID so
+// hidden-group redaction and group_id filtering cannot be bypassed by target routing.
+func UsageLogGroupID(ctx context.Context, fallback *int64) *int64 {
+	if billingGroup, ok := CompositeBillingGroupFromContext(ctx); ok && billingGroup.IsCanvasManaged() {
+		id := billingGroup.ID
+		return &id
+	}
+	return fallback
+}
+
 func WithEffectiveCompositeGroup(ctx context.Context, group *Group) context.Context {
 	if ctx == nil || !IsGroupContextValid(group) {
 		return ctx

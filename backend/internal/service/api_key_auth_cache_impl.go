@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 26 // v26: invalidate snapshots built without the dynamic billing DB projection
+const apiKeyAuthSnapshotVersion = 27 // Include key source and Canvas group ownership.
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -345,6 +345,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		Version:     apiKeyAuthSnapshotVersion,
 		APIKeyID:    apiKey.ID,
 		UserID:      apiKey.UserID,
+		Source:      apiKey.Source,
 		GroupID:     apiKey.GroupID,
 		Name:        apiKey.Name,
 		Status:      apiKey.Status,
@@ -393,6 +394,9 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			SubscriptionType:                apiKey.Group.SubscriptionType,
 			RateMultiplier:                  apiKey.Group.RateMultiplier,
 			DynamicRateBillingEnabled:       apiKey.Group.DynamicRateBillingEnabled,
+			HiddenFromUsers:                 apiKey.Group.HiddenFromUsers,
+			ManagedBy:                       apiKey.Group.ManagedBy,
+			ExternalKey:                     apiKey.Group.ExternalKey,
 			DailyLimitUSD:                   apiKey.Group.DailyLimitUSD,
 			WeeklyLimitUSD:                  apiKey.Group.WeeklyLimitUSD,
 			MonthlyLimitUSD:                 apiKey.Group.MonthlyLimitUSD,
@@ -455,6 +459,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 	apiKey := &APIKey{
 		ID:          snapshot.APIKeyID,
 		UserID:      snapshot.UserID,
+		Source:      snapshot.Source,
 		GroupID:     snapshot.GroupID,
 		Key:         key,
 		Name:        snapshot.Name,
@@ -497,6 +502,9 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			SubscriptionType:                snapshot.Group.SubscriptionType,
 			RateMultiplier:                  snapshot.Group.RateMultiplier,
 			DynamicRateBillingEnabled:       snapshot.Group.DynamicRateBillingEnabled,
+			HiddenFromUsers:                 snapshot.Group.HiddenFromUsers,
+			ManagedBy:                       snapshot.Group.ManagedBy,
+			ExternalKey:                     snapshot.Group.ExternalKey,
 			DailyLimitUSD:                   snapshot.Group.DailyLimitUSD,
 			WeeklyLimitUSD:                  snapshot.Group.WeeklyLimitUSD,
 			MonthlyLimitUSD:                 snapshot.Group.MonthlyLimitUSD,

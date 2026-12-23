@@ -125,13 +125,14 @@ type GroupUsageSummary struct {
 
 // GroupStat represents usage statistics for a single group
 type GroupStat struct {
-	GroupID     int64   `json:"group_id"`
-	GroupName   string  `json:"group_name"`
-	Requests    int64   `json:"requests"`
-	TotalTokens int64   `json:"total_tokens"`
-	Cost        float64 `json:"cost"`         // 标准计费
-	ActualCost  float64 `json:"actual_cost"`  // 实际扣除
-	AccountCost float64 `json:"account_cost"` // 账号成本
+	HiddenFromUsers bool    `json:"-"`
+	GroupID         int64   `json:"group_id"`
+	GroupName       string  `json:"group_name"`
+	Requests        int64   `json:"requests"`
+	TotalTokens     int64   `json:"total_tokens"`
+	Cost            float64 `json:"cost"`         // 标准计费
+	ActualCost      float64 `json:"actual_cost"`  // 实际扣除
+	AccountCost     float64 `json:"account_cost"` // 账号成本
 }
 
 // UserUsageTrendPoint represents user usage trend data point
@@ -269,14 +270,15 @@ type PlatformDashboardStats struct {
 
 // UsageLogFilters represents filters for usage log queries
 type UsageLogFilters struct {
-	TeamID          *int64 // nil 查询所有归属，0 仅查个人，正数限定指定团队。
-	UserID          int64
-	APIKeyID        int64
-	AccountID       int64
-	GroupID         int64
-	RequestID       string
-	StudioChargeRef string
-	Model           string
+	TeamID            *int64 // nil 查询所有归属，0 仅查个人，正数限定指定团队。
+	UserID            int64
+	APIKeyID          int64
+	AccountID         int64
+	GroupID           int64
+	ExcludeCanvasKeys bool
+	RequestID         string
+	StudioChargeRef   string
+	Model             string
 	// ModelFilterSource controls how Model is matched. Empty preserves raw usage_logs.model semantics.
 	ModelFilterSource     string
 	RequestType           *int16

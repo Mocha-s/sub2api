@@ -163,6 +163,8 @@ func (s *VideoTaskSettlementService) Prepare(ctx context.Context, input VideoTas
 	var teamSalesGroupID int64
 	if routingGroupID != nil {
 		usage.GroupID = &billingGroup.ID
+	} else {
+		usage.GroupID = UsageLogGroupID(ctx, usage.GroupID)
 	}
 	if teamKey {
 		teamSalesGroupID = billingGroup.ID

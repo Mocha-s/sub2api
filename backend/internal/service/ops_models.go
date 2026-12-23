@@ -23,8 +23,10 @@ type OpsSystemLog struct {
 }
 
 type OpsErrorLog struct {
-	ID        int64     `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
+	HiddenGroup  bool      `json:"-"`
+	APIKeySource string    `json:"-"`
+	ID           int64     `json:"id"`
+	CreatedAt    time.Time `json:"created_at"`
 
 	// Standardized classification
 	// - phase: request|auth|account_auth|routing|upstream|network|internal

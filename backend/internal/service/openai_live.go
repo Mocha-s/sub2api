@@ -148,10 +148,14 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 	// 防御性装门按文本 D 过滤 Live 账号池且门与计费时刻不同源。
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	var lastErr error
+	schedulingGroupID := identity.SchedulingGroupID
+	if schedulingGroupID == nil {
+		schedulingGroupID = identity.GroupID
+	}
 	for attempt := 0; attempt <= 3; attempt++ {
 		selection, _, selectErr := s.SelectAccountWithSchedulerForCapability(
 			ctx,
-			identity.GroupID,
+			schedulingGroupID,
 			"",
 			uuid.NewString(),
 			"",

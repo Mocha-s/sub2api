@@ -100,6 +100,9 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
 		SetDynamicRateBillingEnabled(groupIn.DynamicRateBillingEnabled).
+		SetHiddenFromUsers(groupIn.HiddenFromUsers).
+		SetManagedBy(groupIn.ManagedBy).
+		SetNillableExternalKey(groupIn.ExternalKey).
 		SetSortOrder(groupIn.SortOrder).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
@@ -294,6 +297,9 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
 		SetDynamicRateBillingEnabled(groupIn.DynamicRateBillingEnabled).
+		SetHiddenFromUsers(groupIn.HiddenFromUsers).
+		SetManagedBy(groupIn.ManagedBy).
+		SetNillableExternalKey(groupIn.ExternalKey).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).
@@ -680,6 +686,10 @@ func groupListOrder(params pagination.PaginationParams) []func(*entsql.Selector)
 		return []func(*entsql.Selector){dbent.Asc(field)}
 	}
 	return []func(*entsql.Selector){dbent.Asc(field), dbent.Asc(tieField)}
+}
+
+func (r *groupRepository) HiddenGroupIDs(ctx context.Context) ([]int64, error) {
+	return r.client.Group.Query().Where(group.HiddenFromUsers(true)).IDs(ctx)
 }
 
 func (r *groupRepository) ListActive(ctx context.Context) ([]service.Group, error) {

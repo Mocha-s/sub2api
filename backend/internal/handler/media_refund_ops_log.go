@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -10,14 +11,14 @@ import (
 // recordImageOutputMissing 把「上游 200 但图片缺失」的自动退款写入 ops_error_logs，
 // 否则运维错误页看不到这类失败。状态码记客户端实际收到的 200，列表按 error_type 豁免展示，
 // 不计入按 status>=400 统计的错误率。
-func recordImageOutputMissing(ops *service.OpsService, requestID string, apiKey *service.APIKey, account *service.Account, model, upstreamModel string, requested, delivered int, refund *service.MediaUsageRefundResult, refundErr error) {
+func recordImageOutputMissing(ctx context.Context, ops *service.OpsService, requestID string, apiKey *service.APIKey, account *service.Account, model, upstreamModel string, requested, delivered int, refund *service.MediaUsageRefundResult, refundErr error) {
 	if ops == nil || apiKey == nil {
 		return
 	}
-	enqueueOpsErrorLog(ops, imageOutputMissingOpsEntry(requestID, apiKey, account, model, upstreamModel, requested, delivered, refund, refundErr))
+	enqueueOpsErrorLog(ops, imageOutputMissingOpsEntry(ctx, requestID, apiKey, account, model, upstreamModel, requested, delivered, refund, refundErr))
 }
 
-func imageOutputMissingOpsEntry(requestID string, apiKey *service.APIKey, account *service.Account, model, upstreamModel string, requested, delivered int, refund *service.MediaUsageRefundResult, refundErr error) *service.OpsInsertErrorLogInput {
+func imageOutputMissingOpsEntry(ctx context.Context, requestID string, apiKey *service.APIKey, account *service.Account, model, upstreamModel string, requested, delivered int, refund *service.MediaUsageRefundResult, refundErr error) *service.OpsInsertErrorLogInput {
 	outcome := "refund applied"
 	switch {
 	case refundErr != nil:
@@ -43,7 +44,7 @@ func imageOutputMissingOpsEntry(requestID string, apiKey *service.APIKey, accoun
 		ErrorOwner:         "provider",
 		CreatedAt:          time.Now(),
 		APIKeyID:           &apiKey.ID,
-		GroupID:            apiKey.GroupID,
+		GroupID:            service.UsageLogGroupID(ctx, apiKey.GroupID),
 	}
 	if apiKey.User != nil {
 		entry.UserID = &apiKey.User.ID

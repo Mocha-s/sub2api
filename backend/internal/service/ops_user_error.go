@@ -128,6 +128,13 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 	if e.isVideoError() {
 		message = SanitizeVideoFailureMessage(message)
 	}
+	groupName, keyName := e.GroupName, e.APIKeyName
+	if e.HiddenGroup || e.APIKeySource == APIKeySourceCanvas {
+		groupName = "Studio"
+	}
+	if e.APIKeySource == APIKeySourceCanvas {
+		keyName = ""
+	}
 	return &UserErrorRequest{
 		ID:              e.ID,
 		CreatedAt:       e.CreatedAt,
@@ -137,10 +144,10 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 		Category:        MapUserErrorCategory(e.Phase, e.Type),
 		Platform:        e.Platform,
 		Message:         message,
-		KeyName:         e.APIKeyName,
+		KeyName:         keyName,
 		KeyDeleted:      e.APIKeyDeleted,
 		ClientIP:        clientIP,
-		GroupName:       e.GroupName,
+		GroupName:       groupName,
 		RequestType:     e.RequestType,
 		Stream:          e.Stream,
 		UserAgent:       e.UserAgent,

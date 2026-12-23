@@ -85,6 +85,21 @@ func RateMultiplier(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldRateMultiplier, v))
 }
 
+// HiddenFromUsers applies equality check predicate on the "hidden_from_users" field. It's identical to HiddenFromUsersEQ.
+func HiddenFromUsers(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldHiddenFromUsers, v))
+}
+
+// ManagedBy applies equality check predicate on the "managed_by" field. It's identical to ManagedByEQ.
+func ManagedBy(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldManagedBy, v))
+}
+
+// ExternalKey applies equality check predicate on the "external_key" field. It's identical to ExternalKeyEQ.
+func ExternalKey(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldExternalKey, v))
+}
+
 // DynamicRateBillingEnabled applies equality check predicate on the "dynamic_rate_billing_enabled" field. It's identical to DynamicRateBillingEnabledEQ.
 func DynamicRateBillingEnabled(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldDynamicRateBillingEnabled, v))
@@ -663,6 +678,156 @@ func RateMultiplierLT(v float64) predicate.Group {
 // RateMultiplierLTE applies the LTE predicate on the "rate_multiplier" field.
 func RateMultiplierLTE(v float64) predicate.Group {
 	return predicate.Group(sql.FieldLTE(FieldRateMultiplier, v))
+}
+
+// HiddenFromUsersEQ applies the EQ predicate on the "hidden_from_users" field.
+func HiddenFromUsersEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldHiddenFromUsers, v))
+}
+
+// HiddenFromUsersNEQ applies the NEQ predicate on the "hidden_from_users" field.
+func HiddenFromUsersNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldHiddenFromUsers, v))
+}
+
+// ManagedByEQ applies the EQ predicate on the "managed_by" field.
+func ManagedByEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldManagedBy, v))
+}
+
+// ManagedByNEQ applies the NEQ predicate on the "managed_by" field.
+func ManagedByNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldManagedBy, v))
+}
+
+// ManagedByIn applies the In predicate on the "managed_by" field.
+func ManagedByIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldManagedBy, vs...))
+}
+
+// ManagedByNotIn applies the NotIn predicate on the "managed_by" field.
+func ManagedByNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldManagedBy, vs...))
+}
+
+// ManagedByGT applies the GT predicate on the "managed_by" field.
+func ManagedByGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldManagedBy, v))
+}
+
+// ManagedByGTE applies the GTE predicate on the "managed_by" field.
+func ManagedByGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldManagedBy, v))
+}
+
+// ManagedByLT applies the LT predicate on the "managed_by" field.
+func ManagedByLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldManagedBy, v))
+}
+
+// ManagedByLTE applies the LTE predicate on the "managed_by" field.
+func ManagedByLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldManagedBy, v))
+}
+
+// ManagedByContains applies the Contains predicate on the "managed_by" field.
+func ManagedByContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldManagedBy, v))
+}
+
+// ManagedByHasPrefix applies the HasPrefix predicate on the "managed_by" field.
+func ManagedByHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldManagedBy, v))
+}
+
+// ManagedByHasSuffix applies the HasSuffix predicate on the "managed_by" field.
+func ManagedByHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldManagedBy, v))
+}
+
+// ManagedByEqualFold applies the EqualFold predicate on the "managed_by" field.
+func ManagedByEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldManagedBy, v))
+}
+
+// ManagedByContainsFold applies the ContainsFold predicate on the "managed_by" field.
+func ManagedByContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldManagedBy, v))
+}
+
+// ExternalKeyEQ applies the EQ predicate on the "external_key" field.
+func ExternalKeyEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldExternalKey, v))
+}
+
+// ExternalKeyNEQ applies the NEQ predicate on the "external_key" field.
+func ExternalKeyNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldExternalKey, v))
+}
+
+// ExternalKeyIn applies the In predicate on the "external_key" field.
+func ExternalKeyIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldExternalKey, vs...))
+}
+
+// ExternalKeyNotIn applies the NotIn predicate on the "external_key" field.
+func ExternalKeyNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldExternalKey, vs...))
+}
+
+// ExternalKeyGT applies the GT predicate on the "external_key" field.
+func ExternalKeyGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldExternalKey, v))
+}
+
+// ExternalKeyGTE applies the GTE predicate on the "external_key" field.
+func ExternalKeyGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldExternalKey, v))
+}
+
+// ExternalKeyLT applies the LT predicate on the "external_key" field.
+func ExternalKeyLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldExternalKey, v))
+}
+
+// ExternalKeyLTE applies the LTE predicate on the "external_key" field.
+func ExternalKeyLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldExternalKey, v))
+}
+
+// ExternalKeyContains applies the Contains predicate on the "external_key" field.
+func ExternalKeyContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldExternalKey, v))
+}
+
+// ExternalKeyHasPrefix applies the HasPrefix predicate on the "external_key" field.
+func ExternalKeyHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldExternalKey, v))
+}
+
+// ExternalKeyHasSuffix applies the HasSuffix predicate on the "external_key" field.
+func ExternalKeyHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldExternalKey, v))
+}
+
+// ExternalKeyIsNil applies the IsNil predicate on the "external_key" field.
+func ExternalKeyIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldExternalKey))
+}
+
+// ExternalKeyNotNil applies the NotNil predicate on the "external_key" field.
+func ExternalKeyNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldExternalKey))
+}
+
+// ExternalKeyEqualFold applies the EqualFold predicate on the "external_key" field.
+func ExternalKeyEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldExternalKey, v))
+}
+
+// ExternalKeyContainsFold applies the ContainsFold predicate on the "external_key" field.
+func ExternalKeyContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldExternalKey, v))
 }
 
 // DynamicRateBillingEnabledEQ applies the EQ predicate on the "dynamic_rate_billing_enabled" field.

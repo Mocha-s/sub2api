@@ -4489,7 +4489,7 @@ func (h *OpenAIGatewayHandler) enqueueCyberSessionBlockedOpsEntry(c *gin.Context
 		meta.ClientIP = strings.TrimSpace(ip.GetClientIP(c))
 	}
 	meta.APIKeyID = apiKey.ID
-	meta.GroupID = apiKey.GroupID
+	meta.GroupID = service.UsageLogGroupID(requestCtx, apiKey.GroupID)
 	meta.APIKeyPrefix = keyPrefix(apiKey.Key, 8)
 	if apiKey.User != nil {
 		meta.UserID = apiKey.User.ID
@@ -4583,7 +4583,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 		UserID:          userID,
 		APIKeyID:        apiKeyID,
 		AccountID:       accountID,
-		GroupID:         groupID,
+		GroupID:         service.UsageLogGroupID(requestCtx, groupID),
 		ClientIP:        clientIPStr,
 		CreatedAt:       time.Now(),
 	}

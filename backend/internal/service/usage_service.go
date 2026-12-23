@@ -7,6 +7,9 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/apikey"
+	"github.com/Wei-Shaw/sub2api/ent/group"
+	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
@@ -70,6 +73,38 @@ func NewUsageService(usageRepo UsageLogRepository, userRepo UserRepository, entC
 		entClient:            entClient,
 		authCacheInvalidator: authCacheInvalidator,
 	}
+}
+
+// Include soft-deleted records so historical usage stays redacted.
+func (s *UsageService) usageVisibility(ctx context.Context, groupID, keyID int64) (hidden, managed bool, err error) {
+	if s.entClient == nil {
+		return false, false, nil
+	}
+	ctx = mixins.SkipSoftDelete(ctx)
+	if groupID > 0 {
+		hidden, err = s.entClient.Group.Query().Where(group.ID(groupID), group.HiddenFromUsers(true)).Exist(ctx)
+		if err != nil {
+			return false, false, err
+		}
+	}
+	if keyID > 0 {
+		managed, err = s.entClient.APIKey.Query().Where(apikey.ID(keyID), apikey.Source(APIKeySourceCanvas)).Exist(ctx)
+	}
+	return hidden, managed, err
+}
+
+func (s *UsageService) ValidateUserFilters(ctx context.Context, groupID, keyID int64) error {
+	hidden, managed, err := s.usageVisibility(ctx, groupID, keyID)
+	if err != nil {
+		return err
+	}
+	if hidden {
+		return ErrGroupNotAllowed
+	}
+	if managed {
+		return ErrAPIKeyNotFound
+	}
+	return nil
 }
 
 // Create 创建使用日志
@@ -153,6 +188,21 @@ func (s *UsageService) GetByID(ctx context.Context, id int64) (*UsageLog, error)
 	log, err := s.usageRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get usage log: %w", err)
+	}
+	// Detail queries omit associations. Only load the flags needed by the user DTO.
+	var groupID int64
+	if log.GroupID != nil {
+		groupID = *log.GroupID
+	}
+	hidden, managed, err := s.usageVisibility(ctx, groupID, log.APIKeyID)
+	if err != nil {
+		return nil, err
+	}
+	if hidden {
+		log.Group = &Group{HiddenFromUsers: true}
+	}
+	if managed {
+		log.APIKey = &APIKey{Source: APIKeySourceCanvas}
 	}
 	return log, nil
 }

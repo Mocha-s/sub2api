@@ -2289,3 +2289,54 @@ func TestOpsErrorLoggerMiddleware_RecordsClientClosedWhenIgnoreContextCanceledDi
 	job := <-opsErrorLogQueue
 	require.Equal(t, statusClientClosedRequest, job.entry.StatusCode)
 }
+
+func TestOpsErrorLoggerMiddleware_CanvasHiddenCompositePersistsCompositeGroupID(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 2)
+	gin.SetMode(gin.TestMode)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	hiddenComposite := &service.Group{
+		ID:              910,
+		Name:            "canvas-hidden-composite",
+		Platform:        service.PlatformComposite,
+		Status:          service.StatusActive,
+		Hydrated:        true,
+		HiddenFromUsers: true,
+		ManagedBy:       service.GroupManagedByCanvas,
+	}
+	targetID := int64(310)
+	targetGroup := &service.Group{
+		ID:       targetID,
+		Name:     "internal-concrete-pool",
+		Platform: service.PlatformOpenAI,
+		Status:   service.StatusActive,
+		Hydrated: true,
+	}
+	effectiveKey := &service.APIKey{
+		ID:      88,
+		UserID:  12,
+		Key:     "sk-canvas-test-key",
+		Source:  service.APIKeySourceCanvas,
+		GroupID: &targetID,
+		Group:   targetGroup,
+		User:    &service.User{ID: 12},
+	}
+
+	router := gin.New()
+	router.Use(OpsErrorLoggerMiddleware(ops))
+	router.POST("/v1/responses", func(c *gin.Context) {
+		ctx := service.WithCompositeBillingGroup(c.Request.Context(), hiddenComposite)
+		c.Request = c.Request.WithContext(ctx)
+		c.Set(string(middleware2.ContextKeyAPIKey), effectiveKey)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "api_error", "message": "upstream failed"}})
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	require.Equal(t, int64(1), OpsErrorLogQueueLength())
+	job := <-opsErrorLogQueue
+	require.NotNil(t, job.entry.GroupID)
+	require.Equal(t, hiddenComposite.ID, *job.entry.GroupID)
+}

@@ -810,6 +810,9 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 		}
 		groupID = gid
 	}
+	if response.ErrorFrom(c, h.usageService.ValidateUserFilters(c.Request.Context(), groupID, apiKeyID)) {
+		return
+	}
 
 	var requestType *int16
 	var stream *bool
@@ -872,6 +875,7 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 		UserID:            filterUserID,
 		APIKeyID:          apiKeyID,
 		GroupID:           groupID,
+		ExcludeCanvasKeys: groupID > 0,
 		RequestID:         strings.TrimSpace(c.Query("request_id")),
 		StudioChargeRef:   ref,
 		Model:             strings.TrimSpace(c.Query("model")),
@@ -939,10 +943,16 @@ func teamUsageLogFromService(record *service.UsageLog, teamID int64, language st
 	if record.User != nil {
 		out.User = &teamUsageUser{ID: record.User.ID, Username: record.User.Username}
 	}
-	if record.APIKey != nil {
+	canvasManaged := record.APIKey != nil && record.APIKey.Source == service.APIKeySourceCanvas
+	if canvasManaged {
+		out.APIKeyID = 0
+	} else if record.APIKey != nil {
 		out.APIKey = &teamUsageNamedID{ID: record.APIKey.ID, Name: record.APIKey.Name}
 	}
-	if record.Group != nil {
+	if canvasManaged || (record.Group != nil && record.Group.HiddenFromUsers) {
+		out.GroupID = nil
+		out.Group = &teamUsageNamedID{Name: "Studio"}
+	} else if record.Group != nil {
 		out.Group = &teamUsageNamedID{ID: record.Group.ID, Name: record.Group.I18n.LocalizeName(language, record.Group.Name)}
 	}
 	return out

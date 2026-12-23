@@ -41,25 +41,32 @@ type PlazaModel struct {
 	RateGroupDefault float64
 }
 
+func (g PlazaGroup) IsCanvasManaged() bool {
+	return g.HiddenFromUsers || g.ManagedBy == GroupManagedByCanvas
+}
+
 // PlazaGroup 模型广场中以分组为顶层的条目。
 //
 // 与 AvailableGroupRef 相比多了 Description 与 Models；Models 来自该分组关联渠道的
 // 支持模型（普通分组按分组平台隔离，Composite 分组展开关联渠道已配置的
 // 具体平台），与「可用渠道」页口径一致。
 type PlazaGroup struct {
-	FixedMediaPrice    bool
-	ID                 int64
-	Name               string
-	Description        string
-	I18n               GroupI18n
-	Platform           string
-	SubscriptionType   string
-	RateMultiplier     float64
-	PeakRateEnabled    bool
-	PeakStart          string
-	PeakEnd            string
-	PeakRateMultiplier float64
-	IsExclusive        bool
+	HiddenFromUsers        bool
+	ManagedBy              string
+	FixedMediaPrice        bool
+	ProjectedTargetGroupID int64
+	ID                     int64
+	Name                   string
+	Description            string
+	I18n                   GroupI18n
+	Platform               string
+	SubscriptionType       string
+	RateMultiplier         float64
+	PeakRateEnabled        bool
+	PeakStart              string
+	PeakEnd                string
+	PeakRateMultiplier     float64
+	IsExclusive            bool
 	// 图片按次实付倍率：ImageRateIndependent 为 true 时，图片计费模型的实付
 	// = 档位价 × ImageRateMultiplier，不乘分组/用户专属倍率（与计费口径一致）。
 	ImageRateIndependent bool
@@ -204,6 +211,8 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		byGroup[g.ID] = &PlazaGroup{
 			DynamicRateBillingEnabled: g.Platform == PlatformComposite && g.DynamicRateBillingEnabled,
 			ID:                        g.ID,
+			HiddenFromUsers:           g.HiddenFromUsers,
+			ManagedBy:                 g.ManagedBy,
 			Name:                      g.Name,
 			Description:               g.Description,
 			I18n:                      g.I18n,
@@ -336,6 +345,32 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		pg := byGroup[gid]
 		if models, ok := s.compositePlazaModels(compositeCtx, groupEnt[gid], byGroup); ok {
 			pg.Models = models
+			if g := groupEnt[gid]; g != nil && g.IsCanvasManaged() && g.DynamicRateBillingEnabled && len(models) > 0 {
+				targetID := models[0].RateGroupID
+				singleTarget := targetID > 0
+				for _, m := range models[1:] {
+					if m.RateGroupID != targetID {
+						singleTarget = false
+						break
+					}
+				}
+				if singleTarget {
+					if target := byGroup[targetID]; target != nil {
+						pg.ProjectedTargetGroupID = targetID
+						pg.FixedMediaPrice = target.FixedMediaPrice
+						pg.RateMultiplier = target.RateMultiplier
+						pg.PeakRateEnabled = target.PeakRateEnabled
+						pg.PeakStart = target.PeakStart
+						pg.PeakEnd = target.PeakEnd
+						pg.PeakRateMultiplier = target.PeakRateMultiplier
+						pg.ImageRateIndependent = target.ImageRateIndependent
+						pg.ImageRateMultiplier = target.ImageRateMultiplier
+						pg.VideoRateIndependent = target.VideoRateIndependent
+						pg.VideoRateMultiplier = target.VideoRateMultiplier
+						pg.LongContextPricingEnabled = target.LongContextPricingEnabled
+					}
+				}
+			}
 		} else if pg.Platform == PlatformComposite && groupEnt[gid].DynamicRateBillingEnabled && !pg.FixedMediaPrice {
 			for i := range pg.Models {
 				pg.Models[i].RateMultiplier = pg.modelRate(pg.Models[i].Pricing)

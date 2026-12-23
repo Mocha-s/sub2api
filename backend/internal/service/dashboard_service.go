@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -190,12 +191,46 @@ func (s *DashboardService) GetModelStatsWithUsageFiltersBySource(ctx context.Con
 	return s.GetModelStatsWithFiltersBySource(ctx, startTime, endTime, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.RequestType, filters.Stream, filters.BillingType, normalizedSource)
 }
 
+func mergeAdminGroupStats(stats []usagestats.GroupStat) []usagestats.GroupStat {
+	if len(stats) <= 1 {
+		return stats
+	}
+	type groupKey struct {
+		id   int64
+		name string
+	}
+	out := make([]usagestats.GroupStat, 0, len(stats))
+	index := make(map[groupKey]int, len(stats))
+	merged := false
+	for _, row := range stats {
+		key := groupKey{id: row.GroupID, name: row.GroupName}
+		if idx, exists := index[key]; exists {
+			out[idx].Requests += row.Requests
+			out[idx].TotalTokens += row.TotalTokens
+			out[idx].Cost += row.Cost
+			out[idx].ActualCost += row.ActualCost
+			out[idx].AccountCost += row.AccountCost
+			out[idx].HiddenFromUsers = out[idx].HiddenFromUsers && row.HiddenFromUsers
+			merged = true
+			continue
+		}
+		index[key] = len(out)
+		out = append(out, row)
+	}
+	if merged {
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].TotalTokens > out[j].TotalTokens
+		})
+	}
+	return out
+}
+
 func (s *DashboardService) GetGroupStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8) ([]usagestats.GroupStat, error) {
 	stats, err := s.usageRepo.GetGroupStatsWithFilters(ctx, startTime, endTime, userID, apiKeyID, accountID, groupID, requestType, stream, billingType)
 	if err != nil {
 		return nil, fmt.Errorf("get group stats with filters: %w", err)
 	}
-	return stats, nil
+	return mergeAdminGroupStats(stats), nil
 }
 
 func (s *DashboardService) GetGroupStatsWithUsageFilters(ctx context.Context, startTime, endTime time.Time, filters usagestats.UsageLogFilters) ([]usagestats.GroupStat, error) {
@@ -207,7 +242,7 @@ func (s *DashboardService) GetGroupStatsWithUsageFilters(ctx context.Context, st
 		if err != nil {
 			return nil, fmt.Errorf("get group stats with usage filters: %w", err)
 		}
-		return stats, nil
+		return mergeAdminGroupStats(stats), nil
 	}
 	return s.GetGroupStatsWithFilters(ctx, startTime, endTime, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.RequestType, filters.Stream, filters.BillingType)
 }

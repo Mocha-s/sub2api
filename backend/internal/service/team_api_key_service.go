@@ -205,6 +205,7 @@ func (s *TeamAPIKeyService) List(ctx context.Context, teamID, callerID int64, pa
 	if err != nil {
 		return nil, nil, err
 	}
+	filters.ExcludeCanvas = true
 	keys, page, err := r.ListByTeamID(ctx, teamID, userID, params, filters)
 	if err != nil {
 		return nil, nil, err
@@ -259,7 +260,7 @@ func (s *TeamAPIKeyService) AuthorizeRotation(ctx context.Context, teamID, keyID
 	if err != nil {
 		return err
 	}
-	if k == nil || k.TeamID == nil || *k.TeamID != teamID {
+	if k == nil || k.Source == APIKeySourceCanvas || k.TeamID == nil || *k.TeamID != teamID {
 		return ErrAPIKeyNotFound
 	}
 	if k.UserID != callerID || k.Status == StatusAPIKeyDisabled {

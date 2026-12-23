@@ -54,6 +54,7 @@ type AdminUser struct {
 }
 
 type APIKey struct {
+	Source      string     `json:"source,omitempty"`
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
 	Key         string     `json:"key"`
@@ -170,6 +171,9 @@ type Group struct {
 // AdminGroup 是管理员接口使用的 group DTO（包含敏感/内部字段）。
 // 注意：普通用户接口不得返回 model_routing/account_count/account_groups 等内部信息。
 type AdminGroup struct {
+	HiddenFromUsers bool    `json:"hidden_from_users"`
+	ManagedBy       string  `json:"managed_by"`
+	ExternalKey     *string `json:"external_key"`
 	Group
 	DynamicRateBillingEnabled bool `json:"dynamic_rate_billing_enabled"`
 	// ForceOpenAIFast 是管理端请求策略，用户侧分组 DTO 无需暴露。

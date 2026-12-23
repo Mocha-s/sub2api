@@ -112,6 +112,48 @@ func (_c *GroupCreate) SetNillableRateMultiplier(v *float64) *GroupCreate {
 	return _c
 }
 
+// SetHiddenFromUsers sets the "hidden_from_users" field.
+func (_c *GroupCreate) SetHiddenFromUsers(v bool) *GroupCreate {
+	_c.mutation.SetHiddenFromUsers(v)
+	return _c
+}
+
+// SetNillableHiddenFromUsers sets the "hidden_from_users" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableHiddenFromUsers(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetHiddenFromUsers(*v)
+	}
+	return _c
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (_c *GroupCreate) SetManagedBy(v string) *GroupCreate {
+	_c.mutation.SetManagedBy(v)
+	return _c
+}
+
+// SetNillableManagedBy sets the "managed_by" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableManagedBy(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetManagedBy(*v)
+	}
+	return _c
+}
+
+// SetExternalKey sets the "external_key" field.
+func (_c *GroupCreate) SetExternalKey(v string) *GroupCreate {
+	_c.mutation.SetExternalKey(v)
+	return _c
+}
+
+// SetNillableExternalKey sets the "external_key" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableExternalKey(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetExternalKey(*v)
+	}
+	return _c
+}
+
 // SetDynamicRateBillingEnabled sets the "dynamic_rate_billing_enabled" field.
 func (_c *GroupCreate) SetDynamicRateBillingEnabled(v bool) *GroupCreate {
 	_c.mutation.SetDynamicRateBillingEnabled(v)
@@ -1089,6 +1131,14 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultRateMultiplier
 		_c.mutation.SetRateMultiplier(v)
 	}
+	if _, ok := _c.mutation.HiddenFromUsers(); !ok {
+		v := group.DefaultHiddenFromUsers
+		_c.mutation.SetHiddenFromUsers(v)
+	}
+	if _, ok := _c.mutation.ManagedBy(); !ok {
+		v := group.DefaultManagedBy
+		_c.mutation.SetManagedBy(v)
+	}
 	if _, ok := _c.mutation.DynamicRateBillingEnabled(); !ok {
 		v := group.DefaultDynamicRateBillingEnabled
 		_c.mutation.SetDynamicRateBillingEnabled(v)
@@ -1281,6 +1331,22 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.RateMultiplier(); !ok {
 		return &ValidationError{Name: "rate_multiplier", err: errors.New(`ent: missing required field "Group.rate_multiplier"`)}
+	}
+	if _, ok := _c.mutation.HiddenFromUsers(); !ok {
+		return &ValidationError{Name: "hidden_from_users", err: errors.New(`ent: missing required field "Group.hidden_from_users"`)}
+	}
+	if _, ok := _c.mutation.ManagedBy(); !ok {
+		return &ValidationError{Name: "managed_by", err: errors.New(`ent: missing required field "Group.managed_by"`)}
+	}
+	if v, ok := _c.mutation.ManagedBy(); ok {
+		if err := group.ManagedByValidator(v); err != nil {
+			return &ValidationError{Name: "managed_by", err: fmt.Errorf(`ent: validator failed for field "Group.managed_by": %w`, err)}
+		}
+	}
+	if v, ok := _c.mutation.ExternalKey(); ok {
+		if err := group.ExternalKeyValidator(v); err != nil {
+			return &ValidationError{Name: "external_key", err: fmt.Errorf(`ent: validator failed for field "Group.external_key": %w`, err)}
+		}
 	}
 	if _, ok := _c.mutation.DynamicRateBillingEnabled(); !ok {
 		return &ValidationError{Name: "dynamic_rate_billing_enabled", err: errors.New(`ent: missing required field "Group.dynamic_rate_billing_enabled"`)}
@@ -1527,6 +1593,18 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.RateMultiplier(); ok {
 		_spec.SetField(group.FieldRateMultiplier, field.TypeFloat64, value)
 		_node.RateMultiplier = value
+	}
+	if value, ok := _c.mutation.HiddenFromUsers(); ok {
+		_spec.SetField(group.FieldHiddenFromUsers, field.TypeBool, value)
+		_node.HiddenFromUsers = value
+	}
+	if value, ok := _c.mutation.ManagedBy(); ok {
+		_spec.SetField(group.FieldManagedBy, field.TypeString, value)
+		_node.ManagedBy = value
+	}
+	if value, ok := _c.mutation.ExternalKey(); ok {
+		_spec.SetField(group.FieldExternalKey, field.TypeString, value)
+		_node.ExternalKey = &value
 	}
 	if value, ok := _c.mutation.DynamicRateBillingEnabled(); ok {
 		_spec.SetField(group.FieldDynamicRateBillingEnabled, field.TypeBool, value)
@@ -2019,6 +2097,48 @@ func (u *GroupUpsert) UpdateRateMultiplier() *GroupUpsert {
 // AddRateMultiplier adds v to the "rate_multiplier" field.
 func (u *GroupUpsert) AddRateMultiplier(v float64) *GroupUpsert {
 	u.Add(group.FieldRateMultiplier, v)
+	return u
+}
+
+// SetHiddenFromUsers sets the "hidden_from_users" field.
+func (u *GroupUpsert) SetHiddenFromUsers(v bool) *GroupUpsert {
+	u.Set(group.FieldHiddenFromUsers, v)
+	return u
+}
+
+// UpdateHiddenFromUsers sets the "hidden_from_users" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateHiddenFromUsers() *GroupUpsert {
+	u.SetExcluded(group.FieldHiddenFromUsers)
+	return u
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *GroupUpsert) SetManagedBy(v string) *GroupUpsert {
+	u.Set(group.FieldManagedBy, v)
+	return u
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateManagedBy() *GroupUpsert {
+	u.SetExcluded(group.FieldManagedBy)
+	return u
+}
+
+// SetExternalKey sets the "external_key" field.
+func (u *GroupUpsert) SetExternalKey(v string) *GroupUpsert {
+	u.Set(group.FieldExternalKey, v)
+	return u
+}
+
+// UpdateExternalKey sets the "external_key" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateExternalKey() *GroupUpsert {
+	u.SetExcluded(group.FieldExternalKey)
+	return u
+}
+
+// ClearExternalKey clears the value of the "external_key" field.
+func (u *GroupUpsert) ClearExternalKey() *GroupUpsert {
+	u.SetNull(group.FieldExternalKey)
 	return u
 }
 
@@ -3174,6 +3294,55 @@ func (u *GroupUpsertOne) AddRateMultiplier(v float64) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateRateMultiplier() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateRateMultiplier()
+	})
+}
+
+// SetHiddenFromUsers sets the "hidden_from_users" field.
+func (u *GroupUpsertOne) SetHiddenFromUsers(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetHiddenFromUsers(v)
+	})
+}
+
+// UpdateHiddenFromUsers sets the "hidden_from_users" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateHiddenFromUsers() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateHiddenFromUsers()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *GroupUpsertOne) SetManagedBy(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateManagedBy() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// SetExternalKey sets the "external_key" field.
+func (u *GroupUpsertOne) SetExternalKey(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetExternalKey(v)
+	})
+}
+
+// UpdateExternalKey sets the "external_key" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateExternalKey() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateExternalKey()
+	})
+}
+
+// ClearExternalKey clears the value of the "external_key" field.
+func (u *GroupUpsertOne) ClearExternalKey() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearExternalKey()
 	})
 }
 
@@ -4662,6 +4831,55 @@ func (u *GroupUpsertBulk) AddRateMultiplier(v float64) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateRateMultiplier() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateRateMultiplier()
+	})
+}
+
+// SetHiddenFromUsers sets the "hidden_from_users" field.
+func (u *GroupUpsertBulk) SetHiddenFromUsers(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetHiddenFromUsers(v)
+	})
+}
+
+// UpdateHiddenFromUsers sets the "hidden_from_users" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateHiddenFromUsers() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateHiddenFromUsers()
+	})
+}
+
+// SetManagedBy sets the "managed_by" field.
+func (u *GroupUpsertBulk) SetManagedBy(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetManagedBy(v)
+	})
+}
+
+// UpdateManagedBy sets the "managed_by" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateManagedBy() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateManagedBy()
+	})
+}
+
+// SetExternalKey sets the "external_key" field.
+func (u *GroupUpsertBulk) SetExternalKey(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetExternalKey(v)
+	})
+}
+
+// UpdateExternalKey sets the "external_key" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateExternalKey() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateExternalKey()
+	})
+}
+
+// ClearExternalKey clears the value of the "external_key" field.
+func (u *GroupUpsertBulk) ClearExternalKey() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearExternalKey()
 	})
 }
 

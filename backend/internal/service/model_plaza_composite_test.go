@@ -163,3 +163,23 @@ func TestListPlazaGroups_CompositeKeepsUpstreamStatus(t *testing.T) {
 	models := plazaModelsByName(plazaGroupByID(t, out, 10).Models)
 	require.NotNil(t, models["gpt-5.5"].Status, "聚合分组沿用命中目标分组的线路状态")
 }
+
+func TestCanvasPlazaRetargetInvalidatesCachedPricing(t *testing.T) {
+	svc := newCompositePlazaService(true)
+	groups := svc.groupRepo.(*stubGroupRepoForAvailable).activeGroups
+	groups[0].HiddenFromUsers = true
+	first, err := svc.ListGroups(t.Context())
+	require.NoError(t, err)
+	require.Len(t, plazaGroupByID(t, first, 10).Models, 2)
+	groups[0].UpdatedAt = time.Now()
+	svc.compositeRoutes.SetTargetRepository(compositeTargetRepoStub{targets: []CompositeGroupTarget{
+		{ID: 2, CompositeGroupID: 10, TargetGroupID: 30, Priority: 100, Enabled: true, TargetGroup: &groups[2]},
+	}})
+	second, err := svc.ListGroups(t.Context())
+	require.NoError(t, err)
+	g := plazaGroupByID(t, second, 10)
+	require.True(t, g.HiddenFromUsers)
+	require.Len(t, g.Models, 1)
+	require.Equal(t, int64(30), g.Models[0].RateGroupID)
+	require.Equal(t, .8, *g.Models[0].RateMultiplier)
+}

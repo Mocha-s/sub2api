@@ -30,6 +30,12 @@ const (
 	FieldI18n = "i18n"
 	// FieldRateMultiplier holds the string denoting the rate_multiplier field in the database.
 	FieldRateMultiplier = "rate_multiplier"
+	// FieldHiddenFromUsers holds the string denoting the hidden_from_users field in the database.
+	FieldHiddenFromUsers = "hidden_from_users"
+	// FieldManagedBy holds the string denoting the managed_by field in the database.
+	FieldManagedBy = "managed_by"
+	// FieldExternalKey holds the string denoting the external_key field in the database.
+	FieldExternalKey = "external_key"
 	// FieldDynamicRateBillingEnabled holds the string denoting the dynamic_rate_billing_enabled field in the database.
 	FieldDynamicRateBillingEnabled = "dynamic_rate_billing_enabled"
 	// FieldPeakRateEnabled holds the string denoting the peak_rate_enabled field in the database.
@@ -236,6 +242,9 @@ var Columns = []string{
 	FieldDescription,
 	FieldI18n,
 	FieldRateMultiplier,
+	FieldHiddenFromUsers,
+	FieldManagedBy,
+	FieldExternalKey,
 	FieldDynamicRateBillingEnabled,
 	FieldPeakRateEnabled,
 	FieldPeakStart,
@@ -339,6 +348,14 @@ var (
 	DefaultI18n domain.GroupI18n
 	// DefaultRateMultiplier holds the default value on creation for the "rate_multiplier" field.
 	DefaultRateMultiplier float64
+	// DefaultHiddenFromUsers holds the default value on creation for the "hidden_from_users" field.
+	DefaultHiddenFromUsers bool
+	// DefaultManagedBy holds the default value on creation for the "managed_by" field.
+	DefaultManagedBy string
+	// ManagedByValidator is a validator for the "managed_by" field. It is called by the builders before save.
+	ManagedByValidator func(string) error
+	// ExternalKeyValidator is a validator for the "external_key" field. It is called by the builders before save.
+	ExternalKeyValidator func(string) error
 	// DefaultDynamicRateBillingEnabled holds the default value on creation for the "dynamic_rate_billing_enabled" field.
 	DefaultDynamicRateBillingEnabled bool
 	// DefaultPeakRateEnabled holds the default value on creation for the "peak_rate_enabled" field.
@@ -487,6 +504,21 @@ func ByDescription(opts ...sql.OrderTermOption) OrderOption {
 // ByRateMultiplier orders the results by the rate_multiplier field.
 func ByRateMultiplier(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRateMultiplier, opts...).ToFunc()
+}
+
+// ByHiddenFromUsers orders the results by the hidden_from_users field.
+func ByHiddenFromUsers(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldHiddenFromUsers, opts...).ToFunc()
+}
+
+// ByManagedBy orders the results by the managed_by field.
+func ByManagedBy(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldManagedBy, opts...).ToFunc()
+}
+
+// ByExternalKey orders the results by the external_key field.
+func ByExternalKey(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldExternalKey, opts...).ToFunc()
 }
 
 // ByDynamicRateBillingEnabled orders the results by the dynamic_rate_billing_enabled field.

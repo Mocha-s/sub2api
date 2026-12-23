@@ -1274,8 +1274,12 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			if apiKey.User != nil {
 				entry.UserID = &apiKey.User.ID
 			}
-			if apiKey.GroupID != nil {
-				entry.GroupID = apiKey.GroupID
+			var reqCtx context.Context
+			if c.Request != nil {
+				reqCtx = c.Request.Context()
+			}
+			if groupID := service.UsageLogGroupID(reqCtx, apiKey.GroupID); groupID != nil {
+				entry.GroupID = groupID
 			}
 			// Prefer group platform if present (more stable than inferring from path).
 			if apiKey.Group != nil && apiKey.Group.Platform != "" {
@@ -1394,8 +1398,8 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		if apiKey.User != nil {
 			entry.UserID = &apiKey.User.ID
 		}
-		if apiKey.GroupID != nil {
-			entry.GroupID = apiKey.GroupID
+		if groupID := service.UsageLogGroupID(requestContext, apiKey.GroupID); groupID != nil {
+			entry.GroupID = groupID
 		}
 		if apiKey.Group != nil && apiKey.Group.Platform != "" {
 			entry.Platform = apiKey.Group.Platform
@@ -1582,8 +1586,12 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		if apiKey.User != nil {
 			entry.UserID = &apiKey.User.ID
 		}
-		if apiKey.GroupID != nil {
-			entry.GroupID = apiKey.GroupID
+		var reqCtx context.Context
+		if c.Request != nil {
+			reqCtx = c.Request.Context()
+		}
+		if groupID := service.UsageLogGroupID(reqCtx, apiKey.GroupID); groupID != nil {
+			entry.GroupID = groupID
 		}
 		if apiKey.Group != nil && apiKey.Group.Platform != "" {
 			entry.Platform = apiKey.Group.Platform

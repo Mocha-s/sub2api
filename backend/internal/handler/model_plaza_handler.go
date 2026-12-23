@@ -221,13 +221,16 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	var personalRates map[int64]float64
 	out := modelPlazaResponse{Description: rt.Description}
 	apiKey, _ := middleware.GetAPIKeyFromContext(c)
-	if authed {
+	canvasKey := authed && apiKey != nil && apiKey.Source == service.APIKeySourceCanvas
+	if authed && !canvasKey {
 		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
 		if err != nil {
 			// 可见性数据拿不到时不能静默降级成匿名视图（会错漏专属分组），直接报错。
 			response.ErrorFrom(c, err)
 			return
 		}
+	}
+	if authed {
 		rateUserID := apiKey.RateUserID(subject.UserID)
 		if interactive {
 			rateUserID, err = h.webPricingUser(c, subject.UserID, &out)
@@ -236,7 +239,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 			}
 		}
 		if rateUserID > 0 {
-			userRates, err = h.apiKeyService.GetUserGroupRates(c.Request.Context(), rateUserID)
+			userRates, err = h.apiKeyService.PlazaGroupRates(c.Request.Context(), rateUserID)
 			if err != nil {
 				slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", rateUserID)
 				if out.PricingTeamID != 0 || (apiKey != nil && apiKey.TeamID != nil) {
@@ -259,6 +262,27 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
 	if out.PricingTeamID == 0 && apiKey != nil {
 		switch {
+		case canvasKey:
+			visible = nil
+			if apiKey.GroupID != nil {
+				bound := filterPlazaBoundGroup(groups, *apiKey.GroupID)
+				if len(bound) > 0 {
+					g := bound[0]
+					switch {
+					case apiKey.TeamID != nil && g.SubscriptionType != service.SubscriptionTypeStandard:
+						visible = nil
+					case g.IsCanvasManaged():
+						visible = bound
+					default:
+						allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
+						if err != nil {
+							response.ErrorFrom(c, err)
+							return
+						}
+						visible = filterPlazaVisibleGroups(bound, allowedGroups, restrictPublicGroups)
+					}
+				}
+			}
 		case apiKey.TeamID != nil:
 			// 团队 Key 按所有者取价，只展示成员可见的绑定标准分组。
 			visible = filterPlazaTeamKeyGroups(visible, apiKey.GroupID)
@@ -294,6 +318,9 @@ func filterPlazaVisibleGroups(
 ) []service.PlazaGroup {
 	visible := make([]service.PlazaGroup, 0, len(groups))
 	for _, g := range groups {
+		if g.HiddenFromUsers {
+			continue
+		}
 		if g.IsExclusive || (restrictPublicGroups && allowedGroups != nil) {
 			if allowedGroups == nil {
 				continue
@@ -388,8 +415,19 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, te
 		Models:                    models,
 	}
 	if !g.FixedMediaPrice {
-		if rate, ok := userRates[g.ID]; ok {
-			dto.UserRateMultiplier = &rate
+		groupRate, hasGroupRate := userRates[g.ID]
+		if g.ProjectedTargetGroupID > 0 {
+			if targetRate, ok := userRates[g.ProjectedTargetGroupID]; ok {
+				dto.UserRateMultiplier = new(targetRate)
+			} else if hasGroupRate {
+				if teamPricing {
+					dto.UserRateMultiplier = new(groupRate)
+				} else {
+					dto.UserRateMultiplier = new(g.RateMultiplier * groupRate)
+				}
+			}
+		} else if hasGroupRate {
+			dto.UserRateMultiplier = new(groupRate)
 		}
 		for i, model := range g.Models {
 			if model.RateMultiplier == nil || plazaModelUsesIndependentMediaRate(g, model.Pricing) {
@@ -401,11 +439,11 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, te
 				} else {
 					dto.Models[i].RateMultiplier = new(*model.RateMultiplier * (rate / model.RateGroupDefault))
 				}
-			} else if factor, ok := userRates[g.ID]; ok {
+			} else if hasGroupRate {
 				if teamPricing {
-					dto.Models[i].RateMultiplier = new(factor)
+					dto.Models[i].RateMultiplier = new(groupRate)
 				} else {
-					dto.Models[i].RateMultiplier = new(*model.RateMultiplier * factor)
+					dto.Models[i].RateMultiplier = new(*model.RateMultiplier * groupRate)
 				}
 			}
 		}

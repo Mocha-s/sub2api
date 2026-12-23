@@ -38,7 +38,7 @@ func (Group) Fields() []ent.Field {
 		// 唯一约束通过部分索引实现（WHERE deleted_at IS NULL），支持软删除后重用
 		// 见迁移文件 016_soft_delete_partial_unique_indexes.sql
 		field.String("name").
-			MaxLen(100).
+			MaxRuneLen(100).
 			NotEmpty(),
 		field.String("description").
 			Optional().
@@ -52,6 +52,9 @@ func (Group) Fields() []ent.Field {
 		field.Float("rate_multiplier").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(1.0),
+		field.Bool("hidden_from_users").Default(false),
+		field.String("managed_by").MaxLen(32).Default(""),
+		field.String("external_key").MaxLen(128).Optional().Nillable(),
 		field.Bool("dynamic_rate_billing_enabled").
 			Default(false).
 			Comment("Composite groups use target-account sync pricing when enabled"),
@@ -343,6 +346,9 @@ func (Group) Indexes() []ent.Index {
 		index.Fields("is_exclusive"),
 		index.Fields("deleted_at"),
 		index.Fields("sort_order"),
+		index.Fields("managed_by", "external_key").
+			Unique().StorageKey("idx_groups_managed_external_key_active").
+			Annotations(entsql.IndexWhere("external_key IS NOT NULL AND deleted_at IS NULL")),
 		index.Fields("duplicate_operation_id").
 			Unique().
 			StorageKey("idx_groups_duplicate_operation_id_active").

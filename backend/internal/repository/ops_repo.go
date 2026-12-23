@@ -266,7 +266,7 @@ SELECT
   COALESCE(e.upstream_model, ''),
   COALESCE(e.user_agent, ''),
   e.request_type,
-  COALESCE(ak.name, ''),
+  COALESCE(g.hidden_from_users,false), COALESCE(ak.source,''), COALESCE(ak.name, ''),
   ak.deleted_at
 FROM ops_error_logs e
 LEFT JOIN accounts a ON e.account_id = a.id
@@ -336,7 +336,7 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 			&item.UpstreamModel,
 			&item.UserAgent,
 			&requestType,
-			&apiKeyName,
+			&item.HiddenGroup, &item.APIKeySource, &apiKeyName,
 			&apiKeyDeletedAt,
 		); err != nil {
 			return nil, err
@@ -448,7 +448,7 @@ SELECT
   e.response_latency_ms,
   e.time_to_first_token_ms,
   COALESCE(e.api_key_prefix, ''),
-  COALESCE(ak.name, ''),
+  COALESCE(g.hidden_from_users,false), COALESCE(ak.source,''), COALESCE(ak.name, ''),
   ak.deleted_at, ak.team_id IS NOT NULL
 FROM ops_error_logs e
 LEFT JOIN users u ON e.user_id = u.id
@@ -522,7 +522,7 @@ LIMIT 1`
 		&responseLatency,
 		&ttft,
 		&out.APIKeyPrefix,
-		&detailAPIKeyName,
+		&out.HiddenGroup, &out.APIKeySource, &detailAPIKeyName,
 		&detailAPIKeyDeletedAt,
 		&out.TeamScoped,
 	)
