@@ -297,11 +297,9 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
 	c.Writer.Header().Add("Vary", "Accept-Language")
 	teamPricing := out.PricingTeamID != 0 || (apiKey != nil && apiKey.TeamID != nil)
-	if teamPricing {
-		if err := h.plazaService.ApplyTeamAccountRates(c.Request.Context(), visible); err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
+	if err := h.plazaService.ApplyAccountRates(c.Request.Context(), visible); err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
 	out.Groups = toLocalizedModelPlazaGroups(visible, userRates, personalRates, c.GetHeader("Accept-Language"), teamPricing)
 	response.Success(c, out)
@@ -442,6 +440,9 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, te
 			} else if hasGroupRate {
 				if teamPricing {
 					dto.Models[i].RateMultiplier = new(groupRate)
+				} else if g.Platform != service.PlatformComposite {
+					// 直连组的个人专属倍率是绝对售价，覆盖账号实际倍率。
+					dto.Models[i].RateMultiplier = nil
 				} else {
 					dto.Models[i].RateMultiplier = new(*model.RateMultiplier * groupRate)
 				}

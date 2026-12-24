@@ -113,15 +113,15 @@ func TestModelPlazaHandler_NilSettingServiceFailsClosed404(t *testing.T) {
 }
 
 func TestPlazaDynamicUserRate(t *testing.T) {
-	g := service.PlazaGroup{ID: 41, RateMultiplier: .8, Models: []service.PlazaModel{
+	g := service.PlazaGroup{ID: 41, Platform: service.PlatformOpenAI, RateMultiplier: .8, Models: []service.PlazaModel{
 		{Name: "dynamic", RateMultiplier: testPtr(.15)},
 	}}
 	dto := toModelPlazaGroupDTO(&g, map[int64]float64{41: .8}, false)
-	require.InDelta(t, .12, *dto.Models[0].RateMultiplier, 1e-12)
+	require.Nil(t, dto.Models[0].RateMultiplier)
 	require.Equal(t, .15, *toModelPlazaGroupDTO(&g, nil, false).Models[0].RateMultiplier)
 	g.Models[0].RateMultiplier = testPtr(.123456789)
 	dto = toModelPlazaGroupDTO(&g, map[int64]float64{41: .8}, false)
-	require.Equal(t, *g.Models[0].RateMultiplier*.8, *dto.Models[0].RateMultiplier)
+	require.Nil(t, dto.Models[0].RateMultiplier)
 }
 
 func TestPlazaDynamicCompositeUsesEachModelTargetRate(t *testing.T) {

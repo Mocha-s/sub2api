@@ -123,52 +123,97 @@ func NewModelPlazaService(
 	}
 }
 
-// ApplyTeamAccountRates 只查团队可见的直连分组。独立媒体价和固定价不随账号变化。
-func (s *ModelPlazaService) ApplyTeamAccountRates(ctx context.Context, groups []PlazaGroup) error {
+// ApplyAccountRates 按可用账号的实际售价倍率更新模型报价。独立媒体价和固定价不随账号变化。
+func (s *ModelPlazaService) ApplyAccountRates(ctx context.Context, groups []PlazaGroup) error {
 	if s.accountRepo == nil {
 		return nil
 	}
+	accountsMemo := make(map[string][]Account)
+	listAccounts := func(groupID int64, platform string) ([]Account, error) {
+		key := fmt.Sprintf("%d:%s", groupID, platform)
+		if accounts, ok := accountsMemo[key]; ok {
+			return accounts, nil
+		}
+		platforms := modelPlazaAccountPlatforms(platform)
+		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, &groupID, platforms, false)
+		if err != nil {
+			return nil, fmt.Errorf("list model plaza accounts for group %d: %w", groupID, err)
+		}
+		accountsMemo[key] = accounts
+		return accounts, nil
+	}
+	apply := func(groupID int64, platform, model string, fallback float64) (*float64, error) {
+		accounts, err := listAccounts(groupID, platform)
+		if err != nil {
+			return nil, err
+		}
+		if s.resolver != nil && s.resolver.channelService != nil {
+			model = s.resolver.channelService.ResolveChannelMapping(ctx, groupID, model).MappedModel
+		}
+		return accountRate(accounts, platform, model, fallback), nil
+	}
 	for i := range groups {
 		g := &groups[i]
-		if g.SubscriptionType != SubscriptionTypeStandard || g.Platform == PlatformComposite || g.FixedMediaPrice {
+		if g.FixedMediaPrice {
 			continue
 		}
-		platforms := []string{g.Platform}
-		if g.Platform == PlatformGemini || g.Platform == PlatformAnthropic {
-			platforms = append(platforms, PlatformAntigravity)
+		if g.Platform == PlatformComposite {
+			if !g.DynamicRateBillingEnabled {
+				continue
+			}
+			for j := range g.Models {
+				m := &g.Models[j]
+				if m.RateGroupID <= 0 || g.independentMediaRate(m.Pricing) != nil {
+					continue
+				}
+				rate, err := apply(m.RateGroupID, m.Platform, m.Name, m.RateGroupDefault)
+				if err != nil {
+					return err
+				}
+				if rate != nil {
+					m.RateMultiplier = rate
+				}
+			}
+			continue
 		}
-		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, &g.ID, platforms, false)
-		if err != nil {
-			return fmt.Errorf("list model plaza accounts for group %d: %w", g.ID, err)
+		if g.SubscriptionType != SubscriptionTypeStandard {
+			continue
 		}
 		for j := range g.Models {
 			m := &g.Models[j]
 			if g.independentMediaRate(m.Pricing) != nil {
 				continue
 			}
-			model := m.Name
-			if s.resolver != nil && s.resolver.channelService != nil {
-				model = s.resolver.channelService.ResolveChannelMapping(ctx, g.ID, model).MappedModel
+			rate, err := apply(g.ID, g.Platform, m.Name, g.RateMultiplier)
+			if err != nil {
+				return err
 			}
-			m.RateMultiplier = g.teamAccountRate(accounts, model)
+			m.RateMultiplier = rate
 		}
 	}
 	return nil
 }
 
-// 同一模型的候选售价不一致时，保留分组默认报价。
-func (g *PlazaGroup) teamAccountRate(accounts []Account, model string) *float64 {
+func modelPlazaAccountPlatforms(platform string) []string {
+	platforms := []string{platform}
+	if platform == PlatformGemini || platform == PlatformAnthropic {
+		platforms = append(platforms, PlatformAntigravity)
+	}
+	return platforms
+}
+
+func accountRate(accounts []Account, groupPlatform, model string, fallback float64) *float64 {
 	var rate *float64
 	for i := range accounts {
 		a := &accounts[i]
-		if a.Platform == PlatformAntigravity && g.Platform != PlatformAntigravity && !a.IsMixedSchedulingEnabled() {
+		if a.Platform == PlatformAntigravity && groupPlatform != PlatformAntigravity && !a.IsMixedSchedulingEnabled() {
 			continue
 		}
 		if !a.IsModelSupported(model) {
 			continue
 		}
-		base := effectiveRequestRateMultiplier(a, g.RateMultiplier)
-		if base == g.RateMultiplier || (rate != nil && *rate != base) {
+		base := effectiveRequestRateMultiplier(a, fallback)
+		if base == fallback || (rate != nil && *rate != base) {
 			return nil
 		}
 		rate = &base

@@ -311,6 +311,83 @@ func TestModelPlazaHandler_TeamDirectManagedPrice(t *testing.T) {
 	require.InDelta(t, 1.51, *request("", key, rates).Models[0].RateMultiplier, 1e-12)
 }
 
+func TestModelPlazaHandler_AnonymousDirectManagedPrice(t *testing.T) {
+	group := service.Group{ID: 28, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: .151}
+	channel := service.Channel{ID: 1, Status: service.StatusActive, GroupIDs: []int64{group.ID}, ModelPricing: []service.ChannelModelPricing{{
+		Platform: group.Platform, Models: []string{"model-a", "model-b", "model-c", "model-d"}, BillingMode: service.BillingModeVideo, VideoPricePerSecond: new(4.),
+	}}}
+	accounts := &gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+		group.ID: {
+			{Platform: group.Platform, RateMultiplier: new(.4), Credentials: map[string]any{
+				"pricing_managed_by": "api-pricing-sync", "pricing_markup_factor": 1.25, "model_mapping": map[string]any{"model-a": "model-a"},
+			}},
+			{Platform: group.Platform, RateMultiplier: new(.7), Credentials: map[string]any{
+				"pricing_managed_by": "api-pricing-sync", "model_mapping": map[string]any{"model-b": "model-b"},
+			}},
+			{Platform: group.Platform, RateMultiplier: new(12.5), Credentials: map[string]any{
+				"pricing_managed_by": "api-pricing-sync", "model_mapping": map[string]any{"model-d": "model-d"},
+			}},
+			{Platform: group.Platform, RateMultiplier: new(.3), Credentials: map[string]any{
+				"pricing_managed_by": "api-pricing-sync", "model_mapping": map[string]any{"model-c": "model-c"},
+			}},
+			{Platform: group.Platform, RateMultiplier: new(.5), Credentials: map[string]any{
+				"pricing_managed_by": "api-pricing-sync", "model_mapping": map[string]any{"model-c": "model-c"},
+			}},
+		},
+	}}
+	plaza := service.ProvideModelPlazaService(plazaVaryChannelRepo{channels: []service.Channel{channel}}, plazaVaryGroupRepo{groups: []service.Group{group}}, nil, nil, nil, nil, nil, accounts)
+	h := NewModelPlazaHandler(plaza, service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, &config.Config{}), service.NewSettingService(plazaVarySettingRepo{}, &config.Config{}))
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/model-plaza", nil)
+	h.Get(c)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp struct{ Data modelPlazaResponse }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Len(t, resp.Data.Groups, 1)
+	require.Len(t, resp.Data.Groups[0].Models, 4)
+	rates := make(map[string]*float64, len(resp.Data.Groups[0].Models))
+	for _, model := range resp.Data.Groups[0].Models {
+		rates[model.Name] = model.RateMultiplier
+	}
+	require.NotNil(t, rates["model-a"])
+	require.NotNil(t, rates["model-b"])
+	require.NotNil(t, rates["model-d"])
+	require.InDelta(t, .5, *rates["model-a"], 1e-12, "account multiplier includes managed pricing markup")
+	require.InDelta(t, .7, *rates["model-b"], 1e-12)
+	require.InDelta(t, 12.5, *rates["model-d"], 1e-12, "account multiplier has no display range cap")
+	require.Nil(t, rates["model-c"], "duplicate model IDs with different account rates use the group rate")
+}
+
+func TestModelPlazaApplyAccountRates_DynamicCompositeUsesTargetAccount(t *testing.T) {
+	targetID := int64(19)
+	accounts := &gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+		targetID: {{Platform: service.PlatformOpenAI, RateMultiplier: new(.4), Credentials: map[string]any{
+			"pricing_managed_by": "api-pricing-sync", "model_mapping": map[string]any{"model": "model"},
+		}}},
+	}}
+	plaza := service.ProvideModelPlazaService(plazaVaryChannelRepo{}, plazaVaryGroupRepo{}, nil, nil, nil, nil, nil, accounts)
+	groups := []service.PlazaGroup{{
+		ID:                        41,
+		Platform:                  service.PlatformComposite,
+		DynamicRateBillingEnabled: true,
+		RateMultiplier:            1,
+		Models: []service.PlazaModel{{
+			Name:             "model",
+			Platform:         service.PlatformOpenAI,
+			RateMultiplier:   testPtr(.151),
+			RateGroupID:      targetID,
+			RateGroupDefault: .151,
+		}},
+	}}
+
+	require.NoError(t, plaza.ApplyAccountRates(context.Background(), groups))
+	require.NotNil(t, groups[0].Models[0].RateMultiplier)
+	require.InDelta(t, .4, *groups[0].Models[0].RateMultiplier, 1e-12)
+}
+
 func TestPlazaTeamFixedGroupUsesOwnerOverride(t *testing.T) {
 	group := service.PlazaGroup{ID: 1, RateMultiplier: 2, ImageRateIndependent: true, ImageRateMultiplier: .8,
 		VideoRateIndependent: true, VideoRateMultiplier: .6}
