@@ -58,7 +58,7 @@ func (a *openAIVideosDurationAdapter) ValidateCreate(ctx context.Context, accoun
 	}
 	if err := validateUnifiedVideoGenerationFields(ctx, body,
 		"size", "resolution", "ratio", "aspect_ratio", "duration", "seconds", "duration_seconds", "generate_audio",
-		"content", "images", "videos", "audios",
+		"content", "images", "videos", "audios", "first_frame_url", "last_frame_url",
 	); err != nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func openAIDurationCreateBody(body []byte, upstreamModel string) ([]byte, error)
 		return nil, err
 	}
 	out := map[string]json.RawMessage{}
-	for _, key := range []string{"model", "prompt", "aspect_ratio", "resolution", "generate_audio", "content", "images", "videos", "audios"} {
+	for _, key := range []string{"model", "prompt", "aspect_ratio", "resolution", "generate_audio", "content", "images", "videos", "audios", "first_frame_url", "last_frame_url"} {
 		if raw := payload[key]; len(raw) > 0 {
 			out[key] = raw
 		}

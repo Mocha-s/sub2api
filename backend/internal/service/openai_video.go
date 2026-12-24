@@ -877,12 +877,12 @@ func hasJimengModernVideoFields(body []byte) bool {
 func validateJimengOpenAIVideoGenerationsFields(ctx context.Context, body []byte, legacy bool) error {
 	if legacy {
 		return validateUnifiedVideoGenerationFields(ctx, body,
-			"ratio", "aspect_ratio", "duration", "seconds", "duration_seconds", "images", "videos", "audios",
+			"ratio", "aspect_ratio", "duration", "seconds", "duration_seconds", "images", "videos", "audios", "first_frame_url", "last_frame_url",
 		)
 	}
 	return validateUnifiedVideoGenerationFields(ctx, body,
 		"resolution", "ratio", "aspect_ratio", "duration", "seconds", "duration_seconds", "generate_audio",
-		"content", "images", "videos", "audios",
+		"content", "images", "videos", "audios", "first_frame_url", "last_frame_url",
 	)
 }
 
@@ -987,13 +987,15 @@ func adaptJimengVideoGenerationsCompatBody(body []byte, includeDurationSeconds b
 		delete(payload, "ratio")
 	}
 	allowed := map[string]struct{}{
-		"model":        {},
-		"prompt":       {},
-		"seconds":      {},
-		"aspect_ratio": {},
-		"images":       {},
-		"videos":       {},
-		"audios":       {},
+		"model":           {},
+		"prompt":          {},
+		"seconds":         {},
+		"aspect_ratio":    {},
+		"images":          {},
+		"videos":          {},
+		"audios":          {},
+		"first_frame_url": {},
+		"last_frame_url":  {},
 	}
 	for field := range payload {
 		if _, ok := allowed[field]; !ok {

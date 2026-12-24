@@ -32,7 +32,7 @@ func (a *megaAiVideoAdapter) ValidateCreate(ctx context.Context, account *Accoun
 	if err := validateUnifiedVideoGenerationFields(ctx, body,
 		"size", "resolution", "ratio", "aspect_ratio", "duration", "seconds", "duration_seconds",
 		"seed", "referenceImages", "referenceVideos", "referenceAudios",
-		"generate_audio", "content", "images", "videos", "audios",
+		"generate_audio", "content", "images", "videos", "audios", "first_frame_url", "last_frame_url",
 	); err != nil {
 		return err
 	}
@@ -215,7 +215,7 @@ func megaAiCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 		}
 	}
 	for _, key := range []string{"resolution", "seed", "referenceVideos", "referenceAudios",
-		"content", "videos", "audios"} {
+		"content", "videos", "audios", "first_frame_url", "last_frame_url"} {
 		if raw := payload[key]; len(raw) > 0 {
 			v, err := seedanceRawValue(raw)
 			if err != nil {
