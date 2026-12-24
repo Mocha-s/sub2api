@@ -26,7 +26,7 @@ func (a *newAPIVideoGenerationsAdapter) ValidateCreate(ctx context.Context, acco
 	}
 	if err := validateUnifiedVideoGenerationFields(ctx, body,
 		"size", "resolution", "ratio", "aspect_ratio", "duration", "seconds", "duration_seconds", "generate_audio",
-		"return_last_frame", "web_search", "content", "images", "videos", "audios",
+		"return_last_frame", "web_search", "content", "images", "videos", "audios", "first_frame_url", "last_frame_url",
 	); err != nil {
 		return err
 	}

@@ -31,7 +31,7 @@ func (a *seedanceAPIV1VideoAdapter) ValidateCreate(ctx context.Context, account 
 	}
 	if err := validateUnifiedVideoGenerationFields(ctx, body,
 		"size", "resolution", "ratio", "aspect_ratio", "duration", "seconds", "duration_seconds", "generate_audio",
-		"return_last_frame", "web_search", "content", "images", "videos", "audios",
+		"return_last_frame", "web_search", "content", "images", "videos", "audios", "first_frame_url", "last_frame_url",
 	); err != nil {
 		return err
 	}
@@ -308,7 +308,7 @@ func seedanceCreateBody(body []byte, upstreamModel string) ([]byte, error) {
 			}
 		}
 	}
-	for _, key := range []string{"return_last_frame", "web_search", "content", "images", "videos", "audios"} {
+	for _, key := range []string{"return_last_frame", "web_search", "content", "images", "videos", "audios", "first_frame_url", "last_frame_url"} {
 		if raw := payload[key]; len(raw) > 0 {
 			value, err := seedanceRawValue(raw)
 			if err != nil {

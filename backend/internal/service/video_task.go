@@ -42,7 +42,7 @@ var (
 	unifiedVideoGenerationSemanticFields = []string{
 		"resolution", "ratio", "aspect_ratio", "duration", "seconds", "duration_seconds", "generate_audio",
 		"task_mode", "priority", "return_last_frame", "web_search",
-		"content", "images", "videos", "audios", "storage_object_id",
+		"content", "images", "videos", "audios", "storage_object_id", "first_frame_url", "last_frame_url",
 	}
 
 	// ErrVideoTaskActionUnsupported marks an action the selected video adapter does not implement.
@@ -190,7 +190,7 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 		}
 	}
 	payload := map[string]any{}
-	for _, key := range []string{"model", "prompt", "seconds", "duration", "duration_seconds", "size", "resolution", "resolution_name", "aspect_ratio", "ratio", "generate_audio", "watermark"} {
+	for _, key := range []string{"model", "prompt", "seconds", "duration", "duration_seconds", "size", "resolution", "resolution_name", "aspect_ratio", "ratio", "generate_audio", "watermark", "first_frame_url", "last_frame_url"} {
 		if value := strings.TrimSpace(fields[key]); value != "" {
 			if key == "generate_audio" || key == "watermark" {
 				parsed, parseErr := strconv.ParseBool(value)
