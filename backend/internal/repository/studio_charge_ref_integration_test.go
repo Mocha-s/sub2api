@@ -111,6 +111,14 @@ func TestStudioChargeRefWalletReceipts(t *testing.T) {
 		studioReceipts(t, w.teamID, ref, count)
 		studioReceipts(t, w.teamID, "project_1.a", 0)
 		studioReceipts(t, w.teamID, "other", 0)
+		batchLogs, batchPage, err := NewUsageLogRepository(testEntClient(t), integrationDB).ListWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, UsageLogFilters{TeamID: &w.teamID, StudioChargeRefs: []string{ref, "project_1.a", "other"}})
+		require.NoError(t, err)
+		require.EqualValues(t, count, batchPage.Total)
+		require.Len(t, batchLogs, count)
+		for _, row := range batchLogs {
+			require.Equal(t, ref, row.StudioChargeRef)
+			require.Equal(t, &w.teamID, row.TeamID)
+		}
 
 		// A near match on amount is not proof. The old query rounded this
 		// inconsistent row back to the wallet amount.

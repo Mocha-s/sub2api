@@ -913,6 +913,113 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
 
+const (
+	maxTeamUsageChargeRefs = 256
+	teamUsageBatchBodyMax  = 40 << 10
+)
+
+type teamUsageBatchRequest struct {
+	StudioChargeRefs []string `json:"studio_charge_refs"`
+}
+
+// GetTeamUsageBatch handles POST /api/v1/teams/:id/usage/batch.
+// It uses the same interactive-user and team membership scope as GetTeamUsage.
+func (h *TeamHandler) GetTeamUsageBatch(c *gin.Context) {
+	userID, ok := h.requireInteractiveUser(c)
+	if !ok {
+		return
+	}
+	teamID, ok := parseTeamPathID(c, "id")
+	if !ok {
+		return
+	}
+	if h.usageService == nil {
+		response.InternalError(c, "Usage service unavailable")
+		return
+	}
+
+	var req teamUsageBatchRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, teamUsageBatchBodyMax))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		response.BadRequest(c, "Invalid batch usage request")
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		response.BadRequest(c, "Invalid batch usage request")
+		return
+	}
+	if len(req.StudioChargeRefs) == 0 || len(req.StudioChargeRefs) > maxTeamUsageChargeRefs {
+		response.BadRequest(c, "studio_charge_refs must contain between 1 and 256 references")
+		return
+	}
+
+	refs := make([]string, 0, len(req.StudioChargeRefs))
+	refSet := make(map[string]struct{}, len(req.StudioChargeRefs))
+	for _, value := range req.StudioChargeRefs {
+		ref, valid := service.ParseStudioChargeRef([]string{value})
+		if !valid {
+			response.BadRequest(c, "Each studio charge reference must contain 1–128 ASCII letters, digits, dots, underscores or hyphens")
+			return
+		}
+		if _, exists := refSet[ref]; exists {
+			continue
+		}
+		refSet[ref] = struct{}{}
+		refs = append(refs, ref)
+	}
+
+	onlyUserID, err := h.teamService.ResolveTeamUsageScope(c.Request.Context(), teamID, userID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	filterUserID := int64(0)
+	if onlyUserID != nil {
+		filterUserID = *onlyUserID
+	}
+
+	page, pageSize := response.ParsePagination(c)
+	sortBy := strings.ToLower(strings.TrimSpace(c.DefaultQuery("sort_by", "created_at")))
+	if sortBy != "created_at" && sortBy != "model" {
+		sortBy = "created_at"
+	}
+	params := pagination.PaginationParams{
+		Page:      page,
+		PageSize:  pageSize,
+		SortBy:    sortBy,
+		SortOrder: c.DefaultQuery("sort_order", "desc"),
+	}
+	filters := usagestats.UsageLogFilters{
+		TeamID:           &teamID,
+		UserID:           filterUserID,
+		StudioChargeRefs: refs,
+	}
+	records, result, err := h.usageService.ListWithFilters(c.Request.Context(), params, filters)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	out := make([]teamUsageLog, 0, len(records))
+	for i := range records {
+		record := &records[i]
+		if record.TeamID == nil || *record.TeamID != teamID || (filterUserID != 0 && record.UserID != filterUserID) {
+			response.InternalError(c, "Invalid team usage scope")
+			return
+		}
+		if _, requested := refSet[record.StudioChargeRef]; !requested {
+			response.InternalError(c, "Invalid team usage scope")
+			return
+		}
+		item := teamUsageLogFromService(record, teamID, c.GetHeader("Accept-Language"))
+		item.StudioChargeRef = record.StudioChargeRef
+		item.NetActualCost = service.QuantizeUsageBillingAmount(item.NetActualCost)
+		out = append(out, item)
+	}
+	response.Paginated(c, out, result.Total, page, pageSize)
+}
+
 // Shared usage DTO associations may contain account credentials and personal billing data.
 type teamUsageLog struct {
 	dto.UsageLog

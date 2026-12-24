@@ -107,13 +107,18 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	conditions, args = appendUsageLogTeamFilter(conditions, args, filters.TeamID)
 	if filters.StudioChargeRef != "" {
 		// Reservations, zero charges and owner-funded settlements are not wallet payments.
-		conditions = append(conditions, fmt.Sprintf("studio_charge_ref = $%d", len(args)+1), `EXISTS (
-			SELECT 1 FROM team_wallet_ledger w
-			WHERE w.team_id = usage_logs.team_id AND w.api_key_id = usage_logs.api_key_id
-			  AND w.actor_user_id = usage_logs.user_id AND w.request_id = usage_logs.request_id
-			  AND w.action = 'usage_charge' AND w.payer_user_id IS NULL
-			  AND w.amount < 0 AND w.amount = -usage_logs.actual_cost)`)
+		refPosition := len(args) + 1
+		conditions = append(conditions, studioChargeReceiptCondition(fmt.Sprintf("studio_charge_ref = $%d", refPosition)))
 		args = append(args, filters.StudioChargeRef)
+	}
+	if len(filters.StudioChargeRefs) > 0 {
+		positions := make([]string, len(filters.StudioChargeRefs))
+		firstPosition := len(args) + 1
+		for i, ref := range filters.StudioChargeRefs {
+			positions[i] = fmt.Sprintf("$%d", firstPosition+i)
+			args = append(args, ref)
+		}
+		conditions = append(conditions, studioChargeReceiptCondition("studio_charge_ref IN ("+strings.Join(positions, ",")+")"))
 	}
 	if filters.APIKeyID > 0 {
 		conditions = append(conditions, fmt.Sprintf("api_key_id = $%d", len(args)+1))
@@ -174,6 +179,15 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		return nil, nil, err
 	}
 	return logs, page, nil
+}
+
+func studioChargeReceiptCondition(refPredicate string) string {
+	return fmt.Sprintf(`(%s) AND EXISTS (
+		SELECT 1 FROM team_wallet_ledger w
+		WHERE w.team_id = usage_logs.team_id AND w.api_key_id = usage_logs.api_key_id
+		  AND w.actor_user_id = usage_logs.user_id AND w.request_id = usage_logs.request_id
+		  AND w.action = 'usage_charge' AND w.payer_user_id IS NULL
+		  AND w.amount < 0 AND w.amount = -usage_logs.actual_cost)`, refPredicate)
 }
 
 func upstreamModelMismatchCondition(column string, mismatch bool) string {

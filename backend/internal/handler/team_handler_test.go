@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -249,4 +250,75 @@ func TestStudioChargeRefTeamUsage(t *testing.T) {
 	require.Equal(t, http.StatusOK, list.Code)
 	require.NotContains(t, list.Body.String(), "studio_charge_ref")
 	require.NotContains(t, list.Body.String(), "account_id")
+}
+
+func TestTeamUsageBatchScopesAndReturnsPerRowChargeRefs(t *testing.T) {
+	teamID := int64(9)
+	repo := &teamHandlerUsageRepo{logs: []service.UsageLog{
+		{ID: 31, TeamID: &teamID, UserID: 11, APIKeyID: 27, RequestID: "request-a", StudioChargeRef: "project.a", ActualCost: 0.3, RefundedCost: 0.1, RefundStatus: "partial"},
+		{ID: 32, TeamID: &teamID, UserID: 11, APIKeyID: 27, RequestID: "request-b", StudioChargeRef: "project-b", ActualCost: 0.2, RefundedCost: 0.2, RefundStatus: "refunded"},
+	}}
+	h := &TeamHandler{
+		teamService:  service.NewTeamService(teamHandlerUsageMembers{}, nil, nil, service.NewSettingService(teamHandlerSettingRepo{}, nil)),
+		usageService: service.NewUsageService(repo, nil, nil, nil),
+	}
+	r := gin.New()
+	r.POST("/api/v1/teams/:id/usage/batch", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 11})
+		if c.GetHeader("X-Test-Machine") != "" {
+			c.Set("auth_method", "api_key")
+		}
+		h.GetTeamUsageBatch(c)
+	})
+	request := func(path, body string, machine bool) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/teams/"+path, strings.NewReader(body))
+		if machine {
+			req.Header.Set("X-Test-Machine", "true")
+		}
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, body := range []string{
+		`{}`,
+		`{"studio_charge_refs":[]}`,
+		`{"studio_charge_refs":["bad ref"]}`,
+		`{"studio_charge_refs":["ok"],"unexpected":true}`,
+		`{"studio_charge_refs":["ok"]} {}`,
+	} {
+		require.Equal(t, http.StatusBadRequest, request("9/usage/batch", body, false).Code, body)
+	}
+	tooMany := make([]string, maxTeamUsageChargeRefs+1)
+	for i := range tooMany {
+		tooMany[i] = "ref-" + strconv.Itoa(i)
+	}
+	tooManyJSON, err := json.Marshal(teamUsageBatchRequest{StudioChargeRefs: tooMany})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusBadRequest, request("9/usage/batch", string(tooManyJSON), false).Code)
+	require.Equal(t, http.StatusForbidden, request("8/usage/batch", `{"studio_charge_refs":["project.a"]}`, false).Code)
+	require.Equal(t, http.StatusForbidden, request("9/usage/batch", `{"studio_charge_refs":["project.a"]}`, true).Code)
+	require.Empty(t, repo.filters)
+
+	body := `{"studio_charge_refs":["project.a","project-b","project.a"]}`
+	w := request("9/usage/batch?page=1&page_size=2", body, false)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Len(t, repo.filters, 1)
+	require.Equal(t, &teamID, repo.filters[0].TeamID)
+	require.Equal(t, int64(11), repo.filters[0].UserID)
+	require.Empty(t, repo.filters[0].StudioChargeRef)
+	require.Equal(t, []string{"project.a", "project-b"}, repo.filters[0].StudioChargeRefs)
+	var responseBody struct {
+		Data struct {
+			Items []map[string]any `json:"items"`
+			Pages int              `json:"pages"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &responseBody))
+	require.Len(t, responseBody.Data.Items, 2)
+	require.Equal(t, 1, responseBody.Data.Pages)
+	require.Equal(t, "project.a", responseBody.Data.Items[0]["studio_charge_ref"])
+	require.Equal(t, 0.2, responseBody.Data.Items[0]["net_actual_cost"])
+	require.Equal(t, "project-b", responseBody.Data.Items[1]["studio_charge_ref"])
+	require.Equal(t, 0.0, responseBody.Data.Items[1]["net_actual_cost"])
 }

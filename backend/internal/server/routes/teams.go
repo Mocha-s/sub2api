@@ -76,6 +76,7 @@ func RegisterTeamRoutes(v1 *gin.RouterGroup, h *handler.Handlers, jwt middleware
 	team.POST("/:id/invitations", h.Team.CreateInvitation)
 	team.DELETE("/:id/invitations/:invite_id", h.Team.RevokeInvitation)
 	team.GET("/:id/usage", limits.Heavy(), h.Team.GetTeamUsage)
+	team.POST("/:id/usage/batch", limits.Heavy(), h.Team.GetTeamUsageBatch)
 	team.GET("/:id/usage/summary", limits.Heavy(), h.Team.GetTeamUsageSummary)
 	team.GET("/:id/usage/members", limits.Heavy(), h.Team.GetTeamMemberUsageBreakdown)
 	if h.TeamAPIKey != nil {
