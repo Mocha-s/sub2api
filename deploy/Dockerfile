@@ -25,7 +25,7 @@ ENV NODE_OPTIONS=--max-old-space-size=3072
 RUN npm install --global pnpm@9.15.9
 
 # Install dependencies first (better caching)
-COPY frontend/package.json frontend/pnpm-lock.yaml ./
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 # Copy frontend source and build.
