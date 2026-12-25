@@ -22,7 +22,7 @@ ENV NODE_OPTIONS=--max-old-space-size=3072
 
 # Install pnpm directly so builds do not depend on the Node image's Corepack
 # shim or its signature metadata.
-RUN npm install --global pnpm@9.15.9
+RUN npm install --global pnpm@12.18.0
 
 # Install dependencies first (better caching)
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
