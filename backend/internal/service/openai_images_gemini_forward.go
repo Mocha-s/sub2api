@@ -82,7 +82,11 @@ func (s *OpenAIGatewayService) buildGeminiNativeImagesBody(ctx context.Context, 
 	if IsUnifiedGeminiImageModel(parsed.Model) {
 		if ratio := geometry["aspectRatio"]; ratio != "" {
 			if !geminiImageAspectRatios(parsed.Model)[ratio] {
-				return nil, geminiImageInputError("unsupported Gemini image aspect ratio")
+				if normalized := geminiImageAspectRatioForPixelSize(parsed.Size, parsed.Model); normalized != "" {
+					geometry["aspectRatio"] = normalized
+				} else {
+					return nil, geminiImageInputError("unsupported Gemini image aspect ratio")
+				}
 			}
 		}
 	}

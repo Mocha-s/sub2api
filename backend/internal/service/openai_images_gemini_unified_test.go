@@ -94,6 +94,32 @@ func TestGeminiUnifiedCangyuanAsyncEdit(t *testing.T) {
 	}
 }
 
+func TestGeminiUnifiedCangyuanEditConvertsPixelSizeToAspectRatio(t *testing.T) {
+	for _, tc := range []struct{ size, ratio, quality string }{
+		{"1024x1024", "1:1", "1k"},
+		{"1024x1792", "9:16", "2k"},
+	} {
+		t.Run(tc.size, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"gemini-nano-banana-3","prompt":"edit","size":%q,"images":[%q]}`, tc.size, banana3Input))
+			up := &httpUpstreamRecorder{resp: mjResp(http.StatusOK, `{"data":[{"url":"https://example.org/done.png"}]}`)}
+			account := newOpenAIImagesAPIKeyAccount()
+			account.Platform = PlatformGemini
+			account.Credentials["base_url"] = "https://ai.cangyuansuanli.cn/v1"
+			svc := newOpenAIImagesTestService(up)
+			c, rec := newOpenAIImagesTestContext(t, body)
+			c.Request.URL.Path = openAIImagesEditsEndpoint
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+			_, err = svc.ForwardImages(t.Context(), c, account, body, parsed, "")
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, rec.Code)
+			sent := gjson.ParseBytes(up.lastBody)
+			require.Equal(t, tc.ratio, sent.Get("size").String())
+			require.Equal(t, tc.quality, sent.Get("quality").String())
+		})
+	}
+}
+
 func TestGeminiUnifiedRejectsUnsupportedCombinations(t *testing.T) {
 	for _, tc := range []struct{ model, options, field string }{
 		{"gemini-3-pro-image", `"size":"4:1"`, "size"},
@@ -142,6 +168,7 @@ func TestGeminiUnifiedNativeResolutionAndRatioCapabilities(t *testing.T) {
 		{name: "Nano Banana 3 default", model: "gemini-nano-banana-3", options: ``, wantTier: "1K"},
 		{name: "Nano Banana 3 8K", model: "gemini-nano-banana-3", options: `,"quality":"8k"`, wantTier: "8K"},
 		{name: "Nano Banana 3 pixel dimensions infer quality", model: "gemini-nano-banana-3", options: `,"size":"4608x8192"`, wantTier: "8K", wantRatio: "9:16"},
+		{name: "Nano Banana 3 OpenAI portrait size", model: "gemini-nano-banana-3", options: `,"size":"1024x1792"`, wantTier: "2K", wantRatio: "9:16"},
 		{name: "Nano Banana 2.1 default", model: "gemini-nano-banana-2.1", options: `,"size":"8:1"`, wantTier: "1K", wantRatio: "8:1"},
 		{name: "Flash default", model: "gemini-3.1-flash-image", options: ``, wantTier: "1K"},
 		{name: "Pro default", model: "gemini-3-pro-image", options: `,"size":"21:9"`, wantTier: "1K", wantRatio: "21:9"},

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -40,6 +41,35 @@ func geminiImageAspectRatios(model string) map[string]bool {
 		return geminiProImageAspectRatios
 	}
 	return nanoBanana3AspectRatios
+}
+
+func geminiImageAspectRatioForPixelSize(size, model string) string {
+	w, h, ok := parseImageBillingDimensions(size)
+	if !ok {
+		return ""
+	}
+	actual := float64(w) / float64(h)
+	best := ""
+	bestDistance := math.MaxFloat64
+	for ratio := range geminiImageAspectRatios(model) {
+		parts := strings.Split(ratio, ":")
+		if len(parts) != 2 {
+			continue
+		}
+		ratioWidth, widthErr := strconv.ParseFloat(parts[0], 64)
+		ratioHeight, heightErr := strconv.ParseFloat(parts[1], 64)
+		if widthErr != nil || heightErr != nil || ratioHeight == 0 {
+			continue
+		}
+		distance := math.Abs(math.Log(actual / (ratioWidth / ratioHeight)))
+		if distance < bestDistance {
+			best, bestDistance = ratio, distance
+		}
+	}
+	if bestDistance <= 0.02 {
+		return best
+	}
+	return ""
 }
 
 func nanoBanana3LayerInstruction(maxCount int) string {
@@ -179,7 +209,11 @@ func buildCangyuanGeminiImageJSON(req *OpenAIImagesRequest, model string) ([]byt
 		size = "auto"
 	}
 	if size != "auto" && !nanoBanana3AspectRatios[size] {
-		return nil, geminiImageInputError("size must be auto or a supported Gemini image aspect ratio")
+		if ratio := geminiImageAspectRatioForPixelSize(size, model); ratio != "" {
+			size = ratio
+		} else {
+			return nil, geminiImageInputError("size must be auto or a supported Gemini image aspect ratio")
+		}
 	}
 	if strings.EqualFold(NormalizeGeminiModelID(model), "gemini-3-pro-image") {
 		switch size {
@@ -397,10 +431,13 @@ func parseGeminiImageOptions(req *OpenAIImagesRequest, fields map[string]string)
 	}
 	if IsUnifiedGeminiImageModel(req.Model) && geometry["aspectRatio"] != "" {
 		if !geminiImageAspectRatios(req.Model)[geometry["aspectRatio"]] {
-			if strings.EqualFold(NormalizeGeminiModelID(req.Model), "gemini-3-pro-image") {
+			if ratio := geminiImageAspectRatioForPixelSize(req.Size, req.Model); ratio != "" {
+				geometry["aspectRatio"] = ratio
+			} else if strings.EqualFold(NormalizeGeminiModelID(req.Model), "gemini-3-pro-image") {
 				return errors.New("size must be auto or a standard gemini-3-pro-image aspect ratio")
+			} else {
+				return errors.New("unsupported Nano Banana 3 aspect ratio")
 			}
-			return errors.New("unsupported Nano Banana 3 aspect ratio")
 		}
 	}
 	if qualityDefaulted {
