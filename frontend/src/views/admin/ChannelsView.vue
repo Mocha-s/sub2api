@@ -648,6 +648,7 @@
                       :key="pIdx"
                       :entry="entry"
                       :platform="section.platform"
+                      disable-audio
                       :input-id-prefix="`channel-${sIdx}-stats-${ruleIndex}-${pIdx}`"
                       :show-description="false"
                       @update="rule.pricing.splice(pIdx, 1, $event)"
@@ -705,7 +706,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { adminAPI } from '@/api/admin'
 import type { Channel, ChannelModelPricing, CreateChannelRequest, UpdateChannelRequest, AccountStatsPricingRule, CanvasVideoFamily } from '@/api/admin/channels'
 import type { PricingFormEntry } from '@/components/admin/channel/types'
-import { apiIntervalsToForm, apiTimePricingToForm, createDefaultTimePricingForm, findModelConflict, formIntervalsToAPI, formReasoningEffortMultipliersToAPI, formTimePricingToAPI, isValidPositiveMultiplier, mTokToPerToken, normalizeVideoAllowedSeconds, perTokenToMTok, toNullableNumber, validateIntervals, validateReasoningEffortMultipliers, validateTimePricing, validateVideoPricing } from '@/components/admin/channel/types'
+import { apiIntervalsToForm, apiTimePricingToForm, audioModelPricesToAPI, createDefaultTimePricingForm, findModelConflict, formIntervalsToAPI, formReasoningEffortMultipliersToAPI, formTimePricingToAPI, isValidPositiveMultiplier, mTokToPerToken, normalizeVideoAllowedSeconds, perTokenToMTok, toNullableNumber, validateAudioModelPrices, validateIntervals, validateReasoningEffortMultipliers, validateTimePricing, validateVideoPricing } from '@/components/admin/channel/types'
 import type { AdminGroup, GroupPlatform } from '@/types'
 import type { Column } from '@/components/common/types'
 import { platformTextClass, platformBadgeLightClass, platformLabel as catalogPlatformLabel } from '@/utils/platformColors'
@@ -1009,6 +1010,7 @@ function addPricingEntry(sectionIdx: number) {
     video_default_seconds: null,
     video_extra_seconds: 0,
     video_allowed_seconds: [],
+    audio_model_prices: {},
     intervals: [],
     time_pricing: createDefaultTimePricingForm()
   })
@@ -1054,6 +1056,7 @@ async function syncLatestModels(sectionIdx: number) {
       video_default_seconds: null,
       video_extra_seconds: 0,
       video_allowed_seconds: [],
+      audio_model_prices: {},
       intervals: [],
       time_pricing: createDefaultTimePricingForm()
     })
@@ -1305,6 +1308,7 @@ function formToAPI(): { group_ids: number[], model_pricing: ChannelModelPricing[
          video_default_seconds: toNullableNumber(entry.video_default_seconds),
          video_extra_seconds: toNullableNumber(entry.video_extra_seconds) ?? 0,
          video_allowed_seconds: normalizeVideoAllowedSeconds(entry.video_allowed_seconds || []),
+         audio_model_prices: audioModelPricesToAPI(entry.audio_model_prices),
          intervals: formIntervalsToAPI(entry.intervals || [], entry.billing_mode),
         time_pricing: formTimePricingToAPI(entry.time_pricing)
       })
@@ -1420,6 +1424,7 @@ function apiToForm(channel: Channel): PlatformSection[] {
             video_extra_seconds: p.video_extra_seconds ?? 0,
          video_default_seconds: p.video_default_seconds,
          video_allowed_seconds: (p.video_allowed_seconds || []).map(Number),
+          audio_model_prices: p.audio_model_prices ? { ...p.audio_model_prices } : {},
          intervals: apiIntervalsToForm(p.intervals || []),
         time_pricing: apiTimePricingToForm(p.time_pricing)
       } as PricingFormEntry))
@@ -1625,6 +1630,7 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
          video_extra_seconds: p.video_extra_seconds ?? 0,
          video_default_seconds: p.video_default_seconds,
          video_allowed_seconds: (p.video_allowed_seconds || []).map(Number),
+         audio_model_prices: p.audio_model_prices ? { ...p.audio_model_prices } : {},
          intervals: apiIntervalsToForm(p.intervals || []),
         time_pricing: createDefaultTimePricingForm()
       } as PricingFormEntry))
@@ -1748,6 +1754,12 @@ async function handleSubmit() {
       ...section.account_stats_pricing_rules.flatMap(rule => rule.pricing),
     ]
     for (const entry of entries) {
+      const audioPriceError = validateAudioModelPrices(entry.audio_model_prices, t)
+      if (audioPriceError) {
+        appStore.showError(audioPriceError)
+        activeTab.value = section.platform
+        return
+      }
       const error = validateReasoningEffortMultipliers(entry.reasoning_effort_multipliers, t)
       if (!error) continue
       const platformLabel = t('admin.groups.platforms.' + section.platform, catalogPlatformLabel(section.platform))

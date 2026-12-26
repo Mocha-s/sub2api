@@ -551,6 +551,7 @@ export default {
       billingModeImage: 'Image',
       billingModeVideo: 'Per-second video',
       billingModeVideoReference: 'Per-second video (ref)',
+      billingModeAudio: 'Audio',
       allBillingModes: 'All Billing Modes',
 	  upstreamModelAudit: 'Upstream model audit',
 	  allUpstreamModelAudit: 'All response model states',

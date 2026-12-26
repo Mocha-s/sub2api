@@ -111,6 +111,9 @@ export default {
         defaultNotAllowed: '默认视频时长必须包含在允许时长中',
         missingPrice: '必须设置视频每秒价格或至少一个有价格的视频层级'
       },
+      audioValidation: {
+        invalidPrice: '{key} 的音频价格必须为大于等于 0 的有限数字'
+      },
       deleteConfirm: '确定要删除渠道「{name}」吗？此操作不可撤销。',
       columns: {
         name: '名称',
@@ -126,7 +129,8 @@ export default {
         perRequest: '按次',
         image: '图片（按次）',
         video: '视频（按秒）',
-        videoReference: '视频（参考视频独立单价）'
+        videoReference: '视频（参考视频独立单价）',
+        audio: '音频'
       },
       form: {
         mediaSource: '专属媒体：来源分组',
@@ -186,6 +190,9 @@ export default {
         cacheReadPriceShort: '缓存读',
         imageInputPrice: '图片输入',
         imageTokenPrice: '图片输出',
+        audioPrices: '音频模型价格',
+        audioPricesHint: 'Seed Audio 按可计费秒定价，声音克隆按每百万字符定价。价格单位为 USD。',
+        audioPriceLabel: '{key} 的 USD 价格',
         imageOutputPrice: '图片输出价格',
         pricePlaceholder: '默认',
         fastMultiplier: 'Fast 倍率',

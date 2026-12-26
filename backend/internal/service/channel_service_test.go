@@ -730,6 +730,41 @@ func TestGetChannelModelPricing_ExactMatch(t *testing.T) {
 	require.InDelta(t, 15e-6, *result.InputPrice, 1e-12)
 }
 
+func TestAudioChannelPriceMatchesMappedModelWhenChannelBillingUsesMapping(t *testing.T) {
+	channel := Channel{
+		ID: 1, Status: StatusActive, GroupIDs: []int64{10}, BillingModelSource: BillingModelSourceChannelMapped,
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: {"seed-audio-1.5": "seed-audio-upstream"}},
+		ModelPricing: []ChannelModelPricing{{
+			ID: 100, Platform: PlatformOpenAI, Models: []string{"seed-audio-upstream"}, BillingMode: BillingModeAudio,
+			AudioModelPrices: map[string]float64{AudioPriceSeedAudioText: 0.037},
+		}},
+	}
+	svc := newTestChannelService(makeStandardRepo(channel, map[int64]string{10: PlatformOpenAI}))
+	mapping := svc.ResolveChannelMapping(context.Background(), 10, "seed-audio-1.5")
+	pricingModel := AudioChannelPricingModel("seed-audio-1.5", mapping)
+	pricing := svc.GetChannelModelPricing(context.Background(), 10, pricingModel)
+	require.NotNil(t, pricing)
+	usage, err := AudioUsageFromRequestWithChannelPrices("seed-audio-1.5", []byte(`{"scenario":"text-reading"}`), nil, pricing.AudioModelPrices)
+	require.NoError(t, err)
+	require.Equal(t, 0.037, *usage.UnitPriceUSD)
+}
+
+func TestAudioChannelPriceUsesRequestedModelWhenChannelBillingSourceIsRequested(t *testing.T) {
+	channel := Channel{
+		ID: 1, Status: StatusActive, GroupIDs: []int64{10}, BillingModelSource: BillingModelSourceRequested,
+		ModelMapping: map[string]map[string]string{PlatformOpenAI: {"seed-audio-1.5": "seed-audio-upstream"}},
+		ModelPricing: []ChannelModelPricing{{
+			ID: 100, Platform: PlatformOpenAI, Models: []string{"seed-audio-1.5"}, BillingMode: BillingModeAudio,
+			AudioModelPrices: map[string]float64{AudioPriceSeedAudioText: 0.041},
+		}},
+	}
+	svc := newTestChannelService(makeStandardRepo(channel, map[int64]string{10: PlatformOpenAI}))
+	mapping := svc.ResolveChannelMapping(context.Background(), 10, "seed-audio-1.5")
+	pricing := svc.GetChannelModelPricing(context.Background(), 10, AudioChannelPricingModel("seed-audio-1.5", mapping))
+	require.NotNil(t, pricing)
+	require.Equal(t, 0.041, pricing.AudioModelPrices[AudioPriceSeedAudioText])
+}
+
 func TestGetChannelModelPricing_CaseInsensitive(t *testing.T) {
 	ch := Channel{
 		ID:       1,
@@ -2581,6 +2616,18 @@ func TestValidateAccountStatsPricingRulesRejectsTimePricing(t *testing.T) {
 	appErr := infraerrors.FromError(validateAccountStatsPricingRules(rules))
 	require.Equal(t, int32(http.StatusBadRequest), appErr.Code)
 	require.Equal(t, "ACCOUNT_STATS_TIME_PRICING_UNSUPPORTED", appErr.Reason)
+}
+
+func TestValidateAccountStatsPricingRulesRejectsAudioPricing(t *testing.T) {
+	err := validateAccountStatsPricingRules([]AccountStatsPricingRule{{
+		Pricing: []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"voice-clone-tts"}, BillingMode: BillingModeAudio,
+			AudioModelPrices: map[string]float64{"voice-clone-tts:qwen3": 1},
+		}},
+	}})
+	appErr := infraerrors.FromError(err)
+	require.Equal(t, int32(http.StatusBadRequest), appErr.Code)
+	require.Equal(t, "ACCOUNT_STATS_AUDIO_PRICING_UNSUPPORTED", appErr.Reason)
 }
 
 // ---------------------------------------------------------------------------

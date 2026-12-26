@@ -62,6 +62,7 @@ export interface ChannelModelPricing {
   video_default_seconds: number | null
   video_extra_seconds?: number | null
   video_allowed_seconds: number[]
+  audio_model_prices?: Record<string, number>
   intervals: PricingInterval[]
   time_pricing: ChannelTimePricing | null
 }

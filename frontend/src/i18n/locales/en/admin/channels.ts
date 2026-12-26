@@ -111,6 +111,9 @@ export default {
         defaultNotAllowed: 'Default video duration must be included in allowed durations',
         missingPrice: 'Video price per second or a priced video tier is required'
       },
+      audioValidation: {
+        invalidPrice: 'Audio price for {key} must be a finite number greater than or equal to 0'
+      },
       deleteConfirm: 'Are you sure you want to delete channel "{name}"? This cannot be undone.',
       columns: {
         name: 'Name',
@@ -126,7 +129,8 @@ export default {
         perRequest: 'Per Request',
         image: 'Image (Per Request)',
         video: 'Video (Per Second)',
-        videoReference: 'Video (Reference pricing)'
+        videoReference: 'Video (Reference pricing)',
+        audio: 'Audio'
       },
       form: {
         mediaSource: 'Exclusive media: source group',
@@ -186,6 +190,9 @@ export default {
         cacheReadPriceShort: 'Cache R',
         imageInputPrice: 'Image Input',
         imageTokenPrice: 'Image Output',
+        audioPrices: 'Audio model prices',
+        audioPricesHint: 'Seed Audio is priced per billable second. Voice clone is priced per million characters. Prices are in USD.',
+        audioPriceLabel: '{key} price in USD',
         imageOutputPrice: 'Image Output Price',
         pricePlaceholder: 'Default',
         fastMultiplier: 'Fast Multiplier',

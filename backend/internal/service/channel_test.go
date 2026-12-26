@@ -241,6 +241,7 @@ func TestBillingModeIsValid(t *testing.T) {
 		{"token", BillingModeToken, true},
 		{"per_request", BillingModePerRequest, true},
 		{"image", BillingModeImage, true},
+		{"audio", BillingModeAudio, true},
 		{"empty", BillingMode(""), true},
 		{"unknown", BillingMode("unknown"), false},
 		{"random", BillingMode("xyz"), false},
@@ -251,6 +252,11 @@ func TestBillingModeIsValid(t *testing.T) {
 			require.Equal(t, tt.want, tt.mode.IsValid())
 		})
 	}
+}
+
+func TestBillingModeAudioIsAllowedForUsageFiltering(t *testing.T) {
+	require.True(t, BillingModeAudio.IsValidUsageFilter())
+	require.False(t, BillingMode("audio-unknown").IsValidUsageFilter())
 }
 
 // --- Channel.IsActive ---

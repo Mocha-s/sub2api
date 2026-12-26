@@ -289,6 +289,30 @@
           </div>
         </div>
 
+        <!-- Audio mode -->
+        <div v-else-if="entry.billing_mode === 'audio'" class="mt-3">
+          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400">
+            {{ t('admin.channels.form.audioPrices') }} <span class="ml-1 font-normal text-gray-400">USD</span>
+          </label>
+          <p class="mt-1 text-xs text-gray-400 dark:text-dark-400">{{ t('admin.channels.form.audioPricesHint') }}</p>
+          <div class="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <label v-for="key in AUDIO_MODEL_PRICE_KEYS" :key="key" class="text-xs text-gray-500 dark:text-gray-400">
+              {{ key }}
+              <input
+                :value="entry.audio_model_prices?.[key]"
+                :aria-label="t('admin.channels.form.audioPriceLabel', { key })"
+                :data-audio-price-key="key"
+                @input="updateAudioModelPrice(key, ($event.target as HTMLInputElement).value)"
+                type="number"
+                step="any"
+                min="0"
+                class="input mt-0.5 text-sm"
+                :placeholder="t('admin.channels.form.pricePlaceholder')"
+              />
+            </label>
+          </div>
+        </div>
+
         <!-- Video mode -->
         <div v-else-if="isVideoBillingMode(entry.billing_mode)">
           <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-4">
@@ -408,7 +432,7 @@ import IntervalRow from './IntervalRow.vue'
 import ModelTagInput from './ModelTagInput.vue'
 import TimePricingSection from './TimePricingSection.vue'
 import type { PricingFormEntry, IntervalFormEntry } from './types'
-import { perTokenToMTok, getPlatformTagClass, isValidPositiveMultiplier, validateReasoningEffortMultipliers } from './types'
+import { AUDIO_MODEL_PRICE_KEYS, perTokenToMTok, getPlatformTagClass, isValidPositiveMultiplier, validateReasoningEffortMultipliers } from './types'
 import { REASONING_EFFORT_LEVELS, isVideoBillingMode, type ReasoningEffortLevel } from '@/constants/channel'
 import type { BillingMode } from '@/api/admin/channels'
 import channelsAPI from '@/api/admin/channels'
@@ -420,6 +444,7 @@ const props = withDefaults(defineProps<{
   platform?: string
   upstreamModels?: (model: string) => string[]
   fixedMedia?: boolean
+  disableAudio?: boolean
   hideTokenIntervals?: boolean
   enableTimePricing?: boolean
   enableTierMultipliers?: boolean
@@ -455,8 +480,9 @@ const billingModeOptions = computed(() => [
   { value: 'per_request', label: t('admin.channels.billingMode.perRequest') },
   { value: 'image', label: t('admin.channels.billingMode.image') },
   { value: 'video', label: t('admin.channels.billingMode.video') },
-  { value: 'video_reference', label: t('admin.channels.billingMode.videoReference') }
-].filter(option => !props.fixedMedia || ['per_request', 'image', 'video'].includes(option.value)))
+  { value: 'video_reference', label: t('admin.channels.billingMode.videoReference') },
+  { value: 'audio', label: t('admin.channels.billingMode.audio') },
+].filter(option => (!props.fixedMedia || ['per_request', 'image', 'video'].includes(option.value)) && (!props.disableAudio || option.value !== 'audio')))
 
 const billingModeLabel = computed(() => {
   const opt = billingModeOptions.value.find(o => o.value === props.entry.billing_mode)
@@ -488,6 +514,13 @@ function updateReasoningEffortMultiplier(effort: ReasoningEffortLevel, value: st
 
 function emitField(field: keyof PricingFormEntry, value: string) {
   emit('update', { ...props.entry, [field]: value === '' ? null : value })
+}
+
+function updateAudioModelPrice(key: string, value: string) {
+  const prices = { ...props.entry.audio_model_prices }
+  if (value === '') delete prices[key]
+  else prices[key] = value
+  emit('update', { ...props.entry, audio_model_prices: prices })
 }
 
 function updateDescription(value: string) {

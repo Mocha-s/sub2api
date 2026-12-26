@@ -47,6 +47,9 @@ func NormalizeAudioModelPrices(prices map[string]float64) (map[string]float64, e
 		if key == "" || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
 			return nil, errors.New("audio_model_prices keys must be non-empty and prices must be finite non-negative USD values")
 		}
+		if _, exists := result[key]; exists {
+			return nil, errors.New("audio_model_prices keys must be unique after trimming")
+		}
 		result[key] = value
 	}
 	return result, nil
@@ -92,6 +95,10 @@ func AudioUnitPriceUSD(model, mode, engine string, group *Group) (float64, bool)
 }
 
 func AudioUsageFromRequest(model string, body []byte, group *Group) (*AudioUsage, error) {
+	return AudioUsageFromRequestWithChannelPrices(model, body, group, nil)
+}
+
+func AudioUsageFromRequestWithChannelPrices(model string, body []byte, group *Group, channelPrices map[string]float64) (*AudioUsage, error) {
 	mode := ""
 	units := 0.0
 	switch strings.TrimSpace(model) {
@@ -114,10 +121,54 @@ func AudioUsageFromRequest(model string, body []byte, group *Group) (*AudioUsage
 	}
 	engine := strings.TrimSpace(gjson.GetBytes(body, "engine").String())
 	price, ok := AudioUnitPriceUSD(model, mode, engine, group)
+	if key := audioModelPriceKey(model, mode, engine); key != "" {
+		if channelPrice, exists := channelPrices[key]; exists {
+			price, ok = channelPrice, true
+		}
+	}
 	if !ok {
 		return nil, errors.New("audio model price is unavailable")
 	}
 	return &AudioUsage{Mode: mode, DurationOrUnits: units, UnitPriceUSD: &price}, nil
+}
+
+func AudioUsageFromRequestWithChannelPricing(model string, body []byte, group *Group, pricing *ChannelModelPricing) (*AudioUsage, error) {
+	if pricing == nil || pricing.BillingMode != BillingModeAudio {
+		return AudioUsageFromRequest(model, body, group)
+	}
+	return AudioUsageFromRequestWithChannelPrices(model, body, group, pricing.AudioModelPrices)
+}
+
+func audioModelPriceKey(model, mode, engine string) string {
+	switch strings.TrimSpace(model) {
+	case "seed-audio-1.5":
+		if mode == "seed_audio_video" {
+			return AudioPriceSeedAudioVideo
+		}
+		return AudioPriceSeedAudioText
+	case "voice-clone-tts", "elevenlabs-voice-clone", "elevenlabs-v4", "elevenlabs-v4-turbo":
+		if strings.TrimSpace(engine) == "" {
+			switch strings.TrimSpace(model) {
+			case "elevenlabs-v4", "elevenlabs-v4-turbo":
+				engine = strings.TrimSpace(model)
+			default:
+				engine = "qwen3"
+			}
+		}
+		return "voice-clone-tts:" + strings.TrimSpace(engine)
+	default:
+		return ""
+	}
+}
+
+func AudioChannelPricingModel(requestedModel string, mapping ChannelMappingResult) string {
+	if mapping.BillingModelSource == BillingModelSourceRequested {
+		return requestedModel
+	}
+	if strings.TrimSpace(mapping.MappedModel) != "" {
+		return strings.TrimSpace(mapping.MappedModel)
+	}
+	return requestedModel
 }
 
 func AudioBillingTier(model string, body []byte) string {

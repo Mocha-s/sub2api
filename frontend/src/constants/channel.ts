@@ -9,12 +9,14 @@ export const BILLING_MODE_PER_REQUEST = 'per_request' as const
 export const BILLING_MODE_IMAGE = 'image' as const
 export const BILLING_MODE_VIDEO = 'video' as const
 export const BILLING_MODE_VIDEO_REFERENCE = 'video_reference' as const
+export const BILLING_MODE_AUDIO = 'audio' as const
 export type BillingMode =
   | typeof BILLING_MODE_TOKEN
   | typeof BILLING_MODE_PER_REQUEST
   | typeof BILLING_MODE_IMAGE
   | typeof BILLING_MODE_VIDEO
   | typeof BILLING_MODE_VIDEO_REFERENCE
+  | typeof BILLING_MODE_AUDIO
 
 /** True for any video billing mode (video / video_reference). */
 export function isVideoBillingMode(mode: string | null | undefined): boolean {

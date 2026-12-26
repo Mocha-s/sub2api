@@ -17,12 +17,13 @@ const (
 	BillingModeImage          BillingMode = "image"           // 图片计费（当前按次，预留 token 计费）
 	BillingModeVideo          BillingMode = "video"           // 视频生成计费（按视频生成次数）
 	BillingModeVideoReference BillingMode = "video_reference" // 视频生成计费，带参考视频时使用独立单价
+	BillingModeAudio          BillingMode = "audio"           // 音频生成计费（按文档用量与 USD 单价）
 )
 
 // IsValid 检查 BillingMode 是否为合法值
 func (m BillingMode) IsValid() bool {
 	switch m {
-	case BillingModeToken, BillingModePerRequest, BillingModeImage, BillingModeVideo, BillingModeVideoReference, "":
+	case BillingModeToken, BillingModePerRequest, BillingModeImage, BillingModeVideo, BillingModeVideoReference, BillingModeAudio, "":
 		return true
 	}
 	return false
@@ -31,7 +32,7 @@ func (m BillingMode) IsValid() bool {
 // IsValidUsageFilter 检查 BillingMode 是否可用于使用记录筛选。
 func (m BillingMode) IsValidUsageFilter() bool {
 	switch m {
-	case BillingModeToken, BillingModePerRequest, BillingModeImage, BillingModeVideo, BillingModeVideoReference, "":
+	case BillingModeToken, BillingModePerRequest, BillingModeImage, BillingModeVideo, BillingModeVideoReference, BillingModeAudio, "":
 		return true
 	}
 	return false
@@ -110,6 +111,7 @@ type ChannelModelPricing struct {
 	FastMultiplier               *float64            `json:"fast_multiplier"`
 	FlexMultiplier               *float64            `json:"flex_multiplier"`
 	ReasoningEffortMultipliers   map[string]float64  `json:"reasoning_effort_multipliers,omitempty"`
+	AudioModelPrices             map[string]float64  `json:"audio_model_prices,omitempty"`
 	ImageInputPrice              *float64            `json:"image_input_price"`
 	ImageOutputPrice             *float64            `json:"image_output_price"`
 	PerRequestPrice              *float64            `json:"per_request_price"`
@@ -230,6 +232,7 @@ func (p *ChannelModelPricing) GetTierByLabel(label string) *PricingInterval {
 func (p ChannelModelPricing) Clone() ChannelModelPricing {
 	cp := p
 	cp.ReasoningEffortMultipliers = maps.Clone(p.ReasoningEffortMultipliers)
+	cp.AudioModelPrices = cloneAudioModelPrices(p.AudioModelPrices)
 	if p.Models != nil {
 		cp.Models = make([]string, len(p.Models))
 		copy(cp.Models, p.Models)
