@@ -39,4 +39,13 @@ func TestCalculateAudioCost(t *testing.T) {
 	require.Equal(t, 0.0, s.CalculateAudioCost("realtime", 1, &audioPriceConfig{RealtimePerMin: &zero}, 1).ActualCost)
 }
 
+func TestCalculateAudioCostUsesExplicitUSDUnitPrice(t *testing.T) {
+	t.Parallel()
+	s := &BillingService{}
+	price := 0.075
+	result := s.CalculateAudioCost("seed_audio", 14, nil, 1.2, &price)
+	require.InDelta(t, 1.05, result.TotalCost, 1e-9)
+	require.InDelta(t, 1.26, result.ActualCost, 1e-9)
+}
+
 func floatPtr(v float64) *float64 { return &v }

@@ -1,0 +1,145 @@
+package service
+
+import (
+	"errors"
+	"math"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/tidwall/gjson"
+)
+
+const (
+	AudioPriceSeedAudioText  = "seed-audio-1.5:text"
+	AudioPriceSeedAudioVideo = "seed-audio-1.5:video"
+)
+
+var audioVoiceEnginePricesUSDPerMillion = map[string]float64{
+	"qwen3":               373.338,
+	"chatterbox":          18.662,
+	"elevenlabs-v4":       2240,
+	"elevenlabs-v4-turbo": 1120,
+}
+
+func cloneAudioModelPrices(prices map[string]float64) map[string]float64 {
+	if prices == nil {
+		return nil
+	}
+	copy := make(map[string]float64, len(prices))
+	for key, value := range prices {
+		copy[key] = value
+	}
+	return copy
+}
+
+func NormalizeAudioModelPricesForStorage(prices map[string]float64) map[string]float64 {
+	return cloneAudioModelPrices(prices)
+}
+
+func NormalizeAudioModelPrices(prices map[string]float64) (map[string]float64, error) {
+	if prices == nil {
+		return nil, nil
+	}
+	result := make(map[string]float64, len(prices))
+	for rawKey, value := range prices {
+		key := strings.TrimSpace(rawKey)
+		if key == "" || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+			return nil, errors.New("audio_model_prices keys must be non-empty and prices must be finite non-negative USD values")
+		}
+		result[key] = value
+	}
+	return result, nil
+}
+
+func AudioUnitPriceUSD(model, mode, engine string, group *Group) (float64, bool) {
+	key, fallback := "", float64(0)
+	switch strings.TrimSpace(model) {
+	case "seed-audio-1.5":
+		if mode == "seed_audio_video" {
+			key = AudioPriceSeedAudioVideo
+		} else {
+			key = AudioPriceSeedAudioText
+		}
+	case "voice-clone-tts", "elevenlabs-voice-clone", "elevenlabs-v4", "elevenlabs-v4-turbo":
+		engine = strings.TrimSpace(engine)
+		if engine == "" {
+			switch model {
+			case "elevenlabs-v4", "elevenlabs-v4-turbo":
+				engine = model
+			default:
+				engine = "qwen3"
+			}
+		}
+		var ok bool
+		fallback, ok = audioVoiceEnginePricesUSDPerMillion[engine]
+		if !ok {
+			return 0, false
+		}
+		key = "voice-clone-tts:" + engine
+	default:
+		return 0, false
+	}
+	if group != nil {
+		if price, ok := group.AudioModelPrices[key]; ok {
+			return price, true
+		}
+	}
+	if strings.TrimSpace(model) == "seed-audio-1.5" {
+		return 0, false
+	}
+	return fallback, true
+}
+
+func AudioUsageFromRequest(model string, body []byte, group *Group) (*AudioUsage, error) {
+	mode := ""
+	units := 0.0
+	switch strings.TrimSpace(model) {
+	case "seed-audio-1.5":
+		mode = "seed_audio_text"
+		if len(gjson.GetBytes(body, "video_urls").Array()) > 0 {
+			mode = "seed_audio_video"
+		}
+	case "seed-tts-3.0":
+		return nil, errors.New("Seed TTS billing units are not documented")
+	case "voice-clone-tts", "elevenlabs-voice-clone", "elevenlabs-v4", "elevenlabs-v4-turbo":
+		mode = "voice_clone"
+		input := gjson.GetBytes(body, "input").String()
+		if !utf8.ValidString(input) || input == "" {
+			return nil, errors.New("audio input is unavailable for billing")
+		}
+		units = float64(voiceCloneBillingCharacters(input)) / 1_000_000
+	default:
+		return nil, errors.New("audio model is not billable")
+	}
+	engine := strings.TrimSpace(gjson.GetBytes(body, "engine").String())
+	price, ok := AudioUnitPriceUSD(model, mode, engine, group)
+	if !ok {
+		return nil, errors.New("audio model price is unavailable")
+	}
+	return &AudioUsage{Mode: mode, DurationOrUnits: units, UnitPriceUSD: &price}, nil
+}
+
+func AudioBillingTier(model string, body []byte) string {
+	if tier := strings.TrimSpace(gjson.GetBytes(body, "engine").String()); tier != "" {
+		return tier
+	}
+	switch strings.TrimSpace(model) {
+	case "voice-clone-tts":
+		return "qwen3"
+	default:
+		return ""
+	}
+}
+
+func voiceCloneBillingCharacters(input string) int {
+	count := 0
+	for _, r := range input {
+		if unicode.Is(unicode.Han, r) {
+			count += 2
+		} else {
+			count++
+		}
+	}
+	return count
+}

@@ -23385,6 +23385,7 @@ type GroupMutation struct {
 	addaudio_tts_price_per_million_chars    *float64
 	audio_stt_price_per_hour                *float64
 	addaudio_stt_price_per_hour             *float64
+	audio_model_prices                      *map[string]float64
 	long_context_pricing_enabled            *bool
 	model_pricing                           *jsontext.Value
 	appendmodel_pricing                     jsontext.Value
@@ -25844,6 +25845,55 @@ func (m *GroupMutation) ResetAudioSttPricePerHour() {
 	delete(m.clearedFields, group.FieldAudioSttPricePerHour)
 }
 
+// SetAudioModelPrices sets the "audio_model_prices" field.
+func (m *GroupMutation) SetAudioModelPrices(value map[string]float64) {
+	m.audio_model_prices = &value
+}
+
+// AudioModelPrices returns the value of the "audio_model_prices" field in the mutation.
+func (m *GroupMutation) AudioModelPrices() (r map[string]float64, exists bool) {
+	v := m.audio_model_prices
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAudioModelPrices returns the old "audio_model_prices" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldAudioModelPrices(ctx context.Context) (v map[string]float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAudioModelPrices is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAudioModelPrices requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAudioModelPrices: %w", err)
+	}
+	return oldValue.AudioModelPrices, nil
+}
+
+// ClearAudioModelPrices clears the value of the "audio_model_prices" field.
+func (m *GroupMutation) ClearAudioModelPrices() {
+	m.audio_model_prices = nil
+	m.clearedFields[group.FieldAudioModelPrices] = struct{}{}
+}
+
+// AudioModelPricesCleared returns if the "audio_model_prices" field was cleared in this mutation.
+func (m *GroupMutation) AudioModelPricesCleared() bool {
+	_, ok := m.clearedFields[group.FieldAudioModelPrices]
+	return ok
+}
+
+// ResetAudioModelPrices resets all changes to the "audio_model_prices" field.
+func (m *GroupMutation) ResetAudioModelPrices() {
+	m.audio_model_prices = nil
+	delete(m.clearedFields, group.FieldAudioModelPrices)
+}
+
 // SetLongContextPricingEnabled sets the "long_context_pricing_enabled" field.
 func (m *GroupMutation) SetLongContextPricingEnabled(b bool) {
 	m.long_context_pricing_enabled = &b
@@ -27394,7 +27444,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 72)
+	fields := make([]string, 0, 73)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -27529,6 +27579,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.audio_stt_price_per_hour != nil {
 		fields = append(fields, group.FieldAudioSttPricePerHour)
+	}
+	if m.audio_model_prices != nil {
+		fields = append(fields, group.FieldAudioModelPrices)
 	}
 	if m.long_context_pricing_enabled != nil {
 		fields = append(fields, group.FieldLongContextPricingEnabled)
@@ -27709,6 +27762,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.AudioTtsPricePerMillionChars()
 	case group.FieldAudioSttPricePerHour:
 		return m.AudioSttPricePerHour()
+	case group.FieldAudioModelPrices:
+		return m.AudioModelPrices()
 	case group.FieldLongContextPricingEnabled:
 		return m.LongContextPricingEnabled()
 	case group.FieldModelPricing:
@@ -27862,6 +27917,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldAudioTtsPricePerMillionChars(ctx)
 	case group.FieldAudioSttPricePerHour:
 		return m.OldAudioSttPricePerHour(ctx)
+	case group.FieldAudioModelPrices:
+		return m.OldAudioModelPrices(ctx)
 	case group.FieldLongContextPricingEnabled:
 		return m.OldLongContextPricingEnabled(ctx)
 	case group.FieldModelPricing:
@@ -28239,6 +28296,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetAudioSttPricePerHour(v)
+		return nil
+	case group.FieldAudioModelPrices:
+		v, ok := value.(map[string]float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAudioModelPrices(v)
 		return nil
 	case group.FieldLongContextPricingEnabled:
 		v, ok := value.(bool)
@@ -28843,6 +28907,9 @@ func (m *GroupMutation) ClearedFields() []string {
 	if m.FieldCleared(group.FieldAudioSttPricePerHour) {
 		fields = append(fields, group.FieldAudioSttPricePerHour)
 	}
+	if m.FieldCleared(group.FieldAudioModelPrices) {
+		fields = append(fields, group.FieldAudioModelPrices)
+	}
 	if m.FieldCleared(group.FieldModelPricing) {
 		fields = append(fields, group.FieldModelPricing)
 	}
@@ -28925,6 +28992,9 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldAudioSttPricePerHour:
 		m.ClearAudioSttPricePerHour()
+		return nil
+	case group.FieldAudioModelPrices:
+		m.ClearAudioModelPrices()
 		return nil
 	case group.FieldModelPricing:
 		m.ClearModelPricing()
@@ -29080,6 +29150,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldAudioSttPricePerHour:
 		m.ResetAudioSttPricePerHour()
+		return nil
+	case group.FieldAudioModelPrices:
+		m.ResetAudioModelPrices()
 		return nil
 	case group.FieldLongContextPricingEnabled:
 		m.ResetLongContextPricingEnabled()

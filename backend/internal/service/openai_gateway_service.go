@@ -298,7 +298,13 @@ type OpenAIForwardResult struct {
 	// SearchCount is Grok-native web_search / tool search call count (per 1k pricing).
 	SearchCount int
 	// AudioUsage carries Voice billing units when present.
-	AudioUsage *AudioUsage
+	AudioUsage          *AudioUsage
+	AudioResponseBody   []byte
+	AudioContentType    string
+	AudioStatusCode     int
+	AudioTaskID         string
+	AudioTaskStatus     string
+	AudioBillingSeconds float64
 
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
@@ -513,6 +519,13 @@ type OpenAIGatewayService struct {
 	// 剥离跨账号回带（openai_codex_turn_state.go）。
 	openaiCodexTurnStateOrigins sync.Map
 	openaiCodexTurnStateWrites  atomic.Uint64
+}
+
+func (s *OpenAIGatewayService) GetAudioTaskAccount(ctx context.Context, accountID int64) (*Account, error) {
+	if s == nil || s.accountRepo == nil || accountID <= 0 {
+		return nil, errors.New("audio task account repository is unavailable")
+	}
+	return s.accountRepo.GetByID(ctx, accountID)
 }
 
 // NewOpenAIGatewayService creates a new OpenAIGatewayService

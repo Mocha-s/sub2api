@@ -36,6 +36,7 @@ import (
 // OpenAIGatewayHandler handles OpenAI API gateway requests
 type OpenAIGatewayHandler struct {
 	imageLogs                  *service.ImageTaskLogService
+	audioTaskBilling           *service.AudioTaskBillingService
 	compositeResolver          *service.CompositeRouteResolver
 	gatewayService             *service.OpenAIGatewayService
 	billingCacheService        *service.BillingCacheService

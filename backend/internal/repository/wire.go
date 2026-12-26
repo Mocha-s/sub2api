@@ -92,6 +92,7 @@ var ProviderSet = wire.NewSet(
 	ProvideVideoTaskSettlementRepository,
 	NewTaskLogRepository,
 	NewImageTaskLogRepository,
+	NewAudioTaskBillingRepository,
 	NewMidjourneyNativeTaskBindingRepository,
 	NewGeminiCachedContentRepository,
 	NewIdempotencyRepository,

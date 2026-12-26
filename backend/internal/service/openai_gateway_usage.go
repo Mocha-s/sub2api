@@ -37,7 +37,9 @@ type OpenAIRecordUsageInput struct {
 	// PricingAt 是请求级定价时刻（请求开始捕获，与利润门的 D 同源）：高峰因子
 	// 按该时刻计算，保证同一请求从准入到扣费不中途变价。零值回退记录时刻
 	//（既有行为），供未装配的路径（图片/异步/cyber 等）沿用。
-	PricingAt time.Time
+	PricingAt           time.Time
+	AudioRateMultiplier *float64
+	BillingTypeOverride *int8
 	// CyberBlocked 为 true 时把该用量行标记为 cyber（request_type=cyber），计费逻辑不变。
 	CyberBlocked bool
 	// NativeCompactionV2 is an orthogonal semantic flag captured by the
@@ -203,6 +205,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	pricingAt := openAIUsagePricingAt(input)
 	rates := resolveUsageRates(ctx, s.ResolveUserGroupRateMultiplier, apiKey, user.ID, account, multiplier, pricingAt)
 	multiplier, imageMultiplier, videoMultiplier, baseMultiplier := rates.text, rates.image, rates.video, rates.base
+	if input.AudioRateMultiplier != nil && result.AudioUsage != nil {
+		baseMultiplier = *input.AudioRateMultiplier
+	}
 
 	var cost *CostBreakdown
 	billingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
@@ -344,6 +349,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	billingType := BillingTypeBalance
 	if isSubscriptionBilling {
 		billingType = BillingTypeSubscription
+	}
+	if input.BillingTypeOverride != nil {
+		billingType = *input.BillingTypeOverride
+		isSubscriptionBilling = billingType == BillingTypeSubscription && subscription != nil
 	}
 
 	// Create usage log
@@ -659,6 +668,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		}
 	}
 	if result != nil && result.AudioUsage != nil {
+		if result.AudioUsage.UnitPriceUSD != nil {
+			return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, nil, webSearchMultiplier, result.AudioUsage.UnitPriceUSD), nil
+		}
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
 			(resolved.Mode == BillingModePerRequest) {
 			gid := apiKey.Group.ID
@@ -670,7 +682,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			})
 		}
 		cfg := groupAudioPriceConfigFromAPIKey(apiKey)
-		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, webSearchMultiplier), nil
+		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, webSearchMultiplier, result.AudioUsage.UnitPriceUSD), nil
 	}
 
 	if result != nil && result.ImageCount > 0 {
