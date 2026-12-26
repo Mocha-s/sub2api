@@ -86,6 +86,10 @@ func ProvideVideoTaskPoller(repo VideoTaskRepository, accountRepo AccountReposit
 	return poller
 }
 
+func ProvideAudioTaskBillingService(repo AudioTaskBillingRepository, cache GatewayCache) *AudioTaskBillingService {
+	return NewAudioTaskBillingService(repo, cache)
+}
+
 func ProvideVideoTaskSettlementReconciler(repo VideoTaskSettlementRepository, settlement *VideoTaskSettlementService) *VideoTaskSettlementReconciler {
 	reconciler := NewVideoTaskSettlementReconciler(repo, settlement)
 	reconciler.Start()
@@ -958,6 +962,7 @@ var ProviderSet = wire.NewSet(
 	NewVideoTaskService,
 	NewCanvasVideoPolicyService, NewCanvasVideoService, ProvideCanvasVideoWorker,
 	ProvideVideoTaskPoller,
+	ProvideAudioTaskBillingService,
 	ProvideVideoTaskSettlementReconciler,
 	ProvideMediaUsageRefundWorker,
 	wire.Bind(new(AccountRuntimeBlocker), new(*OpenAIGatewayService)),

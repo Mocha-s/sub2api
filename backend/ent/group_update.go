@@ -870,6 +870,18 @@ func (_u *GroupUpdate) ClearAudioSttPricePerHour() *GroupUpdate {
 	return _u
 }
 
+// SetAudioModelPrices sets the "audio_model_prices" field.
+func (_u *GroupUpdate) SetAudioModelPrices(v map[string]float64) *GroupUpdate {
+	_u.mutation.SetAudioModelPrices(v)
+	return _u
+}
+
+// ClearAudioModelPrices clears the value of the "audio_model_prices" field.
+func (_u *GroupUpdate) ClearAudioModelPrices() *GroupUpdate {
+	_u.mutation.ClearAudioModelPrices()
+	return _u
+}
+
 // SetLongContextPricingEnabled sets the "long_context_pricing_enabled" field.
 func (_u *GroupUpdate) SetLongContextPricingEnabled(v bool) *GroupUpdate {
 	_u.mutation.SetLongContextPricingEnabled(v)
@@ -1903,6 +1915,12 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.AudioSttPricePerHourCleared() {
 		_spec.ClearField(group.FieldAudioSttPricePerHour, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.AudioModelPrices(); ok {
+		_spec.SetField(group.FieldAudioModelPrices, field.TypeJSON, value)
+	}
+	if _u.mutation.AudioModelPricesCleared() {
+		_spec.ClearField(group.FieldAudioModelPrices, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.LongContextPricingEnabled(); ok {
 		_spec.SetField(group.FieldLongContextPricingEnabled, field.TypeBool, value)
@@ -3177,6 +3195,18 @@ func (_u *GroupUpdateOne) ClearAudioSttPricePerHour() *GroupUpdateOne {
 	return _u
 }
 
+// SetAudioModelPrices sets the "audio_model_prices" field.
+func (_u *GroupUpdateOne) SetAudioModelPrices(v map[string]float64) *GroupUpdateOne {
+	_u.mutation.SetAudioModelPrices(v)
+	return _u
+}
+
+// ClearAudioModelPrices clears the value of the "audio_model_prices" field.
+func (_u *GroupUpdateOne) ClearAudioModelPrices() *GroupUpdateOne {
+	_u.mutation.ClearAudioModelPrices()
+	return _u
+}
+
 // SetLongContextPricingEnabled sets the "long_context_pricing_enabled" field.
 func (_u *GroupUpdateOne) SetLongContextPricingEnabled(v bool) *GroupUpdateOne {
 	_u.mutation.SetLongContextPricingEnabled(v)
@@ -4240,6 +4270,12 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if _u.mutation.AudioSttPricePerHourCleared() {
 		_spec.ClearField(group.FieldAudioSttPricePerHour, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.AudioModelPrices(); ok {
+		_spec.SetField(group.FieldAudioModelPrices, field.TypeJSON, value)
+	}
+	if _u.mutation.AudioModelPricesCleared() {
+		_spec.ClearField(group.FieldAudioModelPrices, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.LongContextPricingEnabled(); ok {
 		_spec.SetField(group.FieldLongContextPricingEnabled, field.TypeBool, value)

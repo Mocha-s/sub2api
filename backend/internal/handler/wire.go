@@ -133,6 +133,7 @@ func ProvideGatewayHandler(
 
 func ProvideOpenAIGatewayHandler(
 	imageLogs *service.ImageTaskLogService,
+	audioTaskBilling *service.AudioTaskBillingService,
 	gatewayService *service.OpenAIGatewayService,
 	pluginManager *service.PluginManager,
 	concurrencyService *service.ConcurrencyService,
@@ -154,6 +155,7 @@ func ProvideOpenAIGatewayHandler(
 		usageRecordWorkerPool, errorPassthroughService, contentModerationService, opsService, cfg)
 	h.compositeResolver = compositeResolver
 	h.imageLogs = imageLogs
+	h.audioTaskBilling = audioTaskBilling
 	h.securityAuditCoordinator = coordinator
 	h.grokMediaEligibilityProber = grokQuotaService
 	return h

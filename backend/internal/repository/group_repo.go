@@ -131,6 +131,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetNillableAudioRealtimePricePerMin(groupIn.AudioRealtimePricePerMin).
 		SetNillableAudioTtsPricePerMillionChars(groupIn.AudioTTSPricePerMillionChars).
 		SetNillableAudioSttPricePerHour(groupIn.AudioSTTPricePerHour).
+		SetAudioModelPrices(service.NormalizeAudioModelPricesForStorage(groupIn.AudioModelPrices)).
 		SetLongContextPricingEnabled(groupIn.LongContextPricingEnabled).
 		SetModelPricing(modelPricing).
 		SetDefaultValidityDays(groupIn.DefaultValidityDays).
@@ -420,6 +421,11 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		builder = builder.SetAudioSttPricePerHour(*groupIn.AudioSTTPricePerHour)
 	} else {
 		builder = builder.ClearAudioSttPricePerHour()
+	}
+	if groupIn.AudioModelPrices != nil {
+		builder = builder.SetAudioModelPrices(service.NormalizeAudioModelPricesForStorage(groupIn.AudioModelPrices))
+	} else {
+		builder = builder.ClearAudioModelPrices()
 	}
 
 	// 处理 FallbackGroupID：nil 时清除，否则设置

@@ -2260,6 +2260,16 @@ func AudioSttPricePerHourNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldAudioSttPricePerHour))
 }
 
+// AudioModelPricesIsNil applies the IsNil predicate on the "audio_model_prices" field.
+func AudioModelPricesIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldAudioModelPrices))
+}
+
+// AudioModelPricesNotNil applies the NotNil predicate on the "audio_model_prices" field.
+func AudioModelPricesNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldAudioModelPrices))
+}
+
 // LongContextPricingEnabledEQ applies the EQ predicate on the "long_context_pricing_enabled" field.
 func LongContextPricingEnabledEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldLongContextPricingEnabled, v))

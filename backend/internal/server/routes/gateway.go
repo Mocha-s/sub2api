@@ -95,6 +95,19 @@ func RegisterGatewayRoutes(
 			})
 		}
 	}
+	audioHandler := func(c *gin.Context) {
+		if !isOpenAIOnlyEndpointGatewayPlatform(c) {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+			c.JSON(http.StatusNotFound, gin.H{
+				"error": gin.H{
+					"type":    "not_found_error",
+					"message": "Audio API is not supported for this platform",
+				},
+			})
+			return
+		}
+		h.OpenAIGateway.Audio(c)
+	}
 	imagesAsyncDispatchHandler := func(c *gin.Context) {
 		if h.AsyncImage == nil || c.Request == nil || c.Request.Body == nil {
 			imagesHandler(c)
@@ -312,6 +325,10 @@ func RegisterGatewayRoutes(
 			}
 			h.OpenAIGateway.Embeddings(c)
 		})
+		gateway.POST("/audio/speech", audioHandler)
+		gateway.GET("/audio/tasks/:task_id", audioHandler)
+		gateway.POST("/audio/voices", audioHandler)
+		gateway.GET("/audio/voices", audioHandler)
 		gateway.POST("/images/generations", imagesAsyncDispatchHandler)
 		gateway.POST("/images/edits", imagesAsyncDispatchHandler)
 		gateway.POST("/mj/submit/imagine", h.OpenAIGateway.MidjourneyNativeImagine)
@@ -504,6 +521,10 @@ func RegisterGatewayRoutes(
 		}
 		h.OpenAIGateway.Embeddings(c)
 	})
+	rootRoute(http.MethodPost, "/audio/speech", bodyLimit, audioHandler)
+	rootRoute(http.MethodGet, "/audio/tasks/:task_id", bodyLimit, audioHandler)
+	rootRoute(http.MethodPost, "/audio/voices", bodyLimit, audioHandler)
+	rootRoute(http.MethodGet, "/audio/voices", bodyLimit, audioHandler)
 	rootRoute(http.MethodPost, "/images/generations", bodyLimit, imagesAsyncDispatchHandler)
 	rootRoute(http.MethodPost, "/images/edits", bodyLimit, imagesAsyncDispatchHandler)
 	rootRoute(http.MethodPost, "/mj/submit/imagine", bodyLimit, h.OpenAIGateway.MidjourneyNativeImagine)

@@ -636,6 +636,12 @@ func (_c *GroupCreate) SetNillableAudioSttPricePerHour(v *float64) *GroupCreate 
 	return _c
 }
 
+// SetAudioModelPrices sets the "audio_model_prices" field.
+func (_c *GroupCreate) SetAudioModelPrices(v map[string]float64) *GroupCreate {
+	_c.mutation.SetAudioModelPrices(v)
+	return _c
+}
+
 // SetLongContextPricingEnabled sets the "long_context_pricing_enabled" field.
 func (_c *GroupCreate) SetLongContextPricingEnabled(v bool) *GroupCreate {
 	_c.mutation.SetLongContextPricingEnabled(v)
@@ -1746,6 +1752,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldAudioSttPricePerHour, field.TypeFloat64, value)
 		_node.AudioSttPricePerHour = &value
 	}
+	if value, ok := _c.mutation.AudioModelPrices(); ok {
+		_spec.SetField(group.FieldAudioModelPrices, field.TypeJSON, value)
+		_node.AudioModelPrices = value
+	}
 	if value, ok := _c.mutation.LongContextPricingEnabled(); ok {
 		_spec.SetField(group.FieldLongContextPricingEnabled, field.TypeBool, value)
 		_node.LongContextPricingEnabled = value
@@ -2757,6 +2767,24 @@ func (u *GroupUpsert) AddAudioSttPricePerHour(v float64) *GroupUpsert {
 // ClearAudioSttPricePerHour clears the value of the "audio_stt_price_per_hour" field.
 func (u *GroupUpsert) ClearAudioSttPricePerHour() *GroupUpsert {
 	u.SetNull(group.FieldAudioSttPricePerHour)
+	return u
+}
+
+// SetAudioModelPrices sets the "audio_model_prices" field.
+func (u *GroupUpsert) SetAudioModelPrices(v map[string]float64) *GroupUpsert {
+	u.Set(group.FieldAudioModelPrices, v)
+	return u
+}
+
+// UpdateAudioModelPrices sets the "audio_model_prices" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAudioModelPrices() *GroupUpsert {
+	u.SetExcluded(group.FieldAudioModelPrices)
+	return u
+}
+
+// ClearAudioModelPrices clears the value of the "audio_model_prices" field.
+func (u *GroupUpsert) ClearAudioModelPrices() *GroupUpsert {
+	u.SetNull(group.FieldAudioModelPrices)
 	return u
 }
 
@@ -4064,6 +4092,27 @@ func (u *GroupUpsertOne) UpdateAudioSttPricePerHour() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearAudioSttPricePerHour() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearAudioSttPricePerHour()
+	})
+}
+
+// SetAudioModelPrices sets the "audio_model_prices" field.
+func (u *GroupUpsertOne) SetAudioModelPrices(v map[string]float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAudioModelPrices(v)
+	})
+}
+
+// UpdateAudioModelPrices sets the "audio_model_prices" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAudioModelPrices() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAudioModelPrices()
+	})
+}
+
+// ClearAudioModelPrices clears the value of the "audio_model_prices" field.
+func (u *GroupUpsertOne) ClearAudioModelPrices() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearAudioModelPrices()
 	})
 }
 
@@ -5601,6 +5650,27 @@ func (u *GroupUpsertBulk) UpdateAudioSttPricePerHour() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearAudioSttPricePerHour() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearAudioSttPricePerHour()
+	})
+}
+
+// SetAudioModelPrices sets the "audio_model_prices" field.
+func (u *GroupUpsertBulk) SetAudioModelPrices(v map[string]float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAudioModelPrices(v)
+	})
+}
+
+// UpdateAudioModelPrices sets the "audio_model_prices" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAudioModelPrices() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAudioModelPrices()
+	})
+}
+
+// ClearAudioModelPrices clears the value of the "audio_model_prices" field.
+func (u *GroupUpsertBulk) ClearAudioModelPrices() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearAudioModelPrices()
 	})
 }
 

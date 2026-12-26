@@ -2216,9 +2216,19 @@ type audioPriceConfig struct {
 
 // CalculateAudioCost supports realtime (per min), tts (per M chars), stt (per hr).
 // Missing group prices use defaults; explicit 0 means free for that mode.
-func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64, groupConfig *audioPriceConfig, rateMultiplier float64) *CostBreakdown {
+func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64, groupConfig *audioPriceConfig, rateMultiplier float64, unitPriceOverride ...*float64) *CostBreakdown {
 	if durationOrUnits <= 0 {
 		return &CostBreakdown{}
+	}
+	if len(unitPriceOverride) > 0 && unitPriceOverride[0] != nil {
+		price := *unitPriceOverride[0]
+		if price < 0 {
+			return &CostBreakdown{}
+		}
+		if rateMultiplier < 0 {
+			rateMultiplier = 0
+		}
+		return &CostBreakdown{TotalCost: price * durationOrUnits, ActualCost: price * durationOrUnits * rateMultiplier, BillingMode: string(BillingModePerRequest)}
 	}
 	var unitPrice float64
 	switch strings.ToLower(mode) {

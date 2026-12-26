@@ -51,6 +51,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/models/*modelAction":      {"gemini_v1beta_handler.go"},
 		"/cachedContents":           {"gemini_cached_contents_handler.go"},
 		"/tts":                      {"grok_audio.go"},
+		"/audio/speech":             {"openai_audio.go"},
 		"/web_search":               {"gateway_web_search.go"},
 		"/x_search":                 {"gateway_web_search.go"},
 	}
@@ -59,6 +60,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/images/batches/:id/cancel":             "control-plane cancellation with no user prompt",
 		"/stt":                                   "speech transcription is not a text-generation prompt",
 		"/custom-voices":                         "voice profile management has no model prompt",
+		"/audio/voices":                          "voice profile registration has no generation prompt",
 		"/video/generations/:request_id/refresh": "video task control-plane refresh has no prompt",
 		"/video/generations/:request_id/cancel":  "video task control-plane cancellation has no prompt",
 		"/videos/:request_id/refresh":            "video task control-plane refresh has no prompt",

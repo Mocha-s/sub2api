@@ -256,6 +256,7 @@ func ResolveUsageBillingRequestID(ctx context.Context, upstreamRequestID string)
 func isForcedUsageBillingRequestID(requestID string) bool {
 	id := strings.TrimSpace(requestID)
 	return strings.HasPrefix(id, "web_search:") ||
+		strings.HasPrefix(id, "audio_task:") ||
 		strings.HasPrefix(id, "grok-video:") ||
 		strings.HasPrefix(id, "grok_audio:") ||
 		strings.HasPrefix(id, "grok_realtime:") ||
@@ -273,6 +274,17 @@ func StableGrokAudioBillingRequestID(upstreamRequestID string) string {
 		upstreamRequestID = generateRequestID()
 	}
 	return "grok_audio:" + upstreamRequestID
+}
+
+func StableAudioTaskBillingRequestID(id string) string {
+	id = strings.TrimSpace(id)
+	if strings.HasPrefix(id, "audio_task:") {
+		return id
+	}
+	if id == "" {
+		id = generateRequestID()
+	}
+	return "audio_task:" + id
 }
 
 // StableGrokRealtimeBillingRequestID is the durable usage_logs / dedup key for
@@ -1148,6 +1160,9 @@ func (s *GatewayService) calculateRecordUsageCost(
 
 	// Voice audio (TTS / STT / realtime) when present on the forward result.
 	if result.AudioUsage != nil {
+		if result.AudioUsage.UnitPriceUSD != nil {
+			return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, nil, multiplier, result.AudioUsage.UnitPriceUSD)
+		}
 		if resolvedChannelPricing != nil && resolvedChannelPricing.Mode == BillingModePerRequest {
 			gid := apiKey.Group.ID
 			cost, err := s.billingService.CalculateCostUnified(CostInput{
@@ -1161,7 +1176,7 @@ func (s *GatewayService) calculateRecordUsageCost(
 			}
 		}
 		cfg := groupAudioPriceConfigFromAPIKey(apiKey)
-		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier)
+		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier, result.AudioUsage.UnitPriceUSD)
 	}
 
 	// Token 计费；SearchCount 为叠加 surcharge（不替代 token）。纯存储费不是一次模型请求，不计 token / 按次费用。

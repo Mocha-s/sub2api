@@ -610,6 +610,7 @@ type ClaudeUsage struct {
 type AudioUsage struct {
 	Mode            string  // realtime | tts | stt
 	DurationOrUnits float64 // minutes / million-chars / hours
+	UnitPriceUSD    *float64
 }
 
 type ForwardResult struct {
@@ -653,6 +654,10 @@ type ForwardResult struct {
 	ImageSizeBreakdown  map[string]int
 	SearchCount         int
 	AudioUsage          *AudioUsage
+	AudioTaskID         string
+	AudioTaskStatus     string
+	AudioBillingSeconds float64
+	AudioResponseBody   []byte
 	// CacheStorageTokenHours 显式上下文缓存的存储量（缓存 token 数 × 存储小时数），按计费模型的
 	// 存储单价折算为费用后叠加在 token 费用之上。
 	CacheStorageTokenHours float64

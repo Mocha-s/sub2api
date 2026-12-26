@@ -130,6 +130,27 @@ func TestGatewayRoutesOpenAIImagesPathsAreRegistered(t *testing.T) {
 	}
 }
 
+func TestGatewayRoutesOpenAIAudioPathsAreRegistered(t *testing.T) {
+	router := newGatewayRoutesTestRouter()
+	registered := make(map[string]bool)
+	for _, route := range router.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+
+	for _, route := range []string{
+		"POST /v1/audio/speech",
+		"GET /v1/audio/tasks/:task_id",
+		"POST /v1/audio/voices",
+		"GET /v1/audio/voices",
+		"POST /audio/speech",
+		"GET /audio/tasks/:task_id",
+		"POST /audio/voices",
+		"GET /audio/voices",
+	} {
+		require.True(t, registered[route], "%s should be registered", route)
+	}
+}
+
 func TestGatewayRoutesMidjourneyNativePathsAreRegistered(t *testing.T) {
 	router := newGatewayRoutesTestRouter()
 	registered := make(map[string]bool)
