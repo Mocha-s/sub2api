@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BILLING_MODE_AUDIO,
   BILLING_MODE_IMAGE,
   BILLING_MODE_TOKEN,
   BILLING_MODE_VIDEO,
   getDisplayBillingMode,
+  getBillingModeLabel,
   isImageUsage
 } from '../billingMode'
 
 describe('billingMode helpers', () => {
+  it('labels audio billing mode', () => {
+    expect(getBillingModeLabel(BILLING_MODE_AUDIO, key => key)).toBe('admin.usage.billingModeAudio')
+  })
+
   it('prefers explicit video mode over image_count', () => {
     expect(
       getDisplayBillingMode({ image_count: 1, billing_mode: BILLING_MODE_VIDEO })

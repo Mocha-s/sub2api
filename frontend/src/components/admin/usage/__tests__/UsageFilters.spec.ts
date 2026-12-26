@@ -31,6 +31,7 @@ const messages: Record<string, string> = {
   'admin.usage.billingModeToken': 'Token',
   'admin.usage.billingModePerRequest': 'Per Request',
   'admin.usage.billingModeImage': 'Image',
+  'admin.usage.billingModeAudio': 'Audio',
 	'admin.usage.upstreamModelAudit': 'Upstream model audit',
 	'admin.usage.allUpstreamModelAudit': 'All response model states',
 	'admin.usage.upstreamModelMismatchOnly': 'Mismatched only',

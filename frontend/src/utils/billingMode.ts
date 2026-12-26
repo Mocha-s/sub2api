@@ -3,6 +3,7 @@ export const BILLING_MODE_PER_REQUEST = 'per_request'
 export const BILLING_MODE_IMAGE = 'image'
 export const BILLING_MODE_VIDEO = 'video'
 export const BILLING_MODE_VIDEO_REFERENCE = 'video_reference'
+export const BILLING_MODE_AUDIO = 'audio'
 
 export function isVideoBillingMode(mode: string | null | undefined): boolean {
   return mode === BILLING_MODE_VIDEO || mode === BILLING_MODE_VIDEO_REFERENCE
@@ -14,6 +15,7 @@ export function getBillingModeLabel(mode: string | null | undefined, t: (key: st
     case BILLING_MODE_IMAGE: return t('admin.usage.billingModeImage')
     case BILLING_MODE_VIDEO: return t('admin.usage.billingModeVideo')
     case BILLING_MODE_VIDEO_REFERENCE: return t('admin.usage.billingModeVideoReference')
+    case BILLING_MODE_AUDIO: return t('admin.usage.billingModeAudio')
     default: return t('admin.usage.billingModeToken')
   }
 }
@@ -24,6 +26,7 @@ export function getBillingModeBadgeClass(mode: string | null | undefined): strin
     case BILLING_MODE_IMAGE: return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
     case BILLING_MODE_VIDEO: return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
     case BILLING_MODE_VIDEO_REFERENCE: return 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300'
+    case BILLING_MODE_AUDIO: return 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300'
     default: return 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
   }
 }

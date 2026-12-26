@@ -94,6 +94,14 @@ func TestAudioModelPriceGroupOverrideAndZero(t *testing.T) {
 	require.Zero(t, price)
 }
 
+func TestNormalizeAudioModelPricesRejectsTrimmedKeyCollisions(t *testing.T) {
+	_, err := NormalizeAudioModelPrices(map[string]float64{
+		AudioPriceSeedAudioText:       0.01,
+		" " + AudioPriceSeedAudioText: 100,
+	})
+	require.ErrorContains(t, err, "unique after trimming")
+}
+
 func TestSeedAudioRequiresExplicitGroupUSDPrice(t *testing.T) {
 	_, err := AudioUsageFromRequest("seed-audio-1.5", []byte(`{"scenario":"text-reading"}`), nil)
 	require.ErrorContains(t, err, "price is unavailable")
@@ -102,6 +110,61 @@ func TestSeedAudioRequiresExplicitGroupUSDPrice(t *testing.T) {
 	usage, err := AudioUsageFromRequest("seed-audio-1.5", []byte(`{"scenario":"text-reading"}`), group)
 	require.NoError(t, err)
 	require.Equal(t, 0.02, *usage.UnitPriceUSD)
+}
+
+func TestChannelAudioPriceOverridesGroupPriceAndDoesNotUseRMBDefaults(t *testing.T) {
+	body := []byte(`{"scenario":"text-reading"}`)
+	group := &Group{AudioModelPrices: map[string]float64{AudioPriceSeedAudioText: 0.02}}
+	channel := map[string]float64{AudioPriceSeedAudioText: 0.035}
+	usage, err := AudioUsageFromRequestWithChannelPrices("seed-audio-1.5", body, group, channel)
+	require.NoError(t, err)
+	require.Equal(t, 0.035, *usage.UnitPriceUSD)
+
+	_, err = AudioUsageFromRequestWithChannelPrices("seed-audio-1.5", body, nil, nil)
+	require.ErrorContains(t, err, "price is unavailable")
+}
+
+func TestChannelAudioPricesApplyOnlyToAudioBillingMode(t *testing.T) {
+	group := &Group{AudioModelPrices: map[string]float64{AudioPriceSeedAudioText: 0.02}}
+	pricing := &ChannelModelPricing{
+		BillingMode:      BillingModeToken,
+		AudioModelPrices: map[string]float64{AudioPriceSeedAudioText: 0.035},
+	}
+	usage, err := AudioUsageFromRequestWithChannelPricing("seed-audio-1.5", []byte(`{"scenario":"text-reading"}`), group, pricing)
+	require.NoError(t, err)
+	require.Equal(t, 0.02, *usage.UnitPriceUSD)
+
+	pricing.BillingMode = BillingModeAudio
+	usage, err = AudioUsageFromRequestWithChannelPricing("seed-audio-1.5", []byte(`{"scenario":"text-reading"}`), group, pricing)
+	require.NoError(t, err)
+	require.Equal(t, 0.035, *usage.UnitPriceUSD)
+}
+
+func TestChannelVoiceCloneAudioPriceUsesEngineKey(t *testing.T) {
+	usage, err := AudioUsageFromRequestWithChannelPrices(
+		"voice-clone-tts", []byte(`{"input":"hello","engine":"chatterbox"}`), nil,
+		map[string]float64{"voice-clone-tts:chatterbox": 7.25},
+	)
+	require.NoError(t, err)
+	require.Equal(t, 7.25, *usage.UnitPriceUSD)
+}
+
+func TestAudioChannelPricingModelRespectsBillingModelSource(t *testing.T) {
+	requested := "seed-audio-1.5"
+	mapping := ChannelMappingResult{Mapped: true, MappedModel: "seed-audio-provider-model", BillingModelSource: BillingModelSourceChannelMapped}
+	require.Equal(t, "seed-audio-provider-model", AudioChannelPricingModel(requested, mapping))
+	mapping.BillingModelSource = BillingModelSourceRequested
+	require.Equal(t, requested, AudioChannelPricingModel(requested, mapping))
+	mapping.BillingModelSource = BillingModelSourceUpstream
+	require.Equal(t, "seed-audio-provider-model", AudioChannelPricingModel(requested, mapping))
+}
+
+func TestChannelAudioBillingModeRequiresAudioPrices(t *testing.T) {
+	require.ErrorContains(t, validatePricingEntries([]ChannelModelPricing{{BillingMode: BillingModeAudio}}), "audio_model_prices is required")
+	require.NoError(t, validatePricingEntries([]ChannelModelPricing{{
+		BillingMode:      BillingModeAudio,
+		AudioModelPrices: map[string]float64{AudioPriceSeedAudioText: 0.02},
+	}}))
 }
 
 func TestAudioUsageFromRequestRejectsUnknownVoiceCloneEngine(t *testing.T) {

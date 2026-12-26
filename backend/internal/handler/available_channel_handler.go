@@ -79,6 +79,7 @@ type userSupportedModelPricing struct {
 	CacheWrite1hPrice            *float64                 `json:"cache_write_1h_price"`
 	CacheReadPrice               *float64                 `json:"cache_read_price"`
 	ReasoningEffortMultipliers   map[string]float64       `json:"reasoning_effort_multipliers,omitempty"`
+	AudioModelPrices             map[string]float64       `json:"audio_model_prices,omitempty"`
 	ImageInputPrice              *float64                 `json:"image_input_price"`
 	ImageOutputPrice             *float64                 `json:"image_output_price"`
 	PerRequestPrice              *float64                 `json:"per_request_price"`
@@ -366,6 +367,7 @@ func toUserPricing(p *service.ChannelModelPricing) *userSupportedModelPricing {
 		CacheWrite1hPrice:            p.CacheWrite1hPrice,
 		CacheReadPrice:               p.CacheReadPrice,
 		ReasoningEffortMultipliers:   p.ReasoningEffortMultipliers,
+		AudioModelPrices:             p.AudioModelPrices,
 		ImageInputPrice:              p.ImageInputPrice,
 		ImageOutputPrice:             p.ImageOutputPrice,
 		PerRequestPrice:              p.PerRequestPrice,

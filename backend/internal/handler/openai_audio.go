@@ -67,15 +67,11 @@ func (h *OpenAIGatewayHandler) Audio(c *gin.Context) {
 		}
 	}
 	var requestAudioUsage *service.AudioUsage
+	audioChannelPricingModel := model
+	var channelMapping service.ChannelMappingResult
 	if endpoint == EndpointAudioSpeech && c.Request.Method == http.MethodPost {
 		if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, body); decision != nil && !decision.AllowNextStage {
 			h.openAISecurityAuditError(c, decision)
-			return
-		}
-		var usageErr error
-		requestAudioUsage, usageErr = service.AudioUsageFromRequest(model, body, apiKey.Group)
-		if usageErr != nil {
-			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Audio model requires documented usage and an explicit USD group price")
 			return
 		}
 		if h.audioTaskBilling == nil || h.audioTaskBilling.CheckRecoveryAvailability(c.Request.Context()) != nil {
@@ -113,7 +109,7 @@ func (h *OpenAIGatewayHandler) Audio(c *gin.Context) {
 		}
 		model = task.Model
 	} else {
-		channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
+		channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
 		forwardBody := body
 		if channelMapping.Mapped && len(body) > 0 {
 			forwardBody = h.gatewayService.ReplaceModelInBody(body, channelMapping.MappedModel)
@@ -128,6 +124,16 @@ func (h *OpenAIGatewayHandler) Audio(c *gin.Context) {
 		}
 		account = selection.Account
 		body = forwardBody
+	}
+	if endpoint == EndpointAudioSpeech && c.Request.Method == http.MethodPost {
+		audioChannelPricingModel = service.AudioChannelPricingModel(model, channelMapping)
+		channelPricing := h.gatewayService.GetChannelModelPricing(c.Request.Context(), apiKey.GroupID, audioChannelPricingModel)
+		var usageErr error
+		requestAudioUsage, usageErr = service.AudioUsageFromRequestWithChannelPricing(model, body, apiKey.Group, channelPricing)
+		if usageErr != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Audio model requires documented usage and an explicit USD group or channel price")
+			return
+		}
 	}
 
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)

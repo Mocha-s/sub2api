@@ -82,7 +82,7 @@ type channelModelPricingRequest struct {
 	Platform                     string                     `json:"platform" binding:"omitempty,max=50"`
 	Models                       []string                   `json:"models" binding:"required,min=1,max=100"`
 	Description                  string                     `json:"description" binding:"max=500"`
-	BillingMode                  string                     `json:"billing_mode" binding:"omitempty,oneof=token per_request image video video_reference"`
+	BillingMode                  string                     `json:"billing_mode" binding:"omitempty,oneof=token per_request image video video_reference audio"`
 	InputPrice                   *float64                   `json:"input_price" binding:"omitempty,min=0"`
 	OutputPrice                  *float64                   `json:"output_price" binding:"omitempty,min=0"`
 	CacheWritePrice              *float64                   `json:"cache_write_price" binding:"omitempty,min=0"`
@@ -91,6 +91,7 @@ type channelModelPricingRequest struct {
 	FastMultiplier               *float64                   `json:"fast_multiplier" binding:"omitempty,gt=0"`
 	FlexMultiplier               *float64                   `json:"flex_multiplier" binding:"omitempty,gt=0"`
 	ReasoningEffortMultipliers   map[string]float64         `json:"reasoning_effort_multipliers"`
+	AudioModelPrices             map[string]float64         `json:"audio_model_prices"`
 	ImageInputPrice              *float64                   `json:"image_input_price" binding:"omitempty,min=0"`
 	ImageOutputPrice             *float64                   `json:"image_output_price" binding:"omitempty,min=0"`
 	PerRequestPrice              *float64                   `json:"per_request_price" binding:"omitempty,min=0"`
@@ -174,6 +175,7 @@ type channelModelPricingResponse struct {
 	FastMultiplier               *float64                    `json:"fast_multiplier"`
 	FlexMultiplier               *float64                    `json:"flex_multiplier"`
 	ReasoningEffortMultipliers   map[string]float64          `json:"reasoning_effort_multipliers"`
+	AudioModelPrices             map[string]float64          `json:"audio_model_prices"`
 	ImageInputPrice              *float64                    `json:"image_input_price"`
 	ImageOutputPrice             *float64                    `json:"image_output_price"`
 	PerRequestPrice              *float64                    `json:"per_request_price"`
@@ -324,6 +326,7 @@ func pricingToResponse(p *service.ChannelModelPricing, scopes ...pricingScope) c
 		FastMultiplier:               p.FastMultiplier,
 		FlexMultiplier:               p.FlexMultiplier,
 		ReasoningEffortMultipliers:   p.ReasoningEffortMultipliers,
+		AudioModelPrices:             p.AudioModelPrices,
 		ImageInputPrice:              p.ImageInputPrice,
 		ImageOutputPrice:             p.ImageOutputPrice,
 		PerRequestPrice:              p.PerRequestPrice,
@@ -451,6 +454,7 @@ func pricingRequestToService(reqs []channelModelPricingRequest, scope any) []ser
 			FastMultiplier:               fastMultiplier,
 			FlexMultiplier:               flexMultiplier,
 			ReasoningEffortMultipliers:   r.ReasoningEffortMultipliers,
+			AudioModelPrices:             r.AudioModelPrices,
 			ImageInputPrice:              r.ImageInputPrice,
 			ImageOutputPrice:             r.ImageOutputPrice,
 			PerRequestPrice:              r.PerRequestPrice,

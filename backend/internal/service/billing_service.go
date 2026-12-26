@@ -2228,7 +2228,7 @@ func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64
 		if rateMultiplier < 0 {
 			rateMultiplier = 0
 		}
-		return &CostBreakdown{TotalCost: price * durationOrUnits, ActualCost: price * durationOrUnits * rateMultiplier, BillingMode: string(BillingModePerRequest)}
+		return &CostBreakdown{TotalCost: price * durationOrUnits, ActualCost: price * durationOrUnits * rateMultiplier, BillingMode: string(BillingModeAudio)}
 	}
 	var unitPrice float64
 	switch strings.ToLower(mode) {
@@ -2260,7 +2260,7 @@ func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64
 	return &CostBreakdown{
 		TotalCost:   total,
 		ActualCost:  total * rateMultiplier,
-		BillingMode: string(BillingModePerRequest),
+		BillingMode: string(BillingModeAudio),
 	}
 }
 

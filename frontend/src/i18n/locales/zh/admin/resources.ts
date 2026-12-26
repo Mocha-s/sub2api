@@ -548,6 +548,7 @@ export default {
       billingModeImage: '按次(图片)',
       billingModeVideo: '按秒（视频）',
       billingModeVideoReference: '按秒（视频·带参考）',
+      billingModeAudio: '音频',
       allBillingModes: '全部计费模式',
 	  upstreamModelAudit: '上游模型审计',
 	  allUpstreamModelAudit: '全部响应模型状态',

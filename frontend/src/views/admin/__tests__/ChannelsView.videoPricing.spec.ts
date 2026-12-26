@@ -44,6 +44,7 @@ function makeChannel(): Channel {
     models: ['sora-2'],
     description: '',
     billing_mode: 'video' as const,
+    audio_model_prices: { 'seed-audio-1.5:text': 0.0125 },
     input_price: null,
     output_price: null,
     cache_write_price: null,
@@ -132,12 +133,16 @@ describe('ChannelsView video pricing', () => {
       video_price_per_second: 0,
       video_default_seconds: 10,
       video_allowed_seconds: [15, 5, 10],
+      audio_model_prices: { 'seed-audio-1.5:text': 0.0125 },
     })
     expect(vm.form.platforms[0].account_stats_pricing_rules[0].pricing[0]).toMatchObject({
       video_price_per_second: 0,
       video_default_seconds: 10,
       video_allowed_seconds: [15, 5, 10],
+      audio_model_prices: { 'seed-audio-1.5:text': 0.0125 },
     })
+    vm.form.platforms[0].model_pricing[0].audio_model_prices = { 'seed-audio-1.5:text': '0.0345' }
+    vm.form.platforms[0].account_stats_pricing_rules[0].pricing[0].audio_model_prices = { 'seed-audio-1.5:text': '0.0567' }
 
     await vm.handleSubmit()
     expect(showError).not.toHaveBeenCalled()
@@ -146,12 +151,14 @@ describe('ChannelsView video pricing', () => {
         video_price_per_second: 0,
         video_default_seconds: 10,
         video_allowed_seconds: [5, 10, 15],
+        audio_model_prices: { 'seed-audio-1.5:text': 0.0345 },
         intervals: [expect.objectContaining({ video_price_per_second: 0.05 })],
       })],
       account_stats_pricing_rules: [expect.objectContaining({
         pricing: [expect.objectContaining({ video_price_per_second: 0 })],
       })],
     }))
+    expect(updateChannel.mock.calls[0][1].account_stats_pricing_rules[0].pricing[0]).not.toHaveProperty('audio_model_prices')
   })
 
   it('saves an exclusive fixed video price without copying the source duration or models', async () => {

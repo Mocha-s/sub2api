@@ -44,6 +44,7 @@ func TestCalculateAudioCostUsesExplicitUSDUnitPrice(t *testing.T) {
 	s := &BillingService{}
 	price := 0.075
 	result := s.CalculateAudioCost("seed_audio", 14, nil, 1.2, &price)
+	require.Equal(t, string(BillingModeAudio), result.BillingMode)
 	require.InDelta(t, 1.05, result.TotalCost, 1e-9)
 	require.InDelta(t, 1.26, result.ActualCost, 1e-9)
 }

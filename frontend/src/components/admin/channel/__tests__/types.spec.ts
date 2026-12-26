@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   apiIntervalsToForm,
   apiTimePricingToForm,
+  audioModelPricesToAPI,
   createDefaultTimePricingForm,
   formIntervalsToAPI,
   formReasoningEffortMultipliersToAPI,
@@ -11,6 +12,7 @@ import {
   validateReasoningEffortMultipliers,
   validateTimePricing,
   validateVideoPricing,
+  validateAudioModelPrices,
   type PricingFormEntry,
   type IntervalFormEntry,
   type TimePricingFormEntry,
@@ -25,6 +27,21 @@ describe('extra billed video seconds', () => {
   it.each([undefined, null, '', 0, '0', 2, '2', 3600])('accepts optional and bounded extra seconds %s', video_extra_seconds => {
     const entry = { billing_mode: 'video_reference', video_default_seconds: 5, video_price_per_second: 0.2, video_extra_seconds, intervals: [] } as PricingFormEntry
     expect(validateVideoPricing(entry, t)).toBeNull()
+  })
+})
+
+describe('audio model prices', () => {
+  it('converts edited USD values to numeric API values and omits blank prices', () => {
+    expect(audioModelPricesToAPI({
+      'seed-audio-1.5:text': '0.0125',
+      'voice-clone-tts:qwen3': 0,
+      'voice-clone-tts:chatterbox': '',
+    })).toEqual({ 'seed-audio-1.5:text': 0.0125, 'voice-clone-tts:qwen3': 0 })
+    expect(audioModelPricesToAPI({})).toBeUndefined()
+  })
+
+  it.each([-0.01, Infinity, NaN, 'bad'])('rejects invalid USD price %s', price => {
+    expect(validateAudioModelPrices({ 'seed-audio-1.5:text': price }, t)).toContain('audioValidation.invalidPrice')
   })
 })
 

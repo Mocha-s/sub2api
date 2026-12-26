@@ -694,6 +694,13 @@ func validatePricingEntries(pricing []ChannelModelPricing) error {
 	if err := validateReasoningEffortMultipliers(pricing); err != nil {
 		return err
 	}
+	for i := range pricing {
+		prices, err := NormalizeAudioModelPrices(pricing[i].AudioModelPrices)
+		if err != nil {
+			return infraerrors.BadRequest("INVALID_AUDIO_MODEL_PRICES", err.Error())
+		}
+		pricing[i].AudioModelPrices = prices
+	}
 	return validatePricingTimePricing(pricing)
 }
 
@@ -740,6 +747,10 @@ func validatePricingTimePricing(pricing []ChannelModelPricing) error {
 func validateAccountStatsPricingRules(rules []AccountStatsPricingRule) error {
 	for i := range rules {
 		for _, pricing := range rules[i].Pricing {
+			if pricing.BillingMode == BillingModeAudio || len(pricing.AudioModelPrices) > 0 {
+				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
+					infraerrors.BadRequest("ACCOUNT_STATS_AUDIO_PRICING_UNSUPPORTED", "audio pricing is only supported in channel model pricing"))
+			}
 			if pricing.TimePricing != nil && len(pricing.TimePricing.Periods) > 0 {
 				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
 					infraerrors.BadRequest("ACCOUNT_STATS_TIME_PRICING_UNSUPPORTED", "account stats pricing does not support time pricing"))
@@ -771,6 +782,9 @@ func validatePricingBillingMode(pricing []ChannelModelPricing) error {
 func checkBillingModeRequirements(p ChannelModelPricing) error {
 	if !p.BillingMode.IsValid() {
 		return infraerrors.BadRequest("INVALID_BILLING_MODE", fmt.Sprintf("unsupported billing_mode %q", p.BillingMode))
+	}
+	if p.BillingMode == BillingModeAudio && len(p.AudioModelPrices) == 0 {
+		return infraerrors.BadRequest("BILLING_MODE_MISSING_PRICE", "audio_model_prices is required for audio billing mode")
 	}
 	if p.BillingMode == BillingModeVideo || p.BillingMode == BillingModeVideoReference {
 		if p.VideoDefaultSeconds == nil || *p.VideoDefaultSeconds <= 0 || *p.VideoDefaultSeconds > videoTaskMaxSeconds {

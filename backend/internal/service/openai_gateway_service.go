@@ -638,6 +638,14 @@ func (s *OpenAIGatewayService) ResolveChannelMappingAndRestrict(ctx context.Cont
 	return s.channelService.ResolveChannelMappingAndRestrict(ctx, groupID, model)
 }
 
+// GetChannelModelPricing resolves pricing through the same active group channel used by gateway routing.
+func (s *OpenAIGatewayService) GetChannelModelPricing(ctx context.Context, groupID *int64, model string) *ChannelModelPricing {
+	if s == nil || s.channelService == nil || groupID == nil {
+		return nil
+	}
+	return s.channelService.GetChannelModelPricing(ctx, *groupID, model)
+}
+
 // isCodexImageGenerationBridgeEnabled 决定是否为 Codex 客户端自动注入 hosted
 // image_generation 工具。该工具是 OpenAI Responses 专属能力，Kimi / DeepSeek /
 // MiniMax 等经 OpenAI 网关转发的原生 Responses 上游不识别，注入后会被 400 拒绝，

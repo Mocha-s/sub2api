@@ -42,8 +42,41 @@ export interface PricingFormEntry {
   video_default_seconds?: number | null
   video_extra_seconds?: number | string | null
   video_allowed_seconds?: number[]
+  audio_model_prices?: Record<string, number | string>
   intervals: IntervalFormEntry[]
   time_pricing: TimePricingFormEntry
+}
+
+export const AUDIO_MODEL_PRICE_KEYS = [
+  'seed-audio-1.5:text',
+  'seed-audio-1.5:video',
+  'voice-clone-tts:qwen3',
+  'voice-clone-tts:chatterbox',
+  'voice-clone-tts:elevenlabs-v4',
+  'voice-clone-tts:elevenlabs-v4-turbo',
+] as const
+
+export function audioModelPricesToAPI(value: Record<string, number | string> | null | undefined): Record<string, number> | undefined {
+  const prices = Object.fromEntries(
+    Object.entries(value || {})
+      .filter(([, price]) => price !== '')
+      .map(([key, price]) => [key, Number(price)])
+  )
+  return Object.keys(prices).length ? prices : undefined
+}
+
+export function validateAudioModelPrices(
+  value: Record<string, number | string> | null | undefined,
+  t: TranslateFn
+): string | null {
+  for (const [key, price] of Object.entries(value || {})) {
+    if (price === '') continue
+    const number = Number(price)
+    if (!Number.isFinite(number) || number < 0) {
+      return t('admin.channels.audioValidation.invalidPrice', { key })
+    }
+  }
+  return null
 }
 
 export interface TimePricingPeriodFormEntry {

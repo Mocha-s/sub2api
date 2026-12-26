@@ -3,6 +3,7 @@ import { defineComponent, nextTick, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import PricingEntryCard from '../PricingEntryCard.vue'
 import IntervalRow from '../IntervalRow.vue'
+import { AUDIO_MODEL_PRICE_KEYS } from '../types'
 import type { IntervalFormEntry, PricingFormEntry } from '../types'
 
 vi.mock('vue-i18n', async importOriginal => ({
@@ -65,6 +66,46 @@ function mountCard(entry = makeEntry()) {
 }
 
 describe('PricingEntryCard video billing', () => {
+  it('includes Audio in the billing mode selector', () => {
+    const SelectStub = defineComponent({
+      props: { options: { type: Array, default: () => [] } },
+      template: '<div data-test="billing-options">{{ options.map(option => option.label).join(",") }}</div>',
+    })
+    const wrapper = mount(PricingEntryCard, {
+      props: { entry: makeEntry(), showDescription: false },
+      global: { stubs: { Icon: true, ModelTagInput: true, Select: SelectStub } },
+    })
+
+    expect(wrapper.get('[data-test="billing-options"]').text()).toContain('admin.channels.billingMode.audio')
+  })
+
+  it('omits Audio for account-stat pricing entries', () => {
+    const SelectStub = defineComponent({
+      props: { options: { type: Array, default: () => [] } },
+      template: '<div data-test="billing-options">{{ options.map(option => option.label).join(",") }}</div>',
+    })
+    const wrapper = mount(PricingEntryCard, {
+      props: { entry: makeEntry(), disableAudio: true, showDescription: false },
+      global: { stubs: { Icon: true, ModelTagInput: true, Select: SelectStub } },
+    })
+
+    expect(wrapper.get('[data-test="billing-options"]').text()).not.toContain('admin.channels.billingMode.audio')
+  })
+
+  it('offers audio billing with independently editable USD prices for each supported key', async () => {
+    const wrapper = mountCard(makeEntry({ billing_mode: 'audio', audio_model_prices: {} }))
+    const inputs = wrapper.findAll('[data-audio-price-key]')
+
+    expect(inputs.map(input => input.attributes('data-audio-price-key'))).toEqual([...AUDIO_MODEL_PRICE_KEYS])
+    expect(wrapper.text()).toContain('USD')
+    await inputs[0].setValue('0.0125')
+
+    expect(wrapper.emitted('update')?.at(-1)?.[0]).toMatchObject({
+      billing_mode: 'audio',
+      audio_model_prices: { 'seed-audio-1.5:text': '0.0125' },
+    })
+  })
+
   it('gives extra duration labels and hints unique targets without an explicit prefix', () => {
     const Harness = defineComponent({
       components: { PricingEntryCard },
