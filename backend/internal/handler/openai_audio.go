@@ -68,6 +68,10 @@ func (h *OpenAIGatewayHandler) Audio(c *gin.Context) {
 	}
 	var requestAudioUsage *service.AudioUsage
 	if endpoint == EndpointAudioSpeech && c.Request.Method == http.MethodPost {
+		if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, body); decision != nil && !decision.AllowNextStage {
+			h.openAISecurityAuditError(c, decision)
+			return
+		}
 		var usageErr error
 		requestAudioUsage, usageErr = service.AudioUsageFromRequest(model, body, apiKey.Group)
 		if usageErr != nil {
