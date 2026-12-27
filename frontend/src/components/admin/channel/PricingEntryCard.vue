@@ -295,21 +295,57 @@
             {{ t('admin.channels.form.audioPrices') }} <span class="ml-1 font-normal text-gray-400">USD</span>
           </label>
           <p class="mt-1 text-xs text-gray-400 dark:text-dark-400">{{ t('admin.channels.form.audioPricesHint') }}</p>
-          <div class="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            <label v-for="key in AUDIO_MODEL_PRICE_KEYS" :key="key" class="text-xs text-gray-500 dark:text-gray-400">
-              {{ key }}
+          <div class="mt-2 space-y-2">
+            <div v-for="key in Object.keys(entry.audio_model_prices || {})" :key="key" class="flex items-end gap-2">
+              <label class="min-w-0 flex-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.channels.form.audioPriceKey') }}
+                <input
+                  :value="key"
+                  :aria-label="t('admin.channels.form.audioPriceKeyLabel')"
+                  data-audio-price-key
+                  class="input mt-0.5 text-sm"
+                  @change="renameAudioModelPrice(key, ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label class="w-36 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.channels.form.audioPriceUSD') }}
+                <input
+                  :value="entry.audio_model_prices?.[key]"
+                  :aria-label="t('admin.channels.form.audioPriceLabel', { key })"
+                  type="number"
+                  step="any"
+                  min="0"
+                  class="input mt-0.5 text-sm"
+                  :placeholder="t('admin.channels.form.pricePlaceholder')"
+                  @input="updateAudioModelPrice(key, ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <button type="button" class="btn btn-secondary btn-sm" :aria-label="t('common.delete')" @click="removeAudioModelPrice(key)">
+                <Icon name="trash" size="sm" />
+              </button>
+            </div>
+            <div class="flex gap-2">
               <input
-                :value="entry.audio_model_prices?.[key]"
-                :aria-label="t('admin.channels.form.audioPriceLabel', { key })"
-                :data-audio-price-key="key"
-                @input="updateAudioModelPrice(key, ($event.target as HTMLInputElement).value)"
+                v-model="newAudioPriceKey"
+                data-test="new-audio-price-key"
+                :aria-label="t('admin.channels.form.audioPriceKeyLabel')"
+                :placeholder="t('admin.channels.form.audioPriceKeyPlaceholder')"
+                class="input min-w-0 flex-1 text-sm"
+              />
+              <input
+                v-model="newAudioPrice"
+                data-test="new-audio-price-value"
+                :aria-label="t('admin.channels.form.audioPriceUSD')"
+                :placeholder="t('admin.channels.form.audioPricePlaceholder')"
                 type="number"
                 step="any"
                 min="0"
-                class="input mt-0.5 text-sm"
-                :placeholder="t('admin.channels.form.pricePlaceholder')"
+                class="input w-36 text-sm"
               />
-            </label>
+              <button type="button" data-test="add-audio-price" class="btn btn-secondary btn-sm" @click="addAudioModelPrice">
+                {{ t('admin.channels.form.addAudioPrice') }}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -432,7 +468,7 @@ import IntervalRow from './IntervalRow.vue'
 import ModelTagInput from './ModelTagInput.vue'
 import TimePricingSection from './TimePricingSection.vue'
 import type { PricingFormEntry, IntervalFormEntry } from './types'
-import { AUDIO_MODEL_PRICE_KEYS, perTokenToMTok, getPlatformTagClass, isValidPositiveMultiplier, validateReasoningEffortMultipliers } from './types'
+import { perTokenToMTok, getPlatformTagClass, isValidPositiveMultiplier, validateReasoningEffortMultipliers } from './types'
 import { REASONING_EFFORT_LEVELS, isVideoBillingMode, type ReasoningEffortLevel } from '@/constants/channel'
 import type { BillingMode } from '@/api/admin/channels'
 import channelsAPI from '@/api/admin/channels'
@@ -467,6 +503,8 @@ const emit = defineEmits<{
 const collapsed = ref(props.entry.models.length > 0)
 const allowedSecondsInput = ref((props.entry.video_allowed_seconds || []).join(', '))
 const allowedSecondsFocused = ref(false)
+const newAudioPriceKey = ref('')
+const newAudioPrice = ref('')
 let lastAllowedSecondsEntry: PricingFormEntry | null = null
 
 watch(() => props.entry, entry => {
@@ -520,6 +558,30 @@ function updateAudioModelPrice(key: string, value: string) {
   const prices = { ...props.entry.audio_model_prices }
   if (value === '') delete prices[key]
   else prices[key] = value
+  emit('update', { ...props.entry, audio_model_prices: prices })
+}
+
+function renameAudioModelPrice(oldKey: string, value: string) {
+  const key = value.trim()
+  if (!key || key === oldKey || props.entry.audio_model_prices?.[key] != null) return
+  const prices = { ...props.entry.audio_model_prices }
+  prices[key] = prices[oldKey]
+  delete prices[oldKey]
+  emit('update', { ...props.entry, audio_model_prices: prices })
+}
+
+function addAudioModelPrice() {
+  const key = newAudioPriceKey.value.trim()
+  const price = Number(newAudioPrice.value)
+  if (!key || newAudioPrice.value === '' || !Number.isFinite(price) || price < 0 || Object.prototype.hasOwnProperty.call(props.entry.audio_model_prices || {}, key)) return
+  emit('update', { ...props.entry, audio_model_prices: { ...props.entry.audio_model_prices, [key]: price } })
+  newAudioPriceKey.value = ''
+  newAudioPrice.value = ''
+}
+
+function removeAudioModelPrice(key: string) {
+  const prices = { ...props.entry.audio_model_prices }
+  delete prices[key]
   emit('update', { ...props.entry, audio_model_prices: prices })
 }
 

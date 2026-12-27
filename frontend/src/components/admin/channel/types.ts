@@ -47,15 +47,6 @@ export interface PricingFormEntry {
   time_pricing: TimePricingFormEntry
 }
 
-export const AUDIO_MODEL_PRICE_KEYS = [
-  'seed-audio-1.5:text',
-  'seed-audio-1.5:video',
-  'voice-clone-tts:qwen3',
-  'voice-clone-tts:chatterbox',
-  'voice-clone-tts:elevenlabs-v4',
-  'voice-clone-tts:elevenlabs-v4-turbo',
-] as const
-
 export function audioModelPricesToAPI(value: Record<string, number | string> | null | undefined): Record<string, number> | undefined {
   const prices = Object.fromEntries(
     Object.entries(value || {})

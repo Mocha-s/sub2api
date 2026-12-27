@@ -149,6 +149,34 @@ func TestChannelVoiceCloneAudioPriceUsesEngineKey(t *testing.T) {
 	require.Equal(t, 7.25, *usage.UnitPriceUSD)
 }
 
+func TestChannelAudioPricesSupportUnlistedModels(t *testing.T) {
+	prices := map[string]float64{
+		"custom-seed:text":       0.04,
+		"custom-seed:video":      0.12,
+		"custom-voice:my-engine": 9.5,
+	}
+	group := &Group{AudioModelPrices: prices}
+	textUsage, err := AudioUsageFromRequestWithChannelPrices("custom-seed", []byte(`{"scenario":"text-reading"}`), group, nil)
+	require.NoError(t, err)
+	require.Equal(t, "seed_audio_text", textUsage.Mode)
+	require.Equal(t, 0.04, *textUsage.UnitPriceUSD)
+
+	videoUsage, err := AudioUsageFromRequestWithChannelPrices("custom-seed", []byte(`{"video_urls":["https://example.invalid/video"]}`), group, nil)
+	require.NoError(t, err)
+	require.Equal(t, "seed_audio_video", videoUsage.Mode)
+	require.Equal(t, 0.12, *videoUsage.UnitPriceUSD)
+
+	voiceUsage, err := AudioUsageFromRequestWithChannelPrices("custom-voice", []byte(`{"input":"中a","engine":"my-engine"}`), group, nil)
+	require.NoError(t, err)
+	require.Equal(t, "voice_clone", voiceUsage.Mode)
+	require.InDelta(t, 0.000003, voiceUsage.DurationOrUnits, 1e-12)
+	require.Equal(t, 9.5, *voiceUsage.UnitPriceUSD)
+
+	channelOverride, err := AudioUsageFromRequestWithChannelPrices("custom-voice", []byte(`{"input":"hello","engine":"my-engine"}`), group, map[string]float64{"custom-voice:my-engine": 12})
+	require.NoError(t, err)
+	require.Equal(t, 12.0, *channelOverride.UnitPriceUSD)
+}
+
 func TestAudioChannelPricingModelRespectsBillingModelSource(t *testing.T) {
 	requested := "seed-audio-1.5"
 	mapping := ChannelMappingResult{Mapped: true, MappedModel: "seed-audio-provider-model", BillingModelSource: BillingModelSourceChannelMapped}

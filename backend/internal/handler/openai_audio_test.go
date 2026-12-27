@@ -72,6 +72,7 @@ func TestAudioTaskUnknownStatusIsNotFailure(t *testing.T) {
 func TestSeedTTSAudioModelIsRejectedUntilUsageContractExists(t *testing.T) {
 	require.False(t, audioModelBillingSupported("seed-tts-3.0"))
 	require.True(t, audioModelBillingSupported("seed-audio-1.5"))
+	require.True(t, audioModelBillingSupported("custom-audio-model"))
 }
 
 func TestMissingSeedAudioBillingSecondsReturnsFailure(t *testing.T) {
