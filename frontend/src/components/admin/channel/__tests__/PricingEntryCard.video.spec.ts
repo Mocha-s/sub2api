@@ -3,7 +3,6 @@ import { defineComponent, nextTick, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import PricingEntryCard from '../PricingEntryCard.vue'
 import IntervalRow from '../IntervalRow.vue'
-import { AUDIO_MODEL_PRICE_KEYS } from '../types'
 import type { IntervalFormEntry, PricingFormEntry } from '../types'
 
 vi.mock('vue-i18n', async importOriginal => ({
@@ -92,17 +91,16 @@ describe('PricingEntryCard video billing', () => {
     expect(wrapper.get('[data-test="billing-options"]').text()).not.toContain('admin.channels.billingMode.audio')
   })
 
-  it('offers audio billing with independently editable USD prices for each supported key', async () => {
+  it('allows adding a custom audio pricing key and USD price', async () => {
     const wrapper = mountCard(makeEntry({ billing_mode: 'audio', audio_model_prices: {} }))
-    const inputs = wrapper.findAll('[data-audio-price-key]')
-
-    expect(inputs.map(input => input.attributes('data-audio-price-key'))).toEqual([...AUDIO_MODEL_PRICE_KEYS])
     expect(wrapper.text()).toContain('USD')
-    await inputs[0].setValue('0.0125')
+    await wrapper.get('[data-test="new-audio-price-key"]').setValue('my-audio-model:text')
+    await wrapper.get('[data-test="new-audio-price-value"]').setValue('0.0125')
+    await wrapper.get('[data-test="add-audio-price"]').trigger('click')
 
     expect(wrapper.emitted('update')?.at(-1)?.[0]).toMatchObject({
       billing_mode: 'audio',
-      audio_model_prices: { 'seed-audio-1.5:text': '0.0125' },
+      audio_model_prices: { 'my-audio-model:text': 0.0125 },
     })
   })
 

@@ -99,9 +99,25 @@ func AudioUsageFromRequest(model string, body []byte, group *Group) (*AudioUsage
 }
 
 func AudioUsageFromRequestWithChannelPrices(model string, body []byte, group *Group, channelPrices map[string]float64) (*AudioUsage, error) {
+	model = strings.TrimSpace(model)
+	engine := strings.TrimSpace(gjson.GetBytes(body, "engine").String())
+	input := gjson.GetBytes(body, "input").String()
+	if len(gjson.GetBytes(body, "video_urls").Array()) > 0 {
+		if price, ok := audioConfiguredPrice(model+":video", group, channelPrices); ok {
+			return &AudioUsage{Mode: "seed_audio_video", UnitPriceUSD: &price}, nil
+		}
+	} else if price, ok := audioConfiguredPrice(model+":text", group, channelPrices); ok {
+		return &AudioUsage{Mode: "seed_audio_text", UnitPriceUSD: &price}, nil
+	}
+	if engine != "" && input != "" {
+		if price, ok := audioConfiguredPrice(model+":"+engine, group, channelPrices); ok {
+			units := float64(voiceCloneBillingCharacters(input)) / 1_000_000
+			return &AudioUsage{Mode: "voice_clone", DurationOrUnits: units, UnitPriceUSD: &price}, nil
+		}
+	}
 	mode := ""
 	units := 0.0
-	switch strings.TrimSpace(model) {
+	switch model {
 	case "seed-audio-1.5":
 		mode = "seed_audio_text"
 		if len(gjson.GetBytes(body, "video_urls").Array()) > 0 {
@@ -119,7 +135,6 @@ func AudioUsageFromRequestWithChannelPrices(model string, body []byte, group *Gr
 	default:
 		return nil, errors.New("audio model is not billable")
 	}
-	engine := strings.TrimSpace(gjson.GetBytes(body, "engine").String())
 	price, ok := AudioUnitPriceUSD(model, mode, engine, group)
 	if key := audioModelPriceKey(model, mode, engine); key != "" {
 		if channelPrice, exists := channelPrices[key]; exists {
@@ -130,6 +145,17 @@ func AudioUsageFromRequestWithChannelPrices(model string, body []byte, group *Gr
 		return nil, errors.New("audio model price is unavailable")
 	}
 	return &AudioUsage{Mode: mode, DurationOrUnits: units, UnitPriceUSD: &price}, nil
+}
+
+func audioConfiguredPrice(key string, group *Group, channelPrices map[string]float64) (float64, bool) {
+	if price, ok := channelPrices[key]; ok {
+		return price, true
+	}
+	if group != nil {
+		price, ok := group.AudioModelPrices[key]
+		return price, ok
+	}
+	return 0, false
 }
 
 func AudioUsageFromRequestWithChannelPricing(model string, body []byte, group *Group, pricing *ChannelModelPricing) (*AudioUsage, error) {

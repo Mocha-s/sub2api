@@ -129,7 +129,7 @@ func (h *OpenAIGatewayHandler) Audio(c *gin.Context) {
 		audioChannelPricingModel = service.AudioChannelPricingModel(model, channelMapping)
 		channelPricing := h.gatewayService.GetChannelModelPricing(c.Request.Context(), apiKey.GroupID, audioChannelPricingModel)
 		var usageErr error
-		requestAudioUsage, usageErr = service.AudioUsageFromRequestWithChannelPricing(model, body, apiKey.Group, channelPricing)
+		requestAudioUsage, usageErr = service.AudioUsageFromRequestWithChannelPricing(audioChannelPricingModel, body, apiKey.Group, channelPricing)
 		if usageErr != nil {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Audio model requires documented usage and an explicit USD group or channel price")
 			return
