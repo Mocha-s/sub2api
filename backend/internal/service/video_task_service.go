@@ -61,7 +61,7 @@ type VideoTaskService struct {
 	settlement      videoTaskSettlementOrchestrator
 	// openReferenceVideo 下载参考视频以读取时长；为 nil 时只能读取 data URI。
 	openReferenceVideo videoReferenceOpener
-	topazSourceStore   TopazSourceStore
+	topazSourceStore   func(context.Context) TopazSourceStore
 }
 
 func NewVideoTaskService(repo VideoTaskRepository, accountRepo AccountRepository, openai *OpenAIGatewayService, settlement *VideoTaskSettlementService, storage *ImageStorageSettingService) *VideoTaskService {
@@ -74,6 +74,7 @@ func NewVideoTaskService(repo VideoTaskRepository, accountRepo AccountRepository
 		usageRecorder:      openai,
 		settlement:         settlement,
 		openReferenceVideo: openai.openVideoReferenceURL,
+		topazSourceStore:   storage.topazStore,
 	}
 }
 
@@ -278,10 +279,10 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 		if upstreamModel == "" {
 			upstreamModel = schedulingModel
 		}
-		pricingSelection, quote, forwardBody, topazSourceRef, err = s.quoteVideoTaskForCreate(ctx, req.RawBody, VideoTaskPricingResolveInput{
+		pricingSelection, quote, forwardBody, topazSourceRef, err = s.quoteVideoTaskInternal(ctx, req.RawBody, VideoTaskPricingResolveInput{
 			GroupID: groupID, UserID: params.User.ID, APIKey: params.APIKey, Account: account,
 			RequestedModel: requestedModel, UpstreamModel: upstreamModel,
-		})
+		}, true)
 		if err != nil {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
@@ -904,10 +905,6 @@ func (s *VideoTaskService) Estimate(ctx context.Context, params VideoTaskEstimat
 func (s *VideoTaskService) quoteVideoTask(ctx context.Context, body []byte, input VideoTaskPricingResolveInput) (VideoTaskPricingSelection, *VideoTaskQuote, []byte, error) {
 	selection, quote, forwardBody, _, err := s.quoteVideoTaskInternal(ctx, body, input, false)
 	return selection, quote, forwardBody, err
-}
-
-func (s *VideoTaskService) quoteVideoTaskForCreate(ctx context.Context, body []byte, input VideoTaskPricingResolveInput) (VideoTaskPricingSelection, *VideoTaskQuote, []byte, string, error) {
-	return s.quoteVideoTaskInternal(ctx, body, input, true)
 }
 
 func (s *VideoTaskService) quoteVideoTaskInternal(ctx context.Context, body []byte, input VideoTaskPricingResolveInput, saveTopazSource bool) (VideoTaskPricingSelection, *VideoTaskQuote, []byte, string, error) {

@@ -38,7 +38,7 @@ type S3ImageStorage struct {
 var _ service.ImageStorage = (*S3ImageStorage)(nil)
 
 var retainedImageKey = regexp.MustCompile(`^(imgtask_[0-9a-f]{32}|video-reference/task_[0-9a-f]{32}-(images|referenceImages))-[0-9]+\.(png|jpg|webp|gif)$`)
-var retainedTopazSourceKey = regexp.MustCompile(`^topaz-source/[0-9]{10}-[0-9a-f]{32}\.(mp4|mov|source)$`)
+var retainedTopazSourceKey = regexp.MustCompile(`^topaz-source/[0-9]{10}-[0-9a-f]{32}\.(mp4|mov)$`)
 
 const topazSourceRetention = 24 * time.Hour
 
@@ -141,8 +141,7 @@ func (s *S3ImageStorage) SaveTopazSource(ctx context.Context, body io.ReadSeeker
 	if err != nil {
 		return "", fmt.Errorf("S3 Topaz source upload: %w", err)
 	}
-	ref := s.topazSourceRef(deadline, nonce[:], extension)
-	return ref, nil
+	return s.topazSourceRef(deadline, nonce[:], extension), nil
 }
 
 // TopazSourceURL creates a fresh bounded GET signature for a verified source reference.
@@ -159,7 +158,7 @@ func (s *S3ImageStorage) TopazSourceURL(ctx context.Context, ref string) (string
 		return "", fmt.Errorf("Topaz source has expired")
 	}
 	nonce, err := hex.DecodeString(parts[2])
-	if err != nil || len(nonce) != 16 || !hmac.Equal([]byte(parts[4]), []byte(s.topazMAC(deadline, nonce, parts[3]))) {
+	if err != nil || len(nonce) != 16 || !hmac.Equal([]byte(ref), []byte(s.topazSourceRef(deadline, nonce, parts[3]))) {
 		return "", fmt.Errorf("Topaz source reference is unavailable")
 	}
 	key := s.prefix + "topaz-source/" + parts[1] + "-" + parts[2] + parts[3]
@@ -224,20 +223,20 @@ func (s *S3ImageStorage) CleanupExpired(ctx context.Context, now time.Time) erro
 			continue
 		}
 		key := *object.Key
-		topazSourceKey := strings.HasPrefix(key, s.prefix) && retainedTopazSourceKey.MatchString(strings.TrimPrefix(key, s.prefix))
+		relative, ok := strings.CutPrefix(key, s.prefix)
+		if !ok {
+			continue
+		}
 		retention := service.MediaRetention
-		if topazSourceKey {
+		if retainedTopazSourceKey.MatchString(relative) {
 			retention = topazSourceRetention
+		} else if !retainedImageKey.MatchString(relative) {
+			continue
 		}
 		if object.LastModified.After(now.Add(-retention)) {
 			continue
 		}
 		if _, ok := attempted[key]; ok {
-			continue
-		}
-		relative := strings.TrimPrefix(key, s.prefix)
-		// Only gateway-generated objects, not arbitrary public/backup objects under a misconfigured prefix.
-		if !strings.HasPrefix(key, s.prefix) || !(retainedImageKey.MatchString(relative) || retainedTopazSourceKey.MatchString(relative)) {
 			continue
 		}
 		remove(key)

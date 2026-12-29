@@ -93,8 +93,14 @@ func (s *VideoTaskService) quoteTopazVideo(ctx context.Context, body []byte, inp
 	if err != nil {
 		return nil, "", err
 	}
-	if save && s.topazSourceStore == nil {
-		return nil, "", ErrVideoTaskAccountUnavailable
+	var store TopazSourceStore
+	if save {
+		if s.topazSourceStore != nil {
+			store = s.topazSourceStore(ctx)
+		}
+		if store == nil {
+			return nil, "", ErrVideoTaskAccountUnavailable
+		}
 	}
 	if s.openReferenceVideo == nil {
 		return nil, "", ErrVideoTaskAccountUnavailable
@@ -158,7 +164,7 @@ func (s *VideoTaskService) quoteTopazVideo(ctx context.Context, body []byte, inp
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, "", referenceDurationUnreadable("temporary source storage is unavailable")
 	}
-	ref, err := s.topazSourceStore.SaveTopazSource(ctx, file)
+	ref, err := store.SaveTopazSource(ctx, file)
 	if err != nil || strings.TrimSpace(ref) == "" {
 		return nil, "", referenceDurationUnreadable("the source video could not be saved securely")
 	}
@@ -180,7 +186,11 @@ func (s *VideoTaskService) topazBodyWithSignedURL(ctx context.Context, body []by
 	if s.topazSourceStore == nil || strings.TrimSpace(ref) == "" {
 		return nil, ErrVideoTaskAccountUnavailable
 	}
-	rawURL, err := s.topazSourceStore.TopazSourceURL(ctx, ref)
+	store := s.topazSourceStore(ctx)
+	if store == nil {
+		return nil, ErrVideoTaskAccountUnavailable
+	}
+	rawURL, err := store.TopazSourceURL(ctx, ref)
 	if err != nil {
 		return nil, referenceDurationUnreadable("a temporary source link could not be created")
 	}

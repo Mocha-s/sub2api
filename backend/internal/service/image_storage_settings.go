@@ -106,6 +106,25 @@ func (s *ImageStorageSettingService) CleanupExpired(ctx context.Context, now tim
 	if !cfg.IsConfigured() {
 		return nil
 	}
+	if err := s.validateRetentionConfig(ctx, cfg); err != nil {
+		return err
+	}
+	if s.sweepStorage == nil || s.sweepConfig != *cfg {
+		storage, err := s.factory(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		s.sweepStorage, s.sweepConfig = storage, *cfg
+	}
+	if cleaner, ok := s.sweepStorage.(interface {
+		CleanupExpired(context.Context, time.Time) error
+	}); ok {
+		return cleaner.CleanupExpired(ctx, now)
+	}
+	return errors.New("image storage does not support retention cleanup")
+}
+
+func (s *ImageStorageSettingService) validateRetentionConfig(ctx context.Context, cfg *config.ImageStorageConfig) error {
 	if cfg.PublicBaseURL != "" || !SafeImageRetentionPrefix(cfg.Prefix) {
 		return errors.New("image cleanup requires a private store and safe dedicated prefix")
 	}
@@ -131,19 +150,23 @@ func (s *ImageStorageSettingService) CleanupExpired(ctx context.Context, now tim
 			}
 		}
 	}
-	if s.sweepStorage == nil || s.sweepConfig != *cfg {
-		storage, err := s.factory(ctx, cfg)
-		if err != nil {
-			return err
-		}
-		s.sweepStorage, s.sweepConfig = storage, *cfg
+	return nil
+}
+
+func (s *ImageStorageSettingService) topazStore(ctx context.Context) TopazSourceStore {
+	if s == nil {
+		return nil
 	}
-	if cleaner, ok := s.sweepStorage.(interface {
-		CleanupExpired(context.Context, time.Time) error
-	}); ok {
-		return cleaner.CleanupExpired(ctx, now)
+	cfg, err := s.effectiveConfig(ctx)
+	if err != nil || !cfg.Active() || s.validateRetentionConfig(ctx, cfg) != nil {
+		return nil
 	}
-	return errors.New("image storage does not support retention cleanup")
+	storage, err := s.factory(ctx, cfg)
+	if err != nil {
+		return nil
+	}
+	store, _ := storage.(TopazSourceStore)
+	return store
 }
 
 func (s *ImageStorageSettingService) resolve() (*ImageResultUploader, bool) {

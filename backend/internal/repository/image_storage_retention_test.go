@@ -101,6 +101,7 @@ func TestImageStorageSweepPrivateManagedPrefixAndPagination(t *testing.T) {
 		require.NotContains(t, key, "22222222222222222222222222222222", "fresh objects stay untouched")
 	}
 }
+
 func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 	now := time.Now().UTC()
 	var uploaded []byte
@@ -116,7 +117,7 @@ func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 			uploaded, _ = io.ReadAll(r.Body)
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
-			fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000000.source</Key><LastModified>%s</LastModified></Contents><Contents><Key>private/topaz-source/not-owned.source</Key><LastModified>%s</LastModified></Contents><Contents><Key>private/imgtask_00000000000000000000000000000000-0.png</Key><LastModified>%s</LastModified></Contents></ListBucketResult>`, now.Add(-73*time.Hour).Format(time.RFC3339), now.Add(-73*time.Hour).Format(time.RFC3339), now.Add(-73*time.Hour).Format(time.RFC3339))
+			fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000000.mp4</Key><LastModified>%s</LastModified></Contents><Contents><Key>private/topaz-source/not-owned.source</Key><LastModified>%s</LastModified></Contents><Contents><Key>private/imgtask_00000000000000000000000000000000-0.png</Key><LastModified>%s</LastModified></Contents></ListBucketResult>`, now.Add(-73*time.Hour).Format(time.RFC3339), now.Add(-73*time.Hour).Format(time.RFC3339), now.Add(-73*time.Hour).Format(time.RFC3339))
 		case http.MethodDelete:
 			deleted = append(deleted, r.URL.Path)
 			w.WriteHeader(http.StatusNoContent)
@@ -139,7 +140,7 @@ func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 	})
 	require.NoError(t, cleaner.CleanupExpired(context.Background(), now))
 	require.Len(t, deleted, 2)
-	require.Contains(t, strings.Join(deleted, " "), "/private/topaz-source/1790000000-00000000000000000000000000000000.source")
+	require.Contains(t, strings.Join(deleted, " "), "/private/topaz-source/1790000000-00000000000000000000000000000000.mp4")
 	require.NotContains(t, strings.Join(deleted, " "), "not-owned")
 
 	storage.client, err = newS3Client(context.Background(), s3ClientParams{Endpoint: "https://objects.example.test", Region: "us-east-1", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
