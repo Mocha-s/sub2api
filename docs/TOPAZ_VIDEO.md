@@ -29,7 +29,7 @@ curl -sS "$BASE_URL/v1/videos" \
 curl -sS "$BASE_URL/v1/videos/$TASK_ID" -H "Authorization: Bearer $KEY"
 ```
 
-`completed` 时，`metadata.url` 指向本站的相对下载路径。使用原账号的密钥下载，勿将密钥转发到其他域名。
+`completed` 时，`metadata.url` 指向本站的相对下载路径。使用原账号的密钥下载，勿将密钥转发到其他域名。若网关启用了出站白名单，管理员还需放行沧源返回的成片 CDN 域名及其必要的重定向域名。
 
 ```bash
 curl -fS "$BASE_URL/v1/videos/$TASK_ID/content" -H "Authorization: Bearer $KEY" -o result.mp4

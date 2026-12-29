@@ -2129,3 +2129,22 @@ func TestVideoTaskPollerNestedFailureRefund(t *testing.T) {
 		})
 	}
 }
+
+func TestVideoTaskPollerTopazExplicitFailureRefund(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"up","status":"failed","error":{"message":"connection refused"}}`))
+	}))
+	defer server.Close()
+	task := &VideoTask{PublicTaskID: "task_topaz", ProviderTaskID: "up", AccountID: 9, Model: TopazVideoModel, Status: VideoTaskStatusQueued}
+	tasks := &pollerVideoTaskRepositoryFake{claimed: []*VideoTask{task}}
+	billing := &reconcileSettlementRepositoryFake{snapshot: &VideoTaskSettlementSnapshot{PublicTaskID: task.PublicTaskID, State: VideoTaskSettlementCharged}}
+	settlement := NewVideoTaskSettlementService(billing, tasks, nil, nil, nil, nil, nil)
+	accounts := &pollerAccountRepositoryFake{accounts: map[int64]*Account{9: {ID: 9, Credentials: map[string]any{"base_url": server.URL, "api_key": "fixture"}}}}
+	poller := newVideoTaskPoller(tasks, accounts, NewCangyuanReferenceURLsVideoAdapter(nil), settlement)
+	require.NoError(t, poller.PollOnce(t.Context(), "worker", time.Now()))
+	update := tasks.updates[task.PublicTaskID]
+	require.Equal(t, VideoTaskStatusFailed, update.Status)
+	require.True(t, update.ClearNextPollAt)
+	require.Equal(t, 1, billing.appliedRefunds)
+	require.Equal(t, VideoTaskSettlementRefunded, billing.snapshot.State)
+}
