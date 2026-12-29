@@ -154,8 +154,13 @@ func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 	require.Contains(t, parsed.Path, ".mp4")
 	expires, err := strconv.Atoi(parsed.Query().Get("X-Amz-Expires"))
 	require.NoError(t, err)
-	require.LessOrEqual(t, expires, 86400)
-	require.Greater(t, expires, 86000)
+	require.InDelta(t, 72*3600, expires, 10)
+	storage.presignExpiry = 6 * time.Hour
+	shortURL, err := storage.TopazSourceURL(t.Context(), ref)
+	require.NoError(t, err)
+	short, err := url.Parse(shortURL)
+	require.NoError(t, err)
+	require.Equal(t, "21600", short.Query().Get("X-Amz-Expires"))
 	require.NotContains(t, ref, "X-Amz-")
 
 	otherPrefix, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: "https://objects.example.test", Region: "us-east-1", Bucket: "images", Prefix: "other/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
@@ -169,18 +174,18 @@ func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 
 }
 
-func TestTopazSourceRetentionBoundaryAndImageRetentionUnchanged(t *testing.T) {
+func TestTopazSourceUsesSharedMediaRetention(t *testing.T) {
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	var deleted []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated>`+
-				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000023.mov</Key><LastModified>%s</LastModified></Contents>`+
-				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000024.mp4</Key><LastModified>%s</LastModified></Contents>`+
-				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000025.mov</Key><LastModified>%s</LastModified></Contents>`+
-				`<Contents><Key>private/imgtask_00000000000000000000000000000025-0.png</Key><LastModified>%s</LastModified></Contents></ListBucketResult>`,
-				now.Add(-23*time.Hour).Format(time.RFC3339), now.Add(-24*time.Hour).Format(time.RFC3339),
-				now.Add(-25*time.Hour).Format(time.RFC3339), now.Add(-25*time.Hour).Format(time.RFC3339))
+				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000071.mov</Key><LastModified>%s</LastModified></Contents>`+
+				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000072.mp4</Key><LastModified>%s</LastModified></Contents>`+
+				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000073.mov</Key><LastModified>%s</LastModified></Contents>`+
+				`<Contents><Key>private/imgtask_00000000000000000000000000000071-0.png</Key><LastModified>%s</LastModified></Contents></ListBucketResult>`,
+				now.Add(-71*time.Hour).Format(time.RFC3339), now.Add(-72*time.Hour).Format(time.RFC3339),
+				now.Add(-73*time.Hour).Format(time.RFC3339), now.Add(-71*time.Hour).Format(time.RFC3339))
 			return
 		}
 		if r.Method == http.MethodDelete {
@@ -194,10 +199,10 @@ func TestTopazSourceRetentionBoundaryAndImageRetentionUnchanged(t *testing.T) {
 	require.NoError(t, storage.CleanupExpired(context.Background(), now))
 	require.Len(t, deleted, 2)
 	deletedKeys := strings.Join(deleted, " ")
-	require.Contains(t, deletedKeys, "00000000000000000000000000000024.mp4")
-	require.Contains(t, deletedKeys, "00000000000000000000000000000025.mov")
-	require.NotContains(t, deletedKeys, "00000000000000000000000000000023.mov")
-	require.NotContains(t, deletedKeys, "imgtask_", "same-age ordinary images keep their 72-hour retention")
+	require.Contains(t, deletedKeys, "00000000000000000000000000000072.mp4")
+	require.Contains(t, deletedKeys, "00000000000000000000000000000073.mov")
+	require.NotContains(t, deletedKeys, "00000000000000000000000000000071.mov")
+	require.NotContains(t, deletedKeys, "imgtask_", "images younger than 72 hours are retained")
 }
 
 func TestTopazSourceMOVUsesQuickTimeMediaTypeAndExtension(t *testing.T) {

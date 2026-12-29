@@ -40,8 +40,6 @@ var _ service.ImageStorage = (*S3ImageStorage)(nil)
 var retainedImageKey = regexp.MustCompile(`^(imgtask_[0-9a-f]{32}|video-reference/task_[0-9a-f]{32}-(images|referenceImages))-[0-9]+\.(png|jpg|webp|gif)$`)
 var retainedTopazSourceKey = regexp.MustCompile(`^topaz-source/[0-9]{10}-[0-9a-f]{32}\.(mp4|mov)$`)
 
-const topazSourceRetention = 24 * time.Hour
-
 // NewS3ImageStorage 依据配置构造 S3 图片存储（调用方应先确认 cfg.Active()）。
 func NewS3ImageStorage(ctx context.Context, cfg *config.ImageStorageConfig) (*S3ImageStorage, error) {
 	client, err := newS3Client(ctx, s3ClientParams{
@@ -132,7 +130,7 @@ func (s *S3ImageStorage) SaveTopazSource(ctx context.Context, body io.ReadSeeker
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", fmt.Errorf("create Topaz source reference: %w", err)
 	}
-	deadline := time.Now().Add(topazSourceRetention).Unix()
+	deadline := time.Now().Add(service.MediaRetention).Unix()
 	key := s.prefix + "topaz-source/" + strconv.FormatInt(deadline, 10) + "-" + hex.EncodeToString(nonce[:]) + extension
 	star := "*"
 	finish := servertiming.ObserveDependency(ctx, "s3")
@@ -227,13 +225,10 @@ func (s *S3ImageStorage) CleanupExpired(ctx context.Context, now time.Time) erro
 		if !ok {
 			continue
 		}
-		retention := service.MediaRetention
-		if retainedTopazSourceKey.MatchString(relative) {
-			retention = topazSourceRetention
-		} else if !retainedImageKey.MatchString(relative) {
+		if !retainedImageKey.MatchString(relative) && !retainedTopazSourceKey.MatchString(relative) {
 			continue
 		}
-		if object.LastModified.After(now.Add(-retention)) {
+		if object.LastModified.After(now.Add(-service.MediaRetention)) {
 			continue
 		}
 		if _, ok := attempted[key]; ok {
