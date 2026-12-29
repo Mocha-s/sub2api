@@ -75,6 +75,10 @@ func (r *videoTaskRepository) Create(ctx context.Context, input service.VideoTas
 		billingModel = upstreamModel
 	}
 
+	// Ent requires a display value even when the model has no prompt.
+	if requestedModel == service.TopazVideoModel && input.Prompt == "" {
+		input.Prompt = "[Topaz video upscale · no prompt]"
+	}
 	builder := client.VideoTask.Create().
 		SetPublicTaskID(input.PublicTaskID).
 		SetProvider(input.Provider).

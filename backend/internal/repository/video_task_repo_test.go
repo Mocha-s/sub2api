@@ -986,3 +986,16 @@ func assertVideoTaskIDs(t *testing.T, items []*service.VideoTask, want ...string
 		}
 	}
 }
+
+func TestTopazVideoTaskPromptIsDisplayOnly(t *testing.T) {
+	repo, _ := newVideoTaskRepoSQLite(t)
+	input := service.VideoTaskCreateInput{PublicTaskID: "task_topaz", Provider: "test", Platform: service.PlatformOpenAI, UserID: 1, APIKeyID: 2, GroupID: 3, AccountID: 4, Model: "topaz-video-upscale", RequestHash: "hash", RequestBody: []byte(`{"model":"topaz-video-upscale","video_url":"https://cdn.example/src.mp4"}`)}
+	task, err := repo.Create(t.Context(), input)
+	require.NoError(t, err)
+	require.Equal(t, "[Topaz video upscale · no prompt]", task.Prompt)
+	require.Empty(t, task.PromptHash)
+	require.Equal(t, input.RequestBody, task.RequestBody)
+	input.PublicTaskID, input.Model = "task_other", "other"
+	_, err = repo.Create(t.Context(), input)
+	require.Error(t, err)
+}

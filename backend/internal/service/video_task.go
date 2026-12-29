@@ -189,6 +189,13 @@ func NormalizeVideoTaskRequestBody(body []byte, contentType string) ([]byte, str
 			fields[name] = string(data)
 		}
 	}
+	if strings.TrimSpace(fields["model"]) == TopazVideoModel {
+		if len(images)+len(videos)+len(audios) > 0 {
+			return nil, "", invalidVideoTaskRequest("Topaz requires a public video_url and does not accept attachments")
+		}
+		normalized, err := json.Marshal(fields)
+		return normalized, "application/json", err
+	}
 	payload := map[string]any{}
 	for _, key := range []string{"model", "prompt", "seconds", "duration", "duration_seconds", "size", "resolution", "resolution_name", "aspect_ratio", "ratio", "generate_audio", "watermark", "first_frame_url", "last_frame_url"} {
 		if value := strings.TrimSpace(fields[key]); value != "" {
@@ -280,6 +287,13 @@ func ParseVideoTaskCreateEnvelope(body []byte) (*VideoTaskCreateEnvelope, error)
 	model := rawStringField(payload, "model")
 	if model == "" {
 		return nil, errors.New("model is required")
+	}
+	if strings.EqualFold(model, TopazVideoModel) {
+		if _, err := topazFields(payload); err != nil {
+			return nil, err
+		}
+		return &VideoTaskCreateEnvelope{Model: model, RawBody: append([]byte(nil), body...), RequestHash: HashUsageRequestPayload(body),
+			Metadata: map[string]any{"requested_model": model, "billing_model": model}}, nil
 	}
 	prompt := rawStringField(payload, "prompt")
 	if prompt == "" {

@@ -896,6 +896,11 @@ func (s *VideoTaskService) quoteVideoTask(ctx context.Context, body []byte, inpu
 	if s.pricingResolver != nil {
 		selection = s.pricingResolver.ResolveVideoTaskPricing(ctx, input)
 	}
+	if strings.EqualFold(input.RequestedModel, TopazVideoModel) || strings.EqualFold(input.UpstreamModel, TopazVideoModel) ||
+		strings.EqualFold(selection.BillingModel, TopazVideoModel) || gjson.GetBytes(body, "model").String() == TopazVideoModel {
+		quote, err := s.quoteTopazVideo(ctx, body, input, selection)
+		return selection, quote, body, err
+	}
 	referenceSeconds, err := s.referenceVideoSeconds(ctx, body, selection, input.Account)
 	if err != nil {
 		return selection, nil, body, err
@@ -1367,8 +1372,15 @@ func (s *VideoTaskService) resumePristineVideoTask(ctx context.Context, task *Vi
 		return nil, errors.Join(ErrVideoTaskSettlementRetriable, errors.New("video task pricing snapshot is missing"))
 	}
 	forwardBody := task.RequestBody
-	// Legacy reference quotes may include the former +5s surcharge; do not forward that duration on replay.
-	if quote.BillingMode == BillingModeVideo {
+	if task.Model == TopazVideoModel {
+		// Recovery reloads the account, whose adapter may have changed since admission.
+		if !isTopazVideoAccount(account) {
+			persistCtx, cancel := videoTaskPersistenceContext(ctx)
+			defer cancel()
+			return nil, errors.Join(ErrVideoTaskAccountUnavailable, s.settlement.FailAndRelease(persistCtx, task.PublicTaskID, ErrVideoTaskAccountUnavailable))
+		}
+	} else if quote.BillingMode == BillingModeVideo {
+		// Legacy reference quotes may include the former +5s surcharge; do not forward that duration on replay.
 		forwardBody, err = applyEffectiveVideoDuration(task.RequestBody, quote.Effective.Seconds)
 		if err != nil {
 			return nil, errors.Join(ErrVideoTaskSettlementRetriable, err)

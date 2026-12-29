@@ -140,70 +140,103 @@ func videoReferenceURL(m map[string]any) string {
 
 // mp4DurationSeconds 顺序读取 MP4/MOV 顶层 box，跳过非 moov 内容，从 moov/mvhd 取时长。
 func mp4DurationSeconds(r io.Reader) (float64, error) {
+	moov, err := readMP4Moov(r)
+	if err != nil {
+		return 0, err
+	}
+	return mvhdDurationSeconds(moov)
+}
+
+func readMP4Moov(r io.Reader) ([]byte, error) {
 	var header [16]byte
 	for {
 		if _, err := io.ReadFull(r, header[:8]); err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return 0, errors.New("not an MP4/MOV file or moov box not found")
+				return nil, errors.New("not an MP4/MOV file or moov box not found")
 			}
-			return 0, err
+			return nil, err
 		}
 		size := uint64(binary.BigEndian.Uint32(header[:4]))
 		kind := string(header[4:8])
 		headerLen := uint64(8)
+		toEOF := size == 0
 		switch size {
 		case 1:
 			if _, err := io.ReadFull(r, header[8:16]); err != nil {
-				return 0, errors.New("truncated MP4 box header")
+				return nil, errors.New("truncated MP4 box header")
 			}
 			size, headerLen = binary.BigEndian.Uint64(header[8:16]), 16
 		case 0:
 			if kind != "moov" {
-				return 0, errors.New("moov box not found")
+				return nil, errors.New("moov box not found")
 			}
-			size = headerLen + videoReferenceMaxMoovBytes
+			size = headerLen + videoReferenceMaxMoovBytes + 1
 		}
-		if size < headerLen {
-			return 0, errors.New("invalid MP4 box size")
+		if size < headerLen || size > math.MaxInt64 {
+			return nil, errors.New("invalid MP4 box size")
 		}
 		bodyLen := size - headerLen
 		if kind == "moov" {
-			if bodyLen > videoReferenceMaxMoovBytes {
-				return 0, errors.New("moov box is too large")
+			if !toEOF && bodyLen > videoReferenceMaxMoovBytes {
+				return nil, errors.New("moov box is too large")
 			}
 			moov, err := io.ReadAll(io.LimitReader(r, int64(bodyLen)))
 			if err != nil {
-				return 0, err
+				return nil, err
 			}
-			return mvhdDurationSeconds(moov)
+			if len(moov) > videoReferenceMaxMoovBytes || (!toEOF && uint64(len(moov)) != bodyLen) {
+				return nil, errors.New("invalid moov box length")
+			}
+			return moov, nil
 		}
 		if _, err := io.CopyN(io.Discard, r, int64(bodyLen)); err != nil {
-			return 0, errors.New("moov box not found")
+			return nil, errors.New("moov box not found")
 		}
 	}
 }
 
 func mvhdDurationSeconds(moov []byte) (float64, error) {
-	for len(moov) >= 8 {
-		size := uint64(binary.BigEndian.Uint32(moov[:4]))
-		headerLen := uint64(8)
-		if size == 1 && len(moov) >= 16 {
-			size, headerLen = binary.BigEndian.Uint64(moov[8:16]), 16
-		} else if size == 0 {
-			size = uint64(len(moov))
-		}
-		if size < headerLen || size > uint64(len(moov)) {
-			return 0, errors.New("invalid moov child box")
-		}
-		if string(moov[4:8]) == "mvhd" {
-			return parseMvhd(moov[headerLen:size])
-		}
-		moov = moov[size:]
+	mvhd, _, err := mp4Child(moov, "mvhd")
+	if err != nil {
+		return 0, err
 	}
-	return 0, errors.New("mvhd box not found")
+	return parseMvhd(mvhd)
+}
+
+// Return the remaining siblings so callers can visit every track in one pass.
+func mp4Child(data []byte, kind string) (box, rest []byte, err error) {
+	for len(data) > 0 {
+		if len(data) < 8 {
+			return nil, nil, io.ErrUnexpectedEOF
+		}
+		size := uint64(binary.BigEndian.Uint32(data))
+		headerLen := uint64(8)
+		if size == 1 && len(data) >= 16 {
+			size, headerLen = binary.BigEndian.Uint64(data[8:]), 16
+		} else if size == 0 {
+			size = uint64(len(data))
+		}
+		if size < headerLen || size > uint64(len(data)) {
+			return nil, nil, errors.New("invalid MP4 child box")
+		}
+		if string(data[4:8]) == kind {
+			return data[headerLen:size], data[size:], nil
+		}
+		data = data[size:]
+	}
+	return nil, nil, io.EOF
 }
 
 func parseMvhd(b []byte) (float64, error) {
+	timescale, duration, err := mp4Timing(b)
+	if err != nil {
+		return 0, err
+	}
+	return float64(duration) / float64(timescale), nil
+}
+
+// mvhd and mdhd use the same versioned timescale and duration offsets.
+func mp4Timing(b []byte) (uint32, uint64, error) {
 	var timescale uint32
 	var duration uint64
 	switch {
@@ -218,12 +251,12 @@ func parseMvhd(b []byte) (float64, error) {
 			duration = 0
 		}
 	default:
-		return 0, errors.New("unsupported mvhd box")
+		return 0, 0, errors.New("unsupported MP4 time header")
 	}
 	if timescale == 0 || duration == 0 {
-		return 0, errors.New("mvhd has no duration")
+		return 0, 0, errors.New("MP4 time header has no duration")
 	}
-	return float64(duration) / float64(timescale), nil
+	return timescale, duration, nil
 }
 
 // openVideoReferenceURL 经账户代理下载用户提供的参考视频；拒绝回环/私网等目的地（含每次重定向）。
