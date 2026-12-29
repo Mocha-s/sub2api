@@ -38,7 +38,9 @@ type S3ImageStorage struct {
 var _ service.ImageStorage = (*S3ImageStorage)(nil)
 
 var retainedImageKey = regexp.MustCompile(`^(imgtask_[0-9a-f]{32}|video-reference/task_[0-9a-f]{32}-(images|referenceImages))-[0-9]+\.(png|jpg|webp|gif)$`)
-var retainedTopazSourceKey = regexp.MustCompile(`^topaz-source/[0-9]{10}-[0-9a-f]{32}\.source$`)
+var retainedTopazSourceKey = regexp.MustCompile(`^topaz-source/[0-9]{10}-[0-9a-f]{32}\.(mp4|mov|source)$`)
+
+const topazSourceRetention = 24 * time.Hour
 
 // NewS3ImageStorage 依据配置构造 S3 图片存储（调用方应先确认 cfg.Active()）。
 func NewS3ImageStorage(ctx context.Context, cfg *config.ImageStorageConfig) (*S3ImageStorage, error) {
@@ -109,6 +111,20 @@ func (s *S3ImageStorage) SaveTopazSource(ctx context.Context, body io.ReadSeeker
 	if s.publicBaseURL != "" || !service.SafeImageRetentionPrefix(s.prefix) {
 		return "", fmt.Errorf("Topaz source storage requires a private store and a safe dedicated prefix")
 	}
+	var header [12]byte
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("rewind Topaz source: %w", err)
+	}
+	if _, err := io.ReadFull(body, header[:]); err != nil {
+		return "", fmt.Errorf("read Topaz source format: %w", err)
+	}
+	if string(header[4:8]) != "ftyp" {
+		return "", fmt.Errorf("Topaz source must be an MP4 or MOV video")
+	}
+	contentType, extension := "video/mp4", ".mp4"
+	if string(header[8:12]) == "qt  " {
+		contentType, extension = "video/quicktime", ".mov"
+	}
 	if _, err := body.Seek(0, io.SeekStart); err != nil {
 		return "", fmt.Errorf("rewind Topaz source: %w", err)
 	}
@@ -116,16 +132,16 @@ func (s *S3ImageStorage) SaveTopazSource(ctx context.Context, body io.ReadSeeker
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", fmt.Errorf("create Topaz source reference: %w", err)
 	}
-	deadline := time.Now().Add(service.MediaRetention).Unix()
-	key := s.prefix + "topaz-source/" + strconv.FormatInt(deadline, 10) + "-" + hex.EncodeToString(nonce[:]) + ".source"
+	deadline := time.Now().Add(topazSourceRetention).Unix()
+	key := s.prefix + "topaz-source/" + strconv.FormatInt(deadline, 10) + "-" + hex.EncodeToString(nonce[:]) + extension
 	star := "*"
 	finish := servertiming.ObserveDependency(ctx, "s3")
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: &key, Body: body, ContentType: aws.String("application/octet-stream"), IfNoneMatch: &star})
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: &key, Body: body, ContentType: aws.String(contentType), IfNoneMatch: &star})
 	finish()
 	if err != nil {
 		return "", fmt.Errorf("S3 Topaz source upload: %w", err)
 	}
-	ref := s.topazSourceRef(deadline, nonce[:])
+	ref := s.topazSourceRef(deadline, nonce[:], extension)
 	return ref, nil
 }
 
@@ -135,7 +151,7 @@ func (s *S3ImageStorage) TopazSourceURL(ctx context.Context, ref string) (string
 		return "", fmt.Errorf("Topaz source storage is unavailable")
 	}
 	parts := strings.Split(ref, ":")
-	if len(parts) != 4 || parts[0] != "topaz-source" || len(parts[2]) != 32 || len(parts[3]) != 64 {
+	if len(parts) != 5 || parts[0] != "topaz-source" || len(parts[2]) != 32 || (parts[3] != ".mp4" && parts[3] != ".mov") || len(parts[4]) != 64 {
 		return "", fmt.Errorf("invalid Topaz source reference")
 	}
 	deadline, err := strconv.ParseInt(parts[1], 10, 64)
@@ -143,10 +159,10 @@ func (s *S3ImageStorage) TopazSourceURL(ctx context.Context, ref string) (string
 		return "", fmt.Errorf("Topaz source has expired")
 	}
 	nonce, err := hex.DecodeString(parts[2])
-	if err != nil || len(nonce) != 16 || !hmac.Equal([]byte(parts[3]), []byte(s.topazMAC(deadline, nonce))) {
+	if err != nil || len(nonce) != 16 || !hmac.Equal([]byte(parts[4]), []byte(s.topazMAC(deadline, nonce, parts[3]))) {
 		return "", fmt.Errorf("Topaz source reference is unavailable")
 	}
-	key := s.prefix + "topaz-source/" + parts[1] + "-" + parts[2] + ".source"
+	key := s.prefix + "topaz-source/" + parts[1] + "-" + parts[2] + parts[3]
 	expiry := min(s.presignExpiry, time.Until(time.Unix(deadline, 0)).Truncate(time.Second))
 	if expiry <= 0 {
 		return "", fmt.Errorf("Topaz source has expired")
@@ -161,13 +177,13 @@ func (s *S3ImageStorage) TopazSourceURL(ctx context.Context, ref string) (string
 	return result.URL, nil
 }
 
-func (s *S3ImageStorage) topazSourceRef(deadline int64, nonce []byte) string {
-	return "topaz-source:" + strconv.FormatInt(deadline, 10) + ":" + hex.EncodeToString(nonce) + ":" + s.topazMAC(deadline, nonce)
+func (s *S3ImageStorage) topazSourceRef(deadline int64, nonce []byte, extension string) string {
+	return "topaz-source:" + strconv.FormatInt(deadline, 10) + ":" + hex.EncodeToString(nonce) + ":" + extension + ":" + s.topazMAC(deadline, nonce, extension)
 }
 
-func (s *S3ImageStorage) topazMAC(deadline int64, nonce []byte) string {
+func (s *S3ImageStorage) topazMAC(deadline int64, nonce []byte, extension string) string {
 	mac := hmac.New(sha256.New, s.topazMACKey[:])
-	fmt.Fprintf(mac, "%s\x00%s\x00%d\x00%x", s.bucket, s.prefix, deadline, nonce)
+	fmt.Fprintf(mac, "%s\x00%s\x00%d\x00%x\x00%s", s.bucket, s.prefix, deadline, nonce, extension)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -204,10 +220,18 @@ func (s *S3ImageStorage) CleanupExpired(ctx context.Context, now time.Time) erro
 		remove(key)
 	}
 	for _, object := range page.Contents {
-		if object.Key == nil || object.LastModified == nil || object.LastModified.After(now.Add(-service.MediaRetention)) {
+		if object.Key == nil || object.LastModified == nil {
 			continue
 		}
 		key := *object.Key
+		topazSourceKey := strings.HasPrefix(key, s.prefix) && retainedTopazSourceKey.MatchString(strings.TrimPrefix(key, s.prefix))
+		retention := service.MediaRetention
+		if topazSourceKey {
+			retention = topazSourceRetention
+		}
+		if object.LastModified.After(now.Add(-retention)) {
+			continue
+		}
 		if _, ok := attempted[key]; ok {
 			continue
 		}

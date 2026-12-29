@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -104,11 +105,14 @@ func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 	now := time.Now().UTC()
 	var uploaded []byte
 	var ifNoneMatch string
+	var uploadedKey, contentType string
 	var deleted []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPut:
 			ifNoneMatch = r.Header.Get("If-None-Match")
+			uploadedKey = r.URL.Path
+			contentType = r.Header.Get("Content-Type")
 			uploaded, _ = io.ReadAll(r.Body)
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
@@ -121,12 +125,14 @@ func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 	defer server.Close()
 	storage, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: server.URL, Region: "us-east-1", Bucket: "images", Prefix: "private/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true, PresignExpiry: 72})
 	require.NoError(t, err)
-	body := strings.NewReader("large video body")
+	body := strings.NewReader("\x00\x00\x00\x18ftypisomlarge video body")
 	ref, err := storage.SaveTopazSource(context.Background(), body)
 	require.NoError(t, err)
-	require.Equal(t, "large video body", string(uploaded))
+	require.Equal(t, "\x00\x00\x00\x18ftypisomlarge video body", string(uploaded))
+	require.Contains(t, uploadedKey, ".mp4")
+	require.Equal(t, "video/mp4", contentType)
 	require.Equal(t, "*", ifNoneMatch)
-	require.Regexp(t, `^topaz-source:[0-9]{10}:[0-9a-f]{32}:[0-9a-f]{64}$`, ref)
+	require.Regexp(t, `^topaz-source:[0-9]{10}:[0-9a-f]{32}:(\.mp4|\.mov):[0-9a-f]{64}$`, ref)
 
 	cleaner := any(storage).(interface {
 		CleanupExpired(context.Context, time.Time) error
@@ -144,6 +150,11 @@ func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "https", parsed.Scheme)
 	require.Contains(t, parsed.Path, "/images/private/topaz-source/")
+	require.Contains(t, parsed.Path, ".mp4")
+	expires, err := strconv.Atoi(parsed.Query().Get("X-Amz-Expires"))
+	require.NoError(t, err)
+	require.LessOrEqual(t, expires, 86400)
+	require.Greater(t, expires, 86000)
 	require.NotContains(t, ref, "X-Amz-")
 
 	otherPrefix, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: "https://objects.example.test", Region: "us-east-1", Bucket: "images", Prefix: "other/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
@@ -157,14 +168,62 @@ func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
 
 }
 
+func TestTopazSourceRetentionBoundaryAndImageRetentionUnchanged(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	var deleted []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated>`+
+				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000023.mov</Key><LastModified>%s</LastModified></Contents>`+
+				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000024.mp4</Key><LastModified>%s</LastModified></Contents>`+
+				`<Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000025.mov</Key><LastModified>%s</LastModified></Contents>`+
+				`<Contents><Key>private/imgtask_00000000000000000000000000000025-0.png</Key><LastModified>%s</LastModified></Contents></ListBucketResult>`,
+				now.Add(-23*time.Hour).Format(time.RFC3339), now.Add(-24*time.Hour).Format(time.RFC3339),
+				now.Add(-25*time.Hour).Format(time.RFC3339), now.Add(-25*time.Hour).Format(time.RFC3339))
+			return
+		}
+		if r.Method == http.MethodDelete {
+			deleted = append(deleted, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	storage, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: server.URL, Region: "us-east-1", Bucket: "images", Prefix: "private/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
+	require.NoError(t, err)
+	require.NoError(t, storage.CleanupExpired(context.Background(), now))
+	require.Len(t, deleted, 2)
+	deletedKeys := strings.Join(deleted, " ")
+	require.Contains(t, deletedKeys, "00000000000000000000000000000024.mp4")
+	require.Contains(t, deletedKeys, "00000000000000000000000000000025.mov")
+	require.NotContains(t, deletedKeys, "00000000000000000000000000000023.mov")
+	require.NotContains(t, deletedKeys, "imgtask_", "same-age ordinary images keep their 72-hour retention")
+}
+
+func TestTopazSourceMOVUsesQuickTimeMediaTypeAndExtension(t *testing.T) {
+	var contentType, uploadedKey string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contentType = r.Header.Get("Content-Type")
+		uploadedKey = r.URL.Path
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	storage, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: server.URL, Region: "us-east-1", Bucket: "images", Prefix: "private/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
+	require.NoError(t, err)
+	_, err = storage.SaveTopazSource(context.Background(), strings.NewReader("\x00\x00\x00\x18ftypqt  video"))
+	require.NoError(t, err)
+	require.Equal(t, "video/quicktime", contentType)
+	require.Contains(t, uploadedKey, ".mov")
+}
+
 func TestTopazSourceRejectsExpiredAndNonHTTPSSigning(t *testing.T) {
 	storage, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: "http://objects.example.test", Region: "us-east-1", Bucket: "images", Prefix: "private/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
 	require.NoError(t, err)
 	nonce := make([]byte, 16)
-	ref := storage.topazSourceRef(time.Now().Add(-73*time.Hour).Unix(), nonce)
+	ref := storage.topazSourceRef(time.Now().Add(-25*time.Hour).Unix(), nonce, ".mp4")
 	_, err = storage.TopazSourceURL(context.Background(), ref)
 	require.Error(t, err)
-	ref = storage.topazSourceRef(time.Now().Add(time.Hour).Unix(), nonce)
+	ref = storage.topazSourceRef(time.Now().Add(time.Hour).Unix(), nonce, ".mp4")
 	_, err = storage.TopazSourceURL(context.Background(), ref)
 	require.Error(t, err, "a valid reference still cannot produce a public HTTP URL")
 }
