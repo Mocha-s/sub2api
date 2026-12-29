@@ -9,8 +9,7 @@ import (
 // The cangyuan_reference_urls adapter targets relays that document their reference
 // fields under the cangyuan names (reference_image_urls / first_image_url /
 // last_image_url / reference_videos / reference_audios) instead of the unified
-// image(s)/video(s)/audio(s) set. Create/Fetch/Content stay identical to
-// openai_videos_duration; only the create body is renamed.
+// image(s)/video(s)/audio(s) set. Topaz takes a single source video instead.
 func NewCangyuanReferenceURLsVideoAdapter(openai *OpenAIGatewayService) VideoTaskAdapter {
 	return newOpenAIVideosDurationAdapter(openai, VideoAdapterCangyuanReferenceURLs, cangyuanReferenceCreateBody)
 }
@@ -20,11 +19,22 @@ func NewCangyuanReferenceURLsVideoAdapter(openai *OpenAIGatewayService) VideoTas
 // first/last frames out of `images`.
 // shortcut: data URIs pass through although cangyuan documents HTTPS URLs only; upgrade if clients start uploading files.
 func cangyuanReferenceCreateBody(body []byte, upstreamModel string) ([]byte, error) {
-	base, err := openAIDurationCreateBody(body, upstreamModel)
+	payload, err := openAIDurationRawPayload(body)
 	if err != nil {
 		return nil, err
 	}
-	payload, err := openAIDurationRawPayload(body)
+	upstreamModel = strings.TrimSpace(upstreamModel)
+	if upstreamModel == TopazVideoModel || rawStringField(payload, "model") == TopazVideoModel {
+		if upstreamModel != "" && upstreamModel != TopazVideoModel {
+			return nil, invalidVideoTaskRequest("Use model topaz-video-upscale without a model alias")
+		}
+		fields, err := topazFields(payload)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(fields)
+	}
+	base, err := openAIDurationCreateBody(body, upstreamModel)
 	if err != nil {
 		return nil, err
 	}

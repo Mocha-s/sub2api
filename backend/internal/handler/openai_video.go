@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"go.uber.org/zap"
 )
 
@@ -77,7 +78,7 @@ func (h *VideoTaskHandler) TryExclusiveReplay(c *gin.Context, key *service.APIKe
 	if unified {
 		videoTaskControlPlaneResponse(c, http.StatusAccepted, "accepted", videoTaskPublicData(result.Task))
 	} else {
-		videoTaskRawJSON(c, http.StatusOK, result.ResponseBody)
+		videoTaskRawJSON(c, http.StatusOK, result.ResponseBody, result.Task)
 	}
 	return true
 }
@@ -194,7 +195,7 @@ func (h *VideoTaskHandler) createWithBody(c *gin.Context, svc videoTaskService, 
 		videoTaskControlPlaneResponse(c, http.StatusAccepted, "accepted", videoTaskPublicData(result.Task))
 		return
 	}
-	videoTaskRawJSON(c, http.StatusOK, result.ResponseBody)
+	videoTaskRawJSON(c, http.StatusOK, result.ResponseBody, result.Task)
 }
 
 func (h *VideoTaskHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, body []byte) bool {
@@ -284,7 +285,7 @@ func (h *VideoTaskHandler) Fetch(c *gin.Context) {
 		videoTaskControlPlaneResponse(c, http.StatusOK, "success", videoTaskPublicData(result.Task))
 		return
 	}
-	videoTaskRawJSON(c, http.StatusOK, result.ResponseBody)
+	videoTaskRawJSON(c, http.StatusOK, result.ResponseBody, result.Task)
 }
 
 func (h *VideoTaskHandler) Refresh(c *gin.Context) {
@@ -343,7 +344,7 @@ func (h *VideoTaskHandler) taskAction(c *gin.Context, deleted bool, fn func(vide
 		videoTaskControlPlaneResponse(c, http.StatusOK, "success", data)
 		return
 	}
-	videoTaskRawJSON(c, http.StatusOK, result.ResponseBody)
+	videoTaskRawJSON(c, http.StatusOK, result.ResponseBody, result.Task)
 }
 
 func (h *VideoTaskHandler) List(c *gin.Context) {
@@ -386,7 +387,7 @@ func (h *VideoTaskHandler) List(c *gin.Context) {
 		videoTaskControlPlaneResponse(c, http.StatusOK, "success", gin.H{"object": "list", "data": items, "has_more": result.HasMore})
 		return
 	}
-	videoTaskRawJSON(c, http.StatusOK, result.ResponseBody)
+	videoTaskRawJSON(c, http.StatusOK, result.ResponseBody, result.Tasks...)
 }
 
 func (h *VideoTaskHandler) Estimate(c *gin.Context) {
@@ -614,8 +615,24 @@ func videoTaskAuthContext(c *gin.Context) (*service.APIKey, middleware2.AuthSubj
 	return apiKey, subject, true
 }
 
-func videoTaskRawJSON(c *gin.Context, status int, body []byte) {
-	c.Data(status, "application/json", service.SanitizeVideoTaskPublicResponse(body))
+func videoTaskRawJSON(c *gin.Context, status int, body []byte, tasks ...*service.VideoTask) {
+	body = service.SanitizeVideoTaskPublicResponse(body)
+	for i, task := range tasks {
+		if task == nil || task.Model != service.TopazVideoModel || task.Status != service.VideoTaskStatusCompleted || task.UserDeletedAt != nil {
+			continue
+		}
+		path := "metadata.url"
+		if gjson.GetBytes(body, "object").Str == "list" {
+			path = fmt.Sprintf("data.%d.metadata.url", i)
+		}
+		updated, err := sjson.SetBytes(body, path, "/v1/videos/"+task.PublicTaskID+"/content")
+		if err != nil {
+			videoTaskErrorResponse(c, http.StatusInternalServerError, "server_error", "Video task service returned an invalid response")
+			return
+		}
+		body = updated
+	}
+	c.Data(status, "application/json", body)
 }
 
 func videoTaskControlPlaneResponse(c *gin.Context, status int, message string, data any) {

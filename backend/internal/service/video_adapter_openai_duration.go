@@ -122,23 +122,32 @@ func (a *openAIVideosDurationAdapter) Content(ctx context.Context, account *Acco
 	if err != nil {
 		return nil, err
 	}
-	stream, contentErr := provider.Content(ctx, account, task, headers)
-	if contentErr == nil {
-		return stream, nil
+	var resultURL string
+	if task != nil {
+		resultURL = videoTaskMetadataString(task.Metadata, "result_url")
 	}
-	if openAIDurationCanFallbackContent(contentErr) && task != nil {
-		if resultURL := videoTaskMetadataString(task.Metadata, "result_url"); resultURL != "" {
-			resultURL, err = validateVideoResultURL(provider.openai, resultURL)
-			if err != nil {
-				return nil, err
-			}
-			ctx = withVideoResultRedirectValidator(ctx, provider.openai)
-			return fetchVideoResultURLWithDo(ctx, resultURL, headers, func(req *http.Request) (*http.Response, error) {
-				return provider.do(req, account)
-			})
+	if resultURL == "" {
+		return provider.Content(ctx, account, task, headers)
+	}
+	// Cangyuan Topaz supplies a signed metadata.url instead of a content endpoint.
+	topaz := a.Name() == VideoAdapterCangyuanReferenceURLs && task.Model == TopazVideoModel
+	if !topaz {
+		stream, err := provider.Content(ctx, account, task, headers)
+		if !openAIDurationCanFallbackContent(err) {
+			return stream, err
 		}
 	}
-	return nil, contentErr
+	validated, err := validateVideoResultURL(provider.openai, resultURL)
+	if err != nil {
+		return nil, err
+	}
+	if !topaz {
+		resultURL = validated
+	}
+	ctx = withVideoResultRedirectValidator(ctx, provider.openai)
+	return fetchVideoResultURLWithDo(ctx, resultURL, headers, func(req *http.Request) (*http.Response, error) {
+		return provider.do(req, account)
+	})
 }
 
 func openAIDurationCanFallbackContent(err error) bool {
