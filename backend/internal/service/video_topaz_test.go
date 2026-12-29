@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -68,10 +70,33 @@ func topazService(movie []byte) (*VideoTaskService, *Account, *fakeVideoTaskPric
 	}
 	resolver := &fakeVideoTaskPricingResolver{selection: VideoTaskPricingSelection{Pricing: pricing, BillingModel: "topaz-video-upscale", RateMultiplier: 0.5, AccountRateMultiplier: 1.25}}
 	svc.pricingResolver = resolver
+	store := &fakeTopazSourceStore{url: "https://signed.example/source"}
+	svc.topazSourceStore = func(context.Context) TopazSourceStore { return store }
 	svc.openReferenceVideo = func(context.Context, *Account, string) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(movie)), nil
 	}
 	return svc, account, resolver
+}
+
+type fakeTopazSourceStore struct {
+	data                []byte
+	url                 string
+	saveCalls, urlCalls int
+	urlErr              error
+}
+
+func (s *fakeTopazSourceStore) SaveTopazSource(_ context.Context, body io.ReadSeeker) (string, error) {
+	s.saveCalls++
+	s.data, _ = io.ReadAll(body)
+	return "private-source-ref", nil
+}
+
+func (s *fakeTopazSourceStore) TopazSourceURL(_ context.Context, ref string) (string, error) {
+	s.urlCalls++
+	if ref != "private-source-ref" {
+		return "", fmt.Errorf("unexpected source ref %q", ref)
+	}
+	return fmt.Sprintf("%s?signature=%d", s.url, s.urlCalls), s.urlErr
 }
 
 func TestTopazEstimate(t *testing.T) {
@@ -97,6 +122,9 @@ func TestTopazEstimate(t *testing.T) {
 			require.EqualValues(t, 5, gjson.GetBytes(result.ResponseBody, "effective.seconds").Int())
 			require.Equal(t, tc.price, gjson.GetBytes(result.ResponseBody, "unit_price_usd").Float())
 			require.Equal(t, tc.price*2.5, gjson.GetBytes(result.ResponseBody, "actual_cost_usd").Float())
+			store := svc.topazSourceStore(t.Context()).(*fakeTopazSourceStore)
+			require.Zero(t, store.saveCalls)
+			require.Zero(t, store.urlCalls)
 		})
 	}
 }
@@ -127,6 +155,7 @@ func TestTopazRejectsMissingTierOrInvalidPricing(t *testing.T) {
 			_, err = svc.Create(t.Context(), VideoTaskCreateParams{APIKey: key, User: user, Body: []byte(topazBody)})
 			require.ErrorContains(t, err, "VIDEO_TASK_PRICING_INVALID_CONFIG")
 			require.Empty(t, svc.repo.(*fakeVideoTaskRepository).tasks)
+			require.Zero(t, svc.topazSourceStore(t.Context()).(*fakeTopazSourceStore).saveCalls)
 		})
 	}
 }
@@ -149,8 +178,15 @@ func TestTopazCreateAndRefundFailedTask(t *testing.T) {
 	svc.settlement = &VideoTaskSettlementService{repo: billing, tasks: svc.repo}
 	result, err := svc.Create(t.Context(), VideoTaskCreateParams{APIKey: videoTaskTestAPIKey(), User: &User{ID: 7}, Body: []byte(topazBody)})
 	require.NoError(t, err)
-	require.Equal(t, []byte(topazBody), provider.createBody)
+	require.JSONEq(t, `{"model":"topaz-video-upscale","video_url":"https://signed.example/source?signature=1"}`, string(provider.createBody))
 	require.Equal(t, []byte(topazBody), result.Task.RequestBody)
+	store := svc.topazSourceStore(t.Context()).(*fakeTopazSourceStore)
+	require.Equal(t, topazMovie(640, 360, 30, 1), store.data)
+	require.Equal(t, 1, store.saveCalls)
+	require.Equal(t, 1, store.urlCalls)
+	requestMetadata, _ := videoTaskMetadataMap(result.Task.Metadata["request_metadata"])
+	require.Equal(t, "private-source-ref", requestMetadata["topaz_source_ref"])
+	require.NotContains(t, string(result.Task.RequestBody), "signed.example")
 	require.Equal(t, 123.0, *resolver.selection.Pricing.VideoPricePerSecond)
 	quote, ok := videoTaskQuoteFromMetadata(result.Task.Metadata)
 	require.True(t, ok)
@@ -198,10 +234,37 @@ func TestTopazRetryUsesStoredQuoteAndOriginalBody(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, VideoTaskStatusQueued, result.Task.Status)
-			require.Equal(t, []byte(topazBody), provider.createBody)
+			require.JSONEq(t, fmt.Sprintf(`{"model":"topaz-video-upscale","video_url":"https://signed.example/source?signature=%d"}`, svc.topazSourceStore(t.Context()).(*fakeTopazSourceStore).urlCalls), string(provider.createBody))
 			require.Equal(t, 2.5, billing.reserveCommand.ActualCostUSD)
+			require.Equal(t, 1, svc.topazSourceStore(t.Context()).(*fakeTopazSourceStore).saveCalls)
+			require.Equal(t, 2, svc.topazSourceStore(t.Context()).(*fakeTopazSourceStore).urlCalls)
 		})
 	}
+}
+
+func TestTopazRejectsCreateWithoutStoreAndReleasesWhenSigningRetryFails(t *testing.T) {
+	svc, _, _ := topazService(topazMovie(640, 360, 30, 1))
+	provider := &fakeVideoTaskProvider{createResult: &VideoProviderCreateResult{ProviderTaskID: "up", Status: VideoTaskStatusQueued, RawBody: []byte(`{"id":"up","status":"queued"}`)}}
+	svc.provider = provider
+	store := svc.topazSourceStore(t.Context()).(*fakeTopazSourceStore)
+	svc.topazSourceStore = nil
+	_, err := svc.Create(t.Context(), VideoTaskCreateParams{APIKey: videoTaskTestAPIKey(), User: &User{ID: 7}, Body: []byte(topazBody)})
+	require.ErrorIs(t, err, ErrVideoTaskAccountUnavailable)
+	require.Zero(t, provider.createCalls)
+	svc.topazSourceStore = func(context.Context) TopazSourceStore { return store }
+	billing := &videoTaskSettlementRepoStub{reserveErr: context.DeadlineExceeded}
+	svc.settlement = &VideoTaskSettlementService{repo: billing, tasks: svc.repo}
+	params := VideoTaskCreateParams{APIKey: videoTaskTestAPIKey(), User: &User{ID: 7}, Body: []byte(topazBody), IdempotencyKey: "topaz-sign-fail"}
+	_, err = svc.Create(t.Context(), params)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	store.urlErr = errors.New("signing unavailable")
+	billing.reserveErr = nil
+	billing.getErr = ErrVideoTaskSettlementNotFound
+	billing.reserveResult = &VideoTaskSettlementResult{Applied: true, Settlement: &VideoTaskSettlementSnapshot{State: VideoTaskSettlementReserved}}
+	_, err = svc.Create(t.Context(), params)
+	require.ErrorContains(t, err, "temporary source link could not be created")
+	require.NotNil(t, billing.failCommand)
+	require.Zero(t, provider.createCalls)
 }
 
 func TestTopazEstimateRejectsInvalidRoutes(t *testing.T) {
@@ -260,4 +323,47 @@ func TestTopazRejectsMovieShorterThanPresentation(t *testing.T) {
 	binary.BigEndian.PutUint32(data[i+4+16:], 1000)
 	_, err := readTopazSource(bytes.NewReader(data))
 	require.ErrorContains(t, err, "track duration")
+}
+
+func TestTopazSourceIsBounded(t *testing.T) {
+	reader, writer := &topazRepeatingReader{}, &topazCountingWriter{}
+	require.Error(t, copyTopazSource(writer, reader))
+	require.EqualValues(t, topazSourceMaxBytes+1, writer.n)
+	require.EqualValues(t, topazSourceMaxBytes+1, reader.n)
+}
+
+type topazRepeatingReader struct{ n int64 }
+
+func (r *topazRepeatingReader) Read(p []byte) (int, error) {
+	r.n += int64(len(p))
+	return len(p), nil
+}
+
+type topazCountingWriter struct{ n int64 }
+
+func (w *topazCountingWriter) Write(p []byte) (int, error) {
+	w.n += int64(len(p))
+	return len(p), nil
+}
+
+type testTopazPrivateStore struct {
+	recordingStorage
+	fakeTopazSourceStore
+}
+
+func TestTopazPrivateStorageWiring(t *testing.T) {
+	settings, repo, _ := newImageStorageFixture(t, config.ImageStorageConfig{Enabled: true, Bucket: "media", Prefix: "images/", AccessKeyID: "fixture", SecretAccessKey: "fixture"})
+	settings.factory = func(context.Context, *config.ImageStorageConfig) (ImageStorage, error) {
+		return &testTopazPrivateStore{}, nil
+	}
+	svc := NewVideoTaskService(nil, nil, &OpenAIGatewayService{}, nil, settings)
+	require.NotNil(t, svc.topazSourceStore(t.Context()))
+	seedBackupS3(t, repo, BackupS3Config{Bucket: "media", Prefix: "images/backups/"})
+	require.Nil(t, svc.topazSourceStore(t.Context()))
+	settings.fallback.Bucket = "separate"
+	settings.fallback.PublicBaseURL = "https://cdn.example"
+	require.Nil(t, svc.topazSourceStore(t.Context()))
+	settings.fallback.PublicBaseURL = ""
+	settings.fallback.Enabled = false
+	require.Nil(t, svc.topazSourceStore(t.Context()))
 }

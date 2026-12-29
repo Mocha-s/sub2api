@@ -61,6 +61,7 @@ type VideoTaskService struct {
 	settlement      videoTaskSettlementOrchestrator
 	// openReferenceVideo 下载参考视频以读取时长；为 nil 时只能读取 data URI。
 	openReferenceVideo videoReferenceOpener
+	topazSourceStore   func(context.Context) TopazSourceStore
 }
 
 func NewVideoTaskService(repo VideoTaskRepository, accountRepo AccountRepository, openai *OpenAIGatewayService, settlement *VideoTaskSettlementService, storage *ImageStorageSettingService) *VideoTaskService {
@@ -73,6 +74,7 @@ func NewVideoTaskService(repo VideoTaskRepository, accountRepo AccountRepository
 		usageRecorder:      openai,
 		settlement:         settlement,
 		openReferenceVideo: openai.openVideoReferenceURL,
+		topazSourceStore:   storage.topazStore,
 	}
 }
 
@@ -253,6 +255,7 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 		account          *Account
 		upstreamModel    string
 		forwardBody      []byte
+		topazSourceRef   string
 		quote            *VideoTaskQuote
 		pricingSelection VideoTaskPricingSelection
 		adapterName      string
@@ -276,15 +279,24 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 		if upstreamModel == "" {
 			upstreamModel = schedulingModel
 		}
-		pricingSelection, quote, forwardBody, err = s.quoteVideoTask(ctx, req.RawBody, VideoTaskPricingResolveInput{
+		pricingSelection, quote, forwardBody, topazSourceRef, err = s.quoteVideoTaskInternal(ctx, req.RawBody, VideoTaskPricingResolveInput{
 			GroupID: groupID, UserID: params.User.ID, APIKey: params.APIKey, Account: account,
 			RequestedModel: requestedModel, UpstreamModel: upstreamModel,
-		})
+		}, true)
 		if err != nil {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
 			return nil, err
+		}
+		if topazSourceRef != "" {
+			forwardBody, err = s.topazBodyWithSignedURL(ctx, forwardBody, topazSourceRef)
+			if err != nil {
+				if selection.ReleaseFunc != nil {
+					selection.ReleaseFunc()
+				}
+				return nil, err
+			}
 		}
 		adapterName, err = resolveVideoAdapterName(account, nil)
 		if err != nil {
@@ -320,6 +332,14 @@ func (s *VideoTaskService) Create(ctx context.Context, params VideoTaskCreatePar
 	}
 	metadata := videoTaskCreateMetadata(req, account, requestedModel, upstreamModel, idempotencyKey, adapterName, endpoint)
 	metadata[VideoAdapterMetadataKey] = adapterName
+	if topazSourceRef != "" {
+		requestMetadata, _ := videoTaskMetadataMap(metadata["request_metadata"])
+		if requestMetadata == nil {
+			requestMetadata = make(map[string]any)
+		}
+		requestMetadata["topaz_source_ref"] = topazSourceRef
+		metadata["request_metadata"] = requestMetadata
+	}
 	channelID := pricingSelection.ChannelID
 	var routingGroupID, routingChannelID, subscriptionID *int64
 	salesGroupID := groupID
@@ -883,6 +903,11 @@ func (s *VideoTaskService) Estimate(ctx context.Context, params VideoTaskEstimat
 }
 
 func (s *VideoTaskService) quoteVideoTask(ctx context.Context, body []byte, input VideoTaskPricingResolveInput) (VideoTaskPricingSelection, *VideoTaskQuote, []byte, error) {
+	selection, quote, forwardBody, _, err := s.quoteVideoTaskInternal(ctx, body, input, false)
+	return selection, quote, forwardBody, err
+}
+
+func (s *VideoTaskService) quoteVideoTaskInternal(ctx context.Context, body []byte, input VideoTaskPricingResolveInput, saveTopazSource bool) (VideoTaskPricingSelection, *VideoTaskQuote, []byte, string, error) {
 	var selection VideoTaskPricingSelection
 	if rates, ok := s.pricingResolver.(interface {
 		ResolveUserGroupRateMultiplier(context.Context, int64, int64, float64) float64
@@ -890,7 +915,7 @@ func (s *VideoTaskService) quoteVideoTask(ctx context.Context, body []byte, inpu
 		var err error
 		ctx, err = WithRequestUserRate(ctx, input.APIKey, rates.ResolveUserGroupRateMultiplier)
 		if err != nil {
-			return selection, nil, body, err
+			return selection, nil, body, "", err
 		}
 	}
 	if s.pricingResolver != nil {
@@ -898,18 +923,18 @@ func (s *VideoTaskService) quoteVideoTask(ctx context.Context, body []byte, inpu
 	}
 	if strings.EqualFold(input.RequestedModel, TopazVideoModel) || strings.EqualFold(input.UpstreamModel, TopazVideoModel) ||
 		strings.EqualFold(selection.BillingModel, TopazVideoModel) || gjson.GetBytes(body, "model").String() == TopazVideoModel {
-		quote, err := s.quoteTopazVideo(ctx, body, input, selection)
-		return selection, quote, body, err
+		quote, sourceRef, err := s.quoteTopazVideo(ctx, body, input, selection, saveTopazSource)
+		return selection, quote, body, sourceRef, err
 	}
 	referenceSeconds, err := s.referenceVideoSeconds(ctx, body, selection, input.Account)
 	if err != nil {
-		return selection, nil, body, err
+		return selection, nil, body, "", err
 	}
 	quote, err := resolveSelectedVideoTaskQuote(ctx, body, selection, referenceSeconds)
 	if err == nil && quote != nil && isVideoBillingMode(quote.BillingMode) {
 		body, err = applyEffectiveVideoDuration(body, quote.Effective.Seconds)
 	}
-	return selection, quote, body, err
+	return selection, quote, body, "", err
 }
 
 // referenceVideoSeconds 仅在用户侧或账户侧按「参考视频独立单价」计费且带参考视频时读取参考视频总时长。
@@ -1378,6 +1403,14 @@ func (s *VideoTaskService) resumePristineVideoTask(ctx context.Context, task *Vi
 			persistCtx, cancel := videoTaskPersistenceContext(ctx)
 			defer cancel()
 			return nil, errors.Join(ErrVideoTaskAccountUnavailable, s.settlement.FailAndRelease(persistCtx, task.PublicTaskID, ErrVideoTaskAccountUnavailable))
+		}
+		requestMetadata, _ := videoTaskMetadataMap(task.Metadata["request_metadata"])
+		sourceRef := videoTaskMetadataString(requestMetadata, "topaz_source_ref")
+		forwardBody, err = s.topazBodyWithSignedURL(ctx, forwardBody, sourceRef)
+		if err != nil {
+			persistCtx, cancel := videoTaskPersistenceContext(ctx)
+			defer cancel()
+			return nil, errors.Join(err, s.settlement.FailAndRelease(persistCtx, task.PublicTaskID, err))
 		}
 	} else if quote.BillingMode == BillingModeVideo {
 		// Legacy reference quotes may include the former +5s surcharge; do not forward that duration on replay.

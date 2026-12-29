@@ -3,12 +3,19 @@ package repository
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -25,11 +32,13 @@ type S3ImageStorage struct {
 	prefix        string
 	cursor        *string
 	retryKeys     map[string]struct{}
+	topazMACKey   [32]byte
 }
 
 var _ service.ImageStorage = (*S3ImageStorage)(nil)
 
 var retainedImageKey = regexp.MustCompile(`^(imgtask_[0-9a-f]{32}|video-reference/task_[0-9a-f]{32}-(images|referenceImages))-[0-9]+\.(png|jpg|webp|gif)$`)
+var retainedTopazSourceKey = regexp.MustCompile(`^topaz-source/[0-9]{10}-[0-9a-f]{32}\.(mp4|mov)$`)
 
 // NewS3ImageStorage 依据配置构造 S3 图片存储（调用方应先确认 cfg.Active()）。
 func NewS3ImageStorage(ctx context.Context, cfg *config.ImageStorageConfig) (*S3ImageStorage, error) {
@@ -49,7 +58,9 @@ func NewS3ImageStorage(ctx context.Context, cfg *config.ImageStorageConfig) (*S3
 		expiry = service.MediaRetention
 	}
 
+	keyHash := sha256.Sum256([]byte(cfg.Endpoint + "\x00" + cfg.Bucket + "\x00" + cfg.Prefix + "\x00" + cfg.AccessKeyID + "\x00" + cfg.SecretAccessKey))
 	return &S3ImageStorage{
+		topazMACKey:   keyHash,
 		client:        client,
 		bucket:        cfg.Bucket,
 		publicBaseURL: strings.TrimRight(cfg.PublicBaseURL, "/"),
@@ -93,6 +104,86 @@ func (s *S3ImageStorage) Save(ctx context.Context, key, contentType string, data
 	return result.URL, nil
 }
 
+// SaveTopazSource streams a private source video into a unique, immutable object.
+func (s *S3ImageStorage) SaveTopazSource(ctx context.Context, body io.ReadSeeker) (string, error) {
+	if s.publicBaseURL != "" || !service.SafeImageRetentionPrefix(s.prefix) {
+		return "", fmt.Errorf("Topaz source storage requires a private store and a safe dedicated prefix")
+	}
+	var header [12]byte
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("rewind Topaz source: %w", err)
+	}
+	if _, err := io.ReadFull(body, header[:]); err != nil {
+		return "", fmt.Errorf("read Topaz source format: %w", err)
+	}
+	if string(header[4:8]) != "ftyp" {
+		return "", fmt.Errorf("Topaz source must be an MP4 or MOV video")
+	}
+	contentType, extension := "video/mp4", ".mp4"
+	if string(header[8:12]) == "qt  " {
+		contentType, extension = "video/quicktime", ".mov"
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("rewind Topaz source: %w", err)
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", fmt.Errorf("create Topaz source reference: %w", err)
+	}
+	deadline := time.Now().Add(service.MediaRetention).Unix()
+	key := s.prefix + "topaz-source/" + strconv.FormatInt(deadline, 10) + "-" + hex.EncodeToString(nonce[:]) + extension
+	star := "*"
+	finish := servertiming.ObserveDependency(ctx, "s3")
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: &key, Body: body, ContentType: aws.String(contentType), IfNoneMatch: &star})
+	finish()
+	if err != nil {
+		return "", fmt.Errorf("S3 Topaz source upload: %w", err)
+	}
+	return s.topazSourceRef(deadline, nonce[:], extension), nil
+}
+
+// TopazSourceURL creates a fresh bounded GET signature for a verified source reference.
+func (s *S3ImageStorage) TopazSourceURL(ctx context.Context, ref string) (string, error) {
+	if s.publicBaseURL != "" || !service.SafeImageRetentionPrefix(s.prefix) {
+		return "", fmt.Errorf("Topaz source storage is unavailable")
+	}
+	parts := strings.Split(ref, ":")
+	if len(parts) != 5 || parts[0] != "topaz-source" || len(parts[2]) != 32 || (parts[3] != ".mp4" && parts[3] != ".mov") || len(parts[4]) != 64 {
+		return "", fmt.Errorf("invalid Topaz source reference")
+	}
+	deadline, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || time.Now().Unix() >= deadline {
+		return "", fmt.Errorf("Topaz source has expired")
+	}
+	nonce, err := hex.DecodeString(parts[2])
+	if err != nil || len(nonce) != 16 || !hmac.Equal([]byte(ref), []byte(s.topazSourceRef(deadline, nonce, parts[3]))) {
+		return "", fmt.Errorf("Topaz source reference is unavailable")
+	}
+	key := s.prefix + "topaz-source/" + parts[1] + "-" + parts[2] + parts[3]
+	expiry := min(s.presignExpiry, time.Until(time.Unix(deadline, 0)).Truncate(time.Second))
+	if expiry <= 0 {
+		return "", fmt.Errorf("Topaz source has expired")
+	}
+	result, err := s3.NewPresignClient(s.client).PresignGetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &key}, s3.WithPresignExpires(expiry))
+	if err != nil {
+		return "", fmt.Errorf("presign Topaz source URL: %w", err)
+	}
+	if !strings.HasPrefix(result.URL, "https://") {
+		return "", fmt.Errorf("Topaz source URL requires a public HTTPS endpoint")
+	}
+	return result.URL, nil
+}
+
+func (s *S3ImageStorage) topazSourceRef(deadline int64, nonce []byte, extension string) string {
+	return "topaz-source:" + strconv.FormatInt(deadline, 10) + ":" + hex.EncodeToString(nonce) + ":" + extension + ":" + s.topazMAC(deadline, nonce, extension)
+}
+
+func (s *S3ImageStorage) topazMAC(deadline int64, nonce []byte, extension string) string {
+	mac := hmac.New(sha256.New, s.topazMACKey[:])
+	fmt.Fprintf(mac, "%s\x00%s\x00%d\x00%x\x00%s", s.bucket, s.prefix, deadline, nonce, extension)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // CleanupExpired advances one page per cycle despite individual failures.
 // At most100 failed keys are retried per pass; others are revisited when traversal wraps.
 func (s *S3ImageStorage) CleanupExpired(ctx context.Context, now time.Time) error {
@@ -126,16 +217,21 @@ func (s *S3ImageStorage) CleanupExpired(ctx context.Context, now time.Time) erro
 		remove(key)
 	}
 	for _, object := range page.Contents {
-		if object.Key == nil || object.LastModified == nil || object.LastModified.After(now.Add(-service.MediaRetention)) {
+		if object.Key == nil || object.LastModified == nil {
 			continue
 		}
 		key := *object.Key
-		if _, ok := attempted[key]; ok {
+		relative, ok := strings.CutPrefix(key, s.prefix)
+		if !ok {
 			continue
 		}
-		relative := strings.TrimPrefix(key, s.prefix)
-		// Only gateway-generated objects, not arbitrary public/backup objects under a misconfigured prefix.
-		if !strings.HasPrefix(key, s.prefix) || !retainedImageKey.MatchString(relative) {
+		if !retainedImageKey.MatchString(relative) && !retainedTopazSourceKey.MatchString(relative) {
+			continue
+		}
+		if object.LastModified.After(now.Add(-service.MediaRetention)) {
+			continue
+		}
+		if _, ok := attempted[key]; ok {
 			continue
 		}
 		remove(key)
