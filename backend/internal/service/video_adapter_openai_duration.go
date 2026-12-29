@@ -97,6 +97,12 @@ func (a *openAIVideosDurationAdapter) Fetch(ctx context.Context, account *Accoun
 	result, err := provider.Fetch(ctx, account, task)
 	if result != nil {
 		result.Metadata = a.metadata(result.Metadata, result.RawBody)
+		// Both the background poller and the client fetch must refund an empty completion.
+		if task != nil && task.Model == TopazVideoModel && result.Status == VideoTaskStatusCompleted && videoTaskMetadataString(result.Metadata, "result_url") == "" {
+			result.Status = VideoTaskStatusFailed
+			result.ErrorMessage = "Video processing completed without a download URL"
+			result.RawBody, err = json.Marshal(map[string]any{"id": task.PublicTaskID, "task_id": task.PublicTaskID, "status": "failed", "progress": 100, "error": map[string]string{"message": result.ErrorMessage}})
+		}
 	}
 	return result, err
 }

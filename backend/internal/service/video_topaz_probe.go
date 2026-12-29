@@ -18,8 +18,16 @@ func readTopazSource(r io.Reader) (topazSource, error) {
 	if err != nil {
 		return source, err
 	}
-	source.seconds, err = mvhdDurationSeconds(moov)
-	if err != nil || source.seconds > videoTaskMaxSeconds {
+	movie, _, err := mp4Child(moov, "mvhd")
+	if err != nil {
+		return source, err
+	}
+	scale, duration, err := mp4Timing(movie)
+	if err != nil {
+		return source, err
+	}
+	source.seconds = float64(duration) / float64(scale)
+	if source.seconds > videoTaskMaxSeconds {
 		return source, errors.New("invalid movie duration")
 	}
 	for {
@@ -52,6 +60,14 @@ func readTopazSource(r io.Reader) (topazSource, error) {
 		offset := 76 + 12*int(header[0])
 		if len(header) < offset+8 {
 			return source, io.ErrUnexpectedEOF
+		}
+		// tkhd includes edits and uses the movie timescale, unlike the raw media duration.
+		trackDuration := uint64(binary.BigEndian.Uint32(header[20:]))
+		if header[0] == 1 {
+			trackDuration = binary.BigEndian.Uint64(header[28:])
+		}
+		if trackDuration == 0 || trackDuration > duration+1 {
+			return source, errors.New("inconsistent video track duration")
 		}
 		// tkhd stores display dimensions as unsigned 16.16 fixed point.
 		width, height := binary.BigEndian.Uint32(header[offset:]), binary.BigEndian.Uint32(header[offset+4:])

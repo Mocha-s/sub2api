@@ -267,8 +267,9 @@ func (s *OpenAIGatewayService) openVideoReferenceURL(ctx context.Context, accoun
 	if account == nil {
 		return nil, errors.New("account is required")
 	}
-	downloadURL, err := urlvalidator.ValidateURLFormat(rawURL, true)
-	if err != nil {
+	// Preserve path and signed query suffixes exactly as supplied to the provider.
+	downloadURL := strings.TrimSpace(rawURL)
+	if _, err := urlvalidator.ValidateURLFormat(downloadURL, true); err != nil {
 		return nil, fmt.Errorf("invalid url: %w", err)
 	}
 	if err := rejectPrivateImageHost(downloadURL); err != nil {

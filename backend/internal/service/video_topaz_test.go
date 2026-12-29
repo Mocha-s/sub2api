@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -37,6 +38,7 @@ func topazMovie(width, height, scale, delta uint32) []byte {
 	binary.BigEndian.PutUint32(mvhd[12:], 1000)
 	binary.BigEndian.PutUint32(mvhd[16:], 4001)
 	tkhd := make([]byte, 84)
+	binary.BigEndian.PutUint32(tkhd[20:], 4001)
 	binary.BigEndian.PutUint32(tkhd[76:], width<<16)
 	binary.BigEndian.PutUint32(tkhd[80:], height<<16)
 	mdhd := make([]byte, 32)
@@ -60,8 +62,8 @@ func topazService(movie []byte) (*VideoTaskService, *Account, *fakeVideoTaskPric
 	selector := &fakeVideoTaskSelector{selection: &AccountSelectionResult{Account: account}}
 	lookup := &fakeVideoTaskAccountStore{accounts: map[int64]*Account{99: account}}
 	svc := newVideoTaskServiceForTest(newFakeVideoTaskRepository(nil), lookup, selector, NewAccountVideoTaskProvider(nil, nil), nil)
-	pricing := &ChannelModelPricing{BillingMode: BillingModeVideo, VideoPricePerSecond: testPtrFloat64(123), VideoDefaultSeconds: testPtrInt(15)}
-	for i, label := range []string{"720p", "1080p", "above1080p", "720p-highfps", "1080p-highfps", "above1080p-highfps"} {
+	pricing := &ChannelModelPricing{Models: []string{TopazVideoModel}, BillingMode: BillingModeVideo, VideoPricePerSecond: testPtrFloat64(123), VideoDefaultSeconds: testPtrInt(15)}
+	for i, label := range []string{"720p", "1080p", "gt1080p", "720p-hf", "1080p-hf", "gt1080p-hf"} {
 		pricing.Intervals = append(pricing.Intervals, PricingInterval{TierLabel: label, VideoPricePerSecond: testPtrFloat64(float64(i + 1))})
 	}
 	resolver := &fakeVideoTaskPricingResolver{selection: VideoTaskPricingSelection{Pricing: pricing, BillingModel: "topaz-video-upscale", RateMultiplier: 0.5, AccountRateMultiplier: 1.25}}
@@ -80,16 +82,17 @@ func TestTopazEstimate(t *testing.T) {
 	}{
 		{640, 360, 30000, 1001, "2", "source", "720p", 1},
 		{721, 1280, 60000, 1001, "1", "30", "1080p", 2},
-		{1920, 1081, 30, 1, "1", "source", "above1080p", 3},
-		{180, 320, 30, 1, "4", "48", "720p-highfps", 4},
-		{640, 360, 30001, 1000, "3", "source", "1080p-highfps", 5},
-		{1920, 1080, 25, 1, "2", "60", "above1080p-highfps", 6},
+		{1920, 1081, 30, 1, "1", "source", "gt1080p", 3},
+		{180, 320, 30, 1, "4", "48", "720p-hf", 4},
+		{640, 360, 30001, 1000, "3", "source", "1080p-hf", 5},
+		{1920, 1080, 25, 1, "2", "60", "gt1080p-hf", 6},
 	} {
 		t.Run(tc.tier, func(t *testing.T) {
 			svc, _, _ := topazService(topazMovie(tc.w, tc.h, tc.scale, tc.delta))
 			body := fmt.Sprintf(`{"model":"topaz-video-upscale","video_url":"https://cdn.example/src.mov","upscale_factor":"%s","target_fps":"%s"}`, tc.factor, tc.fps)
 			result, err := svc.Estimate(t.Context(), VideoTaskEstimateParams{APIKey: videoTaskTestAPIKey(), User: &User{ID: 7}, Body: []byte(body)})
 			require.NoError(t, err)
+			require.LessOrEqual(t, len(tc.tier), 10, "usage_logs.video_resolution")
 			require.Equal(t, tc.tier, gjson.GetBytes(result.ResponseBody, "effective.resolution").String())
 			require.EqualValues(t, 5, gjson.GetBytes(result.ResponseBody, "effective.seconds").Int())
 			require.Equal(t, tc.price, gjson.GetBytes(result.ResponseBody, "unit_price_usd").Float())
@@ -104,6 +107,7 @@ func TestTopazRejectsMissingTierOrInvalidPricing(t *testing.T) {
 		change func(*VideoTaskPricingSelection)
 	}{
 		{"no pricing", func(s *VideoTaskPricingSelection) { s.Pricing = nil }},
+		{"wildcard", func(s *VideoTaskPricingSelection) { s.Pricing.Models = []string{"*"} }},
 		{"default only", func(s *VideoTaskPricingSelection) { s.Pricing.Intervals = nil }},
 		{"other tiers only", func(s *VideoTaskPricingSelection) { s.Pricing.Intervals = s.Pricing.Intervals[1:] }},
 		{"missing price", func(s *VideoTaskPricingSelection) { s.Pricing.Intervals[0].VideoPricePerSecond = nil }},
@@ -237,4 +241,23 @@ func TestTopazUnreadableSourceCannotUseDefaultPrice(t *testing.T) {
 	svc, _, _ := topazService([]byte("not a movie"))
 	_, err := svc.Estimate(t.Context(), VideoTaskEstimateParams{APIKey: videoTaskTestAPIKey(), User: &User{ID: 7}, Body: []byte(topazBody)})
 	require.ErrorContains(t, err, "VIDEO_TASK_REFERENCE_DURATION_UNREADABLE")
+}
+
+func TestTopazProbePreservesURL(t *testing.T) {
+	const src = "https://example.org/clip/"
+	up := &openAIDurationHTTPUpstreamSequence{responses: []*http.Response{{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(nil))}}}
+	svc := &OpenAIGatewayService{httpUpstream: up}
+	stream, err := svc.openVideoReferenceURL(t.Context(), &Account{}, src)
+	require.NoError(t, err)
+	defer stream.Close()
+	require.Equal(t, src, up.lastReq.URL.String())
+}
+
+func TestTopazRejectsMovieShorterThanPresentation(t *testing.T) {
+	data := topazMovie(640, 360, 30, 1)
+	i := bytes.Index(data, []byte("mvhd"))
+	require.Positive(t, i)
+	binary.BigEndian.PutUint32(data[i+4+16:], 1000)
+	_, err := readTopazSource(bytes.NewReader(data))
+	require.ErrorContains(t, err, "track duration")
 }

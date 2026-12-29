@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -71,6 +72,10 @@ func (s *VideoTaskService) quoteTopazVideo(ctx context.Context, body []byte, inp
 	if selection.BillingModel != TopazVideoModel || selection.Pricing == nil || selection.Pricing.BillingMode != BillingModeVideo {
 		return nil, invalidVideoPricingConfig("Configure per-second video tiers for topaz-video-upscale")
 	}
+	// Generic video wildcards may also contain 720p and 1080p prices.
+	if !slices.ContainsFunc(selection.Pricing.Models, func(model string) bool { return strings.EqualFold(model, TopazVideoModel) }) {
+		return nil, invalidVideoPricingConfig("Configure explicit pricing for topaz-video-upscale")
+	}
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, invalidVideoTaskRequest("Provide a valid Topaz JSON request")
@@ -97,7 +102,7 @@ func (s *VideoTaskService) quoteTopazVideo(ctx context.Context, body []byte, inp
 	tier := "720p"
 	switch {
 	case shortEdge > 1080:
-		tier = "above1080p"
+		tier = "gt1080p"
 	case shortEdge > 720:
 		tier = "1080p"
 	}
@@ -106,7 +111,7 @@ func (s *VideoTaskService) quoteTopazVideo(ctx context.Context, body []byte, inp
 		fps, _ = strconv.ParseFloat(fields["target_fps"], 64)
 	}
 	if fps > 30 {
-		tier += "-highfps"
+		tier += "-hf"
 	}
 
 	// Only the billing calculation sees the measured duration and output tier.

@@ -134,3 +134,17 @@ func TestTopazAdapterRealNameVerificationFailure(t *testing.T) {
 	require.Equal(t, "请先完成实名认证", result.ErrorMessage)
 	require.False(t, result.RetryPoll)
 }
+
+func TestTopazAdapterEmptyCompletionFails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":"up-1","status":"completed","metadata":{}}`)
+	}))
+	defer server.Close()
+	account := &Account{Credentials: map[string]any{"base_url": server.URL, "api_key": "test-key"}}
+	task := &VideoTask{PublicTaskID: "task_local", ProviderTaskID: "up-1", Model: TopazVideoModel}
+	result, err := NewCangyuanReferenceURLsVideoAdapter(nil).Fetch(t.Context(), account, task)
+	require.NoError(t, err)
+	require.Equal(t, VideoTaskStatusFailed, result.Status)
+	require.Contains(t, string(result.RawBody), `"status":"failed"`)
+	require.NotEmpty(t, result.ErrorMessage)
+}
