@@ -100,3 +100,71 @@ func TestImageStorageSweepPrivateManagedPrefixAndPagination(t *testing.T) {
 		require.NotContains(t, key, "22222222222222222222222222222222", "fresh objects stay untouched")
 	}
 }
+func TestTopazSourceSaveSignAndCleanupScope(t *testing.T) {
+	now := time.Now().UTC()
+	var uploaded []byte
+	var ifNoneMatch string
+	var deleted []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			ifNoneMatch = r.Header.Get("If-None-Match")
+			uploaded, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>private/topaz-source/1790000000-00000000000000000000000000000000.source</Key><LastModified>%s</LastModified></Contents><Contents><Key>private/topaz-source/not-owned.source</Key><LastModified>%s</LastModified></Contents><Contents><Key>private/imgtask_00000000000000000000000000000000-0.png</Key><LastModified>%s</LastModified></Contents></ListBucketResult>`, now.Add(-73*time.Hour).Format(time.RFC3339), now.Add(-73*time.Hour).Format(time.RFC3339), now.Add(-73*time.Hour).Format(time.RFC3339))
+		case http.MethodDelete:
+			deleted = append(deleted, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	storage, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: server.URL, Region: "us-east-1", Bucket: "images", Prefix: "private/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true, PresignExpiry: 72})
+	require.NoError(t, err)
+	body := strings.NewReader("large video body")
+	ref, err := storage.SaveTopazSource(context.Background(), body)
+	require.NoError(t, err)
+	require.Equal(t, "large video body", string(uploaded))
+	require.Equal(t, "*", ifNoneMatch)
+	require.Regexp(t, `^topaz-source:[0-9]{10}:[0-9a-f]{32}:[0-9a-f]{64}$`, ref)
+
+	cleaner := any(storage).(interface {
+		CleanupExpired(context.Context, time.Time) error
+	})
+	require.NoError(t, cleaner.CleanupExpired(context.Background(), now))
+	require.Len(t, deleted, 2)
+	require.Contains(t, strings.Join(deleted, " "), "/private/topaz-source/1790000000-00000000000000000000000000000000.source")
+	require.NotContains(t, strings.Join(deleted, " "), "not-owned")
+
+	storage.client, err = newS3Client(context.Background(), s3ClientParams{Endpoint: "https://objects.example.test", Region: "us-east-1", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
+	require.NoError(t, err)
+	rawURL, err := storage.TopazSourceURL(context.Background(), ref)
+	require.NoError(t, err)
+	parsed, err := url.Parse(rawURL)
+	require.NoError(t, err)
+	require.Equal(t, "https", parsed.Scheme)
+	require.Contains(t, parsed.Path, "/images/private/topaz-source/")
+	require.NotContains(t, ref, "X-Amz-")
+
+	otherPrefix, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: "https://objects.example.test", Region: "us-east-1", Bucket: "images", Prefix: "other/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
+	require.NoError(t, err)
+	_, err = otherPrefix.TopazSourceURL(context.Background(), ref)
+	require.Error(t, err)
+	for _, badRef := range []string{"", "topaz-source:invalid", strings.Replace(ref, "topaz-source:", "topaz-source:../", 1)} {
+		_, err = storage.TopazSourceURL(context.Background(), badRef)
+		require.Error(t, err)
+	}
+
+}
+
+func TestTopazSourceRejectsExpiredAndNonHTTPSSigning(t *testing.T) {
+	storage, err := NewS3ImageStorage(context.Background(), &config.ImageStorageConfig{Endpoint: "http://objects.example.test", Region: "us-east-1", Bucket: "images", Prefix: "private/", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true})
+	require.NoError(t, err)
+	nonce := make([]byte, 16)
+	ref := storage.topazSourceRef(time.Now().Add(-73*time.Hour).Unix(), nonce)
+	_, err = storage.TopazSourceURL(context.Background(), ref)
+	require.Error(t, err)
+	ref = storage.topazSourceRef(time.Now().Add(time.Hour).Unix(), nonce)
+	_, err = storage.TopazSourceURL(context.Background(), ref)
+	require.Error(t, err, "a valid reference still cannot produce a public HTTP URL")
+}
